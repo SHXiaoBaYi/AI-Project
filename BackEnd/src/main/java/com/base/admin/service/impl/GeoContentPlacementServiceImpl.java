@@ -168,13 +168,7 @@ public class GeoContentPlacementServiceImpl implements GeoContentPlacementServic
                         .eq(GeoContentPlacement::getPublisherUserId, query.getRelatedUserId())
                         .or()
                         .eq(GeoContentPlacement::getOwnerUserId, query.getRelatedUserId()));
-        if (Constants.CONTENT_AGG_PENDING.equals(filterAgg)) {
-            wrapper.and(w -> w.eq(GeoContentPlacement::getPlacementProgress, Constants.CONTENT_AGG_PENDING)
-                    .or(sub -> sub.eq(GeoContentPlacement::getPlacementProgress, Constants.CONTENT_AGG_NONE)
-                            .inSql(GeoContentPlacement::getId, pendingProofPlacementSql())));
-        } else if (StringUtils.hasText(filterAgg)) {
-            wrapper.eq(GeoContentPlacement::getPlacementProgress, filterAgg);
-        }
+        applyAggregateProgressFilter(wrapper, filterAgg);
         wrapper.orderByDesc(GeoContentPlacement::getId);
         com.base.admin.util.QueryWrappers.applyCreateTimeRange(wrapper, query, GeoContentPlacement::getCreateTime);
         dataScopeFilter.applyGeoPlacement(wrapper);
@@ -455,7 +449,8 @@ public class GeoContentPlacementServiceImpl implements GeoContentPlacementServic
         String progress = StringUtils.hasText(entity.getPlacementProgress())
                 ? entity.getPlacementProgress()
                 : aggregateStatus(items.stream().map(GeoContentPlacementItemVO::getPublishStatus).toList());
-        detail.setAggregateStatus(progress);
+        int proofCount = detail.getProofFiles() == null ? 0 : detail.getProofFiles().size();
+        detail.setAggregateStatus(displayedAggregateStatus(progress, entity.getContentStatus(), proofCount));
         detail.setPublishProgress(publishProgress(items.size(),
                 (int) items.stream().filter(i -> Constants.CONTENT_PUBLISH_SUCCESS.equals(i.getPublishStatus())).count()));
         return detail;
@@ -910,11 +905,15 @@ public class GeoContentPlacementServiceImpl implements GeoContentPlacementServic
             }
             return;
         }
-        // 曾标记已发布但投放成功记录没了：回到待投放
+        // 曾标记已发布但投放成功记录没了：回到待投放。进度若仍是「未投放」，一并写成「待投放」，
+        // 避免列表展示被抬成待投放、筛选却按库存的未投放查询。
         if (Constants.CONTENT_STATUS_PUBLISHED.equals(cur)) {
             GeoContentPlacement patch = new GeoContentPlacement();
             patch.setId(placement.getId());
             patch.setContentStatus(Constants.CONTENT_STATUS_QUEUE);
+            if (isBlankOrNoneProgress(placement.getPlacementProgress())) {
+                patch.setPlacementProgress(Constants.CONTENT_AGG_PENDING);
+            }
             placementMapper.updateById(patch);
         }
     }
@@ -2243,8 +2242,10 @@ public class GeoContentPlacementServiceImpl implements GeoContentPlacementServic
                 .filter(StringUtils::hasText)
                 .findFirst()
                 .orElse("");
-        String progress = aggregateStatus(items.stream().map(GeoContentPlacementItem::getPublishStatus).toList());
+        // 先回写稿件状态。已发布但没有投放成功时会回到 queue，下面才能把「未投放」抬成「待投放」并落库
+        syncPublishedFromItems(requirePlacement(placementId));
         GeoContentPlacement placement = requirePlacement(placementId);
+        String progress = aggregateStatus(items.stream().map(GeoContentPlacementItem::getPublishStatus).toList());
         if (Constants.CONTENT_STATUS_QUEUE.equals(placement.getContentStatus())
                 && Constants.CONTENT_AGG_NONE.equals(progress)) {
             progress = Constants.CONTENT_AGG_PENDING;
@@ -2252,7 +2253,6 @@ public class GeoContentPlacementServiceImpl implements GeoContentPlacementServic
         placement.setTitle(title);
         placement.setPlacementProgress(progress);
         placementMapper.updateById(placement);
-        syncPublishedFromItems(requirePlacement(placementId));
     }
 
     private int nextItemSort(Long placementId) {
@@ -2356,11 +2356,7 @@ public class GeoContentPlacementServiceImpl implements GeoContentPlacementServic
         String progress = StringUtils.hasText(entity.getPlacementProgress())
                 ? entity.getPlacementProgress()
                 : aggregateStatus(items.stream().map(GeoContentPlacementItem::getPublishStatus).toList());
-        if (Constants.CONTENT_STATUS_QUEUE.equals(entity.getContentStatus())
-                && (Constants.CONTENT_AGG_NONE.equals(progress) || !StringUtils.hasText(progress))) {
-            progress = Constants.CONTENT_AGG_PENDING;
-        }
-        vo.setAggregateStatus(progress);
+        vo.setAggregateStatus(displayedAggregateStatus(progress, entity.getContentStatus(), 0));
         vo.setPublishProgress(publishProgress(items.size(), success));
         vo.setCreateTime(entity.getCreateTime());
         return vo;
@@ -2368,9 +2364,54 @@ public class GeoContentPlacementServiceImpl implements GeoContentPlacementServic
 
     private static void applyPendingIfNeeded(GeoContentPlacementListVO vo) {
         int proof = vo.getProofFileCount() == null ? 0 : vo.getProofFileCount();
-        if (proof > 0 && Constants.CONTENT_AGG_NONE.equals(vo.getAggregateStatus())) {
-            vo.setAggregateStatus(Constants.CONTENT_AGG_PENDING);
+        vo.setAggregateStatus(displayedAggregateStatus(vo.getAggregateStatus(), vo.getContentStatus(), proof));
+    }
+
+    /**
+     * 列表实际展示的投放进度。库存仍是「未投放」，但稿件已进入投放队列，或已有投放附件时，按「待投放」展示。
+     * {@link #applyAggregateProgressFilter} 必须与这里一致。
+     */
+    static String displayedAggregateStatus(String progress, String contentStatus, int proofCount) {
+        if (Constants.CONTENT_STATUS_QUEUE.equals(contentStatus) && isBlankOrNoneProgress(progress)) {
+            progress = Constants.CONTENT_AGG_PENDING;
         }
+        if (proofCount > 0 && Constants.CONTENT_AGG_NONE.equals(progress)) {
+            progress = Constants.CONTENT_AGG_PENDING;
+        }
+        return progress;
+    }
+
+    private static boolean isBlankOrNoneProgress(String progress) {
+        return !StringUtils.hasText(progress) || Constants.CONTENT_AGG_NONE.equals(progress);
+    }
+
+    /**
+     * 投放进度筛选与 {@link #displayedAggregateStatus} 对齐。
+     * 「待投放」包含库存已是待投放，以及仍记着未投放、但页面会展示成待投放的记录。
+     * 「未投放」排除这些记录，避免标签是待投放、筛未投放却能命中。
+     */
+    private void applyAggregateProgressFilter(LambdaQueryWrapper<GeoContentPlacement> wrapper, String filterAgg) {
+        if (!StringUtils.hasText(filterAgg)) {
+            return;
+        }
+        if (Constants.CONTENT_AGG_PENDING.equals(filterAgg)) {
+            wrapper.and(w -> w.eq(GeoContentPlacement::getPlacementProgress, Constants.CONTENT_AGG_PENDING)
+                    .or(sub -> sub.eq(GeoContentPlacement::getPlacementProgress, Constants.CONTENT_AGG_NONE)
+                            .and(reason -> reason
+                                    .eq(GeoContentPlacement::getContentStatus, Constants.CONTENT_STATUS_QUEUE)
+                                    .or()
+                                    .inSql(GeoContentPlacement::getId, pendingProofPlacementSql()))));
+            return;
+        }
+        if (Constants.CONTENT_AGG_NONE.equals(filterAgg)) {
+            wrapper.eq(GeoContentPlacement::getPlacementProgress, Constants.CONTENT_AGG_NONE)
+                    .and(w -> w.isNull(GeoContentPlacement::getContentStatus)
+                            .or()
+                            .ne(GeoContentPlacement::getContentStatus, Constants.CONTENT_STATUS_QUEUE))
+                    .notInSql(GeoContentPlacement::getId, pendingProofPlacementSql());
+            return;
+        }
+        wrapper.eq(GeoContentPlacement::getPlacementProgress, filterAgg);
     }
 
     private GeoContentPlacementArticleListVO toArticleListVo(
