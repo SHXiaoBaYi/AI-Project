@@ -36,8 +36,8 @@ public class LexiangKbService {
     private static final String API_ROOT = "https://lxapi.lexiangla.com";
     private static final int LIST_LIMIT = 50;
     private static final int CONTENT_LIMIT = 20000;
-    private static final int SUMMARY_DOC_LIMIT = 6000;
-    private static final int SUMMARY_TOTAL_LIMIT = 18000;
+    private static final int SUMMARY_DOC_LIMIT = 15000;
+    private static final int SUMMARY_TOTAL_LIMIT = 45000;
 
     private final LexiangTokenService tokenService;
     private final LexiangUserService userService;
@@ -78,10 +78,26 @@ public class LexiangKbService {
 
     /** 不带关键词，按当前成员身份列出其可见知识。乐享按 x-staff-id 做权限过滤。 */
     public List<LexiangKbHitVO> listReadable() {
-        ObjectNode body = mapper.createObjectNode();
-        body.put("limit", 100);
-        body.put("sort_by", "-edited_at");
-        JsonNode root = postJson("/cgi-bin/v1/kb/entries/search", body);
+        List<LexiangKbHitVO> list = new ArrayList<>();
+        String pageToken = "";
+        for (int page = 0; page < 5 && list.size() < 500; page++) {
+            ObjectNode body = mapper.createObjectNode();
+            body.put("limit", 100);
+            body.put("sort_by", "-edited_at");
+            if (StringUtils.hasText(pageToken)) {
+                body.put("page_token", pageToken);
+            }
+            JsonNode root = postJson("/cgi-bin/v1/kb/entries/search", body);
+            list.addAll(readHits(root));
+            pageToken = root.path("meta").path("page_token").asText("");
+            if (!StringUtils.hasText(pageToken)) {
+                break;
+            }
+        }
+        return list;
+    }
+
+    private List<LexiangKbHitVO> readHits(JsonNode root) {
         JsonNode listNode = root.path("data");
         if (listNode.isObject()) {
             listNode = listNode.path("list");
@@ -104,8 +120,8 @@ public class LexiangKbService {
                 vo.setFileType(item.path("file_type").asText(""));
                 vo.setEntryId(entryIdFromUrl(vo.getUrl()));
             }
-            if ("page".equals(vo.getFileType()) && StringUtils.hasText(vo.getEntryId()) && !StringUtils.hasText(vo.getUrl())) {
-                vo.setUrl("https://lexiangla.com/pages/" + vo.getEntryId());
+            if (StringUtils.hasText(vo.getEntryId()) && !StringUtils.hasText(vo.getUrl())) {
+                vo.setUrl(openUrl(vo.getEntryId()));
             }
             if (StringUtils.hasText(vo.getTitle()) || StringUtils.hasText(vo.getEntryId())) {
                 list.add(vo);
@@ -149,22 +165,124 @@ public class LexiangKbService {
 
     public LexiangKbContentVO content(String entryId) {
         String id = requireId(entryId, "知识节点 ID");
-        JsonNode root = getJson("/cgi-bin/v1/kb/entries/" + encode(id) + "/content?content_type=html");
-        JsonNode data = root.path("data");
+        JsonNode detail = getJson("/cgi-bin/v1/kb/entries/" + encode(id));
+        JsonNode data = detail.path("data");
         JsonNode attributes = data.path("attributes");
-        String html = attributes.path("html_content").asText("");
-        String text = htmlToText(html);
+        String type = attributes.path("entry_type").asText("");
+        LexiangKbContentVO vo = new LexiangKbContentVO();
+        vo.setId(data.path("id").asText(id));
+        vo.setName(attributes.path("name").asText(""));
+        vo.setEntryType(type);
+        vo.setOpenUrl(openUrl(id));
+        vo.setDownloadUrl(firstLink(detail, "download"));
+        vo.setImage(imageName(vo.getName()));
+        if ("folder".equals(type) || "root".equals(type)) {
+            return vo;
+        }
+        String parseStatus = attributes.path("parse_status").asText("");
+        String text = "";
+        String kind = "";
+        if ("page".equals(type) || "smartsheet".equals(type)) {
+            text = pageText(id);
+            if (StringUtils.hasText(text)) {
+                kind = "page";
+            }
+        }
+        if (!StringUtils.hasText(text) && !"page".equals(type)) {
+            text = parsedText(id);
+            if (StringUtils.hasText(text)) {
+                kind = Boolean.TRUE.equals(vo.getImage()) || "image".equals(type) ? "ocr" : "parsed";
+            }
+        }
+        if (!StringUtils.hasText(text) && ("video".equals(type) || "audio".equals(type))) {
+            text = asrText(id);
+            if (StringUtils.hasText(text)) {
+                kind = "asr";
+            }
+        }
+        if (!StringUtils.hasText(text)) {
+            if ("processing".equals(parseStatus) || "unprocessed".equals(parseStatus)) {
+                kind = "pending";
+            } else if ("failed".equals(parseStatus) || "unsupported".equals(parseStatus)) {
+                kind = "failed";
+            }
+        }
+        vo.setTextKind(kind);
         boolean truncated = text.length() > CONTENT_LIMIT;
         if (truncated) {
             text = text.substring(0, CONTENT_LIMIT);
         }
-        LexiangKbContentVO vo = new LexiangKbContentVO();
-        vo.setId(data.path("id").asText(id));
-        vo.setName(attributes.path("name").asText(""));
-        vo.setEntryType("page");
         vo.setText(text);
         vo.setTruncated(truncated);
         return vo;
+    }
+
+    private String pageText(String id) {
+        JsonNode root = getJsonQuiet("/cgi-bin/v1/kb/entries/" + encode(id) + "/content?content_type=html");
+        if (root == null) {
+            return "";
+        }
+        return htmlToText(root.path("data").path("attributes").path("html_content").asText(""));
+    }
+
+    /** 文件、图片、视频的正文以乐享解析接口为准。 */
+    private String parsedText(String id) {
+        String parsed = textOf(getJsonQuiet("/cgi-bin/v1/kb/entries/" + encode(id) + "/parsed-content"));
+        if (StringUtils.hasText(parsed)) {
+            return parsed;
+        }
+        parsed = textOf(getJsonQuiet("/cgi-bin/v1/kb/files/" + encode(id) + "/parsed-content"));
+        if (StringUtils.hasText(parsed)) {
+            return parsed;
+        }
+        for (String path : List.of(
+                "/cgi-bin/v1/kb/entries/" + encode(id) + "/chunked-content",
+                "/cgi-bin/v1/kb/files/" + encode(id) + "/chunked-content")) {
+            JsonNode chunks = getJsonQuiet(path);
+            String inline = textOf(chunks);
+            if (StringUtils.hasText(inline)) {
+                return inline;
+            }
+            String fileUrl = firstLink(chunks, "url");
+            if (!StringUtils.hasText(fileUrl)) {
+                fileUrl = firstLink(chunks, "download");
+            }
+            String fromFile = textFile(fileUrl);
+            if (StringUtils.hasText(fromFile)) {
+                return fromFile;
+            }
+        }
+        return "";
+    }
+
+    private String asrText(String id) {
+        JsonNode root = getJsonQuiet("/cgi-bin/v1/kb/entries/" + encode(id) + "/parsed-asr-content");
+        if (root == null) {
+            return "";
+        }
+        StringBuilder text = new StringBuilder();
+        JsonNode paragraphs = root.path("data").path("attributes").path("parsed_asr_content");
+        if (!paragraphs.isArray()) {
+            paragraphs = root.path("parsed_asr_content");
+        }
+        if (paragraphs.isArray()) {
+            for (JsonNode paragraph : paragraphs) {
+                JsonNode lines = paragraph.path("l");
+                if (!lines.isArray()) {
+                    continue;
+                }
+                for (JsonNode line : lines) {
+                    String word = line.path("w").asText("");
+                    if (StringUtils.hasText(word)) {
+                        if (text.length() > 0) {
+                            text.append('\n');
+                        }
+                        text.append(word.trim());
+                    }
+                }
+            }
+        }
+        return text.toString();
     }
 
     public LexiangKbSummaryVO summarize(List<LexiangKbSummarizeItemDTO> items) {
@@ -185,7 +303,7 @@ public class LexiangKbService {
             names.add(name);
             String body = readableText(item);
             if (body.length() > SUMMARY_DOC_LIMIT) {
-                body = body.substring(0, SUMMARY_DOC_LIMIT);
+                body = body.substring(0, SUMMARY_DOC_LIMIT) + "\n【原文在此处被截断。没有出现的数字和条款不要补。】";
             }
             if (used >= SUMMARY_TOTAL_LIMIT) {
                 break;
@@ -197,13 +315,17 @@ public class LexiangKbService {
             material.append("【").append(name).append("】\n").append(body).append("\n\n");
         }
         if (!StringUtils.hasText(material.toString())) {
-            throw new BusinessException("选中的文档没有可读正文。目前只能总结线上文档（page）");
+            throw new BusinessException("选中的知识没有读到可核对的正文");
         }
         String summary = aiChatService.chat(
-                "你是企业知识库助手。只根据用户给出的乐享文档总结，不要补充文档里没有的事实。用中文。先用三到五句话写出结论，再列关键要点。",
+                "你是企业知识库助手。材料是乐享接口返回的知识内容，只根据这些内容汇总，用中文。"
+                        + "数字、日期、表头以乐享返回的文字为准，不要换算，不要补没有写出的内容。"
+                        + "标明乐享尚未返回正文的材料，不要编造。"
+                        + "图片和视频只采用乐享解析或转写出来的文字。"
+                        + "先写结论，再列要点，每条要点能在材料里对上。",
                 material.toString(),
                 "deepseek",
-                0.3);
+                0.1);
         LexiangKbSummaryVO vo = new LexiangKbSummaryVO();
         vo.setSummary(summary);
         vo.setDocumentNames(names);
@@ -214,18 +336,49 @@ public class LexiangKbService {
         if (StringUtils.hasText(item.getEntryId())) {
             try {
                 LexiangKbContentVO doc = content(item.getEntryId());
-                if (StringUtils.hasText(doc.getText())) {
-                    return doc.getText();
+                if ("pending".equals(doc.getTextKind())) {
+                    return "【乐享还在解析这篇知识，接口尚未返回正文。不要编造。】";
                 }
-            } catch (BusinessException ignored) {
-                // 全文拉不到时退回该成员已经搜到的片段
+                if ("failed".equals(doc.getTextKind())) {
+                    return "【乐享解析未成功，接口没有返回正文。不要编造。】";
+                }
+                if (StringUtils.hasText(doc.getText())) {
+                    String body = doc.getText().trim();
+                    if ("ocr".equals(doc.getTextKind())) {
+                        body = "【以下是乐享接口返回的图片知识内容。只根据这些文字汇总】\n" + body;
+                    } else if ("asr".equals(doc.getTextKind())) {
+                        body = "【以下是乐享接口返回的音视频转写。只根据这些文字汇总】\n" + body;
+                    } else if ("parsed".equals(doc.getTextKind())) {
+                        body = "【以下是乐享接口返回的文件知识内容】\n" + body;
+                    }
+                    if (Boolean.TRUE.equals(doc.getTruncated())) {
+                        body = body + "\n【乐享返回的内容在此处被截断。没有出现的数字和条款不要补。】";
+                    }
+                    return body;
+                }
+                return "【乐享接口没有返回这篇的知识正文。不要编造。】";
+            } catch (BusinessException ex) {
+                return "【这篇读取失败：" + ex.getMessage() + "。总结时不要为它编造内容。】";
             }
         }
-        return item.getContent() == null ? "" : item.getContent().trim();
+        String snippet = item.getContent() == null ? "" : item.getContent().trim();
+        if (!StringUtils.hasText(snippet)) {
+            return "【这篇没有读到可核对的正文。总结时不要为它编造内容。】";
+        }
+        return "【以下只是乐享检索片段，不是解析正文。缺少的数字和条款不要补。】\n" + snippet;
     }
 
     private JsonNode getJson(String pathAndQuery) {
         return execute("GET", pathAndQuery, null, true, false);
+    }
+
+    private JsonNode getJsonQuiet(String pathAndQuery) {
+        try {
+            return getJson(pathAndQuery);
+        } catch (BusinessException ex) {
+            log.info("乐享内容读取跳过 path={} msg={}", pathAndQuery, ex.getMessage());
+            return null;
+        }
     }
 
     private JsonNode getJsonAsApp(String pathAndQuery) {
@@ -373,6 +526,136 @@ public class LexiangKbService {
                 .replaceAll(" *\\n *", "\n")
                 .replaceAll("\\n{3,}", "\n\n")
                 .trim();
+    }
+
+    private static String openUrl(String entryId) {
+        return "https://lexiangla.com/pages/" + entryId;
+    }
+
+    private static boolean imageName(String name) {
+        String lower = name == null ? "" : name.toLowerCase();
+        return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                || lower.endsWith(".gif") || lower.endsWith(".webp") || lower.endsWith(".bmp")
+                || lower.endsWith(".tif") || lower.endsWith(".tiff");
+    }
+
+    private static String firstLink(JsonNode root, String name) {
+        if (root == null) {
+            return "";
+        }
+        String direct = root.path("links").path(name).asText("");
+        if (StringUtils.hasText(direct)) {
+            return direct;
+        }
+        direct = root.path("data").path("links").path(name).asText("");
+        if (StringUtils.hasText(direct)) {
+            return direct;
+        }
+        direct = root.path("data").path("attributes").path(name).asText("");
+        return StringUtils.hasText(direct) ? direct : "";
+    }
+
+    private static String textOf(JsonNode root) {
+        if (root == null) {
+            return "";
+        }
+        String[] keys = {"content", "markdown", "markdown_content", "parsed_content", "text", "html_content"};
+        for (JsonNode node : List.of(root, root.path("data"), root.path("data").path("attributes"))) {
+            for (String key : keys) {
+                String value = node.path(key).asText("");
+                if (!StringUtils.hasText(value)) {
+                    continue;
+                }
+                return value.contains("<") && value.contains(">") ? htmlToText(value) : value.trim();
+            }
+            JsonNode blocks = node.path(key);
+            if (blocks.isArray()) {
+                String joined = joinBlocks(blocks);
+                if (StringUtils.hasText(joined)) {
+                    return joined;
+                }
+            }
+        }
+        if (root.path("data").isArray()) {
+            String joined = joinBlocks(root.path("data"));
+            if (StringUtils.hasText(joined)) {
+                return joined;
+            }
+        }
+        return "";
+    }
+
+    private static String joinBlocks(JsonNode blocks) {
+        StringBuilder text = new StringBuilder();
+        for (JsonNode block : blocks) {
+            String piece = block.isTextual() ? block.asText("") : block.path("content").asText("");
+            if (!StringUtils.hasText(piece)) {
+                piece = block.path("text").asText("");
+            }
+            if (!StringUtils.hasText(piece)) {
+                piece = block.path("attributes").path("content").asText("");
+            }
+            if (!StringUtils.hasText(piece)) {
+                continue;
+            }
+            if (text.length() > 0) {
+                text.append('\n');
+            }
+            text.append(piece.trim());
+        }
+        return text.toString().trim();
+    }
+
+    private String textFile(String url) {
+        if (!StringUtils.hasText(url) || !url.startsWith("https://")) {
+            return "";
+        }
+        try {
+            HttpRequest request = HttpRequest.newBuilder().uri(URI.create(url)).timeout(Duration.ofSeconds(20)).GET().build();
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() / 100 != 2) {
+                return "";
+            }
+            String type = response.headers().firstValue("content-type").orElse("").toLowerCase();
+            if (type.startsWith("image/") || type.contains("spreadsheet") || type.contains("msword")
+                    || type.contains("officedocument") || type.contains("pdf") || type.contains("octet-stream")) {
+                return "";
+            }
+            String body = response.body() == null ? "" : response.body().trim();
+            if (!type.contains("text") && !type.contains("json") && !body.startsWith("{") && !body.startsWith("[")) {
+                return "";
+            }
+            if (body.contains("\n") && body.startsWith("{")) {
+                StringBuilder lines = new StringBuilder();
+                for (String line : body.split("\n")) {
+                    String piece = line.trim();
+                    if (!piece.startsWith("{")) {
+                        continue;
+                    }
+                    String extracted = textOf(mapper.readTree(piece));
+                    if (!StringUtils.hasText(extracted)) {
+                        continue;
+                    }
+                    if (lines.length() > 0) {
+                        lines.append('\n');
+                    }
+                    lines.append(extracted);
+                }
+                if (lines.length() > 0) {
+                    return lines.toString();
+                }
+            }
+            if (body.startsWith("{") || body.startsWith("[")) {
+                String extracted = textOf(mapper.readTree(body.startsWith("[") ? "{\"data\":" + body + "}" : body));
+                if (StringUtils.hasText(extracted)) {
+                    return extracted;
+                }
+            }
+            return body;
+        } catch (Exception ex) {
+            log.info("乐享解析文件读取跳过 msg={}", ex.getMessage());
+            return "";
+        }
     }
 
     private static String entryIdFromUrl(String url) {

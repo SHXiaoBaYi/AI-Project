@@ -70,6 +70,9 @@ export type LexiangKbContent = {
   entryType?: string;
   text?: string;
   truncated?: boolean;
+  openUrl?: string;
+  downloadUrl?: string;
+  image?: boolean;
 };
 
 export type LexiangKbSummary = {
@@ -92,7 +95,10 @@ export function listMyLexiangKnowledgeApi() {
 }
 
 export function getLexiangEntryContentApi(entryId: string) {
-  return request.get<unknown, LexiangKbContent>(`/system/lexiang/kb/entries/${entryId}/content`, kbSilent);
+  return request.get<unknown, LexiangKbContent>(`/system/lexiang/kb/entries/${entryId}/content`, {
+    silent: true,
+    timeout: 60000,
+  });
 }
 
 export function summarizeLexiangHitsApi(items: { title: string; content?: string; entryId?: string }[]) {

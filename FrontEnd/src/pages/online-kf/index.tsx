@@ -28,7 +28,7 @@ function formatMessageData(data: unknown) {
 function errorText(error: unknown) {
   const http = error as { response?: { status?: number; data?: { msg?: string } }; message?: string };
   if (/timeout/i.test(http.message || '')) {
-    return '请求超时。总结可少选几条再试。';
+    return '请求超时。请再总结一次。';
   }
   if (http.response?.status === 401) {
     return '请先在本浏览器登录后台，再回到本页。本页免登，读取知识仍使用当前登录人的乐享身份。';
@@ -52,6 +52,20 @@ function isParentMessage(event: MessageEvent) {
   return true;
 }
 
+const FILE_LABEL: Record<string, string> = {
+  page: '线上文档',
+  file: '文件',
+  folder: '文件夹',
+  video: '视频',
+  audio: '音频',
+  smartsheet: '智能表格',
+  image: '图片',
+  pdf: 'PDF',
+  doc: 'Word',
+  xls: 'Excel',
+  ppt: '幻灯片',
+};
+
 function callerLabel(caller: LexiangCaller | null) {
   if (!caller) return '';
   const name = caller.nickname || caller.username || '';
@@ -71,7 +85,7 @@ export default function OnlineKfPage() {
   const [caller, setCaller] = useState<LexiangCaller | null>(null);
   const [hits, setHits] = useState<LexiangKbHit[]>([]);
   const embedded = window.parent !== window;
-  const [selected, setSelected] = useState<number[]>([]);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [content, setContent] = useState<LexiangKbContent | null>(null);
   const [summary, setSummary] = useState('');
 
@@ -109,7 +123,7 @@ export default function OnlineKfPage() {
     run('正在读取可见知识…', async () => {
       const list = (await listMyLexiangKnowledgeApi()) ?? [];
       setHits(list);
-      setSelected([]);
+      setSelectedIndex(null);
       setContent(null);
       setSummary('');
     });
@@ -139,13 +153,10 @@ export default function OnlineKfPage() {
     };
   }, []);
 
-  const toggleSelected = (index: number) => {
-    setSelected((prev) => {
-      if (prev.includes(index)) return prev.filter((item) => item !== index);
-      if (prev.length >= 5) return prev;
-      return [...prev, index];
-    });
-  };
+  const choices = hits
+    .map((hit, index) => ({ hit, index }))
+    .filter(({ hit }) => hit.fileType !== 'folder' && hit.fileType !== 'root');
+  const selectedHit = selectedIndex == null ? null : (hits[selectedIndex] ?? null);
 
   const copyHref = async () => {
     try {
@@ -164,8 +175,7 @@ export default function OnlineKfPage() {
       <section className='mb-3 rounded-lg bg-white p-3'>
         <div className='mb-2 font-medium'>我能读到的乐享知识</div>
         <p className='mb-3 text-slate-500'>
-          进入页面后按当前登录人的乐享员工帐号直接列出能看到的知识，不用先填名称。勾选后可用 DeepSeek 总结，一次最多 5
-          条。
+          进入页面后列出当前登录人在乐享能读到的知识。从下拉框选一篇，再用 DeepSeek 总结。
         </p>
         {caller?.bound ? (
           <div className='mb-3 flex flex-wrap items-center gap-2 text-xs text-slate-600'>
@@ -187,93 +197,123 @@ export default function OnlineKfPage() {
           </p>
         )}
         {kbError ? <p className='mb-3 break-all text-red-600'>{kbError}</p> : null}
-        {caller?.bound && !kbBusy && !kbError && hits.length === 0 ? (
+        {caller?.bound && !kbBusy && !kbError && choices.length === 0 ? (
           <p className='mb-3 text-slate-500'>这个乐享帐号当前没有读到可见知识。</p>
         ) : null}
-        {hits.length > 0 ? (
-          <ul className='mb-3 space-y-2'>
-            {hits.map((hit, index) => (
-              <li
-                key={`${hit.url || hit.title}-${index}`}
-                className='rounded bg-slate-50 px-2 py-2'
+        {choices.length > 0 ? (
+          <label className='mb-3 block'>
+            <span className='mb-1 block text-xs text-slate-500'>乐享知识（{choices.length}）</span>
+            <select
+              className='w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-xs'
+              value={selectedIndex ?? ''}
+              disabled={!!kbBusy}
+              onChange={(event) => {
+                const next = event.target.value === '' ? null : Number(event.target.value);
+                setSelectedIndex(next);
+                setContent(null);
+                setSummary('');
+              }}
+            >
+              <option value=''>请选择一篇知识</option>
+              {choices.map(({ hit, index }) => (
+                <option
+                  key={`${hit.entryId || hit.url || hit.title}-${index}`}
+                  value={index}
+                >
+                  {`${FILE_LABEL[hit.fileType || ''] || hit.fileType || '知识'} · ${hit.title || '未命名'}`}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {selectedHit ? (
+          <div className='mb-3 flex flex-wrap items-center gap-2 text-xs text-slate-500'>
+            {selectedHit.url ? (
+              <a
+                className='text-slate-700 underline'
+                href={selectedHit.url}
+                target='_blank'
+                rel='noreferrer'
               >
-                <div className='flex items-start gap-2'>
-                  <input
-                    type='checkbox'
-                    className='mt-0.5'
-                    checked={selected.includes(index)}
-                    onChange={() => toggleSelected(index)}
-                  />
-                  <div className='min-w-0 flex-1'>
-                    <div className='font-medium break-all'>{hit.title || '未命名'}</div>
-                    {hit.content ? (
-                      <p className='mt-1 line-clamp-3 text-xs break-all whitespace-pre-wrap text-slate-600'>
-                        {hit.content}
-                      </p>
-                    ) : null}
-                    <div className='mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500'>
-                      {hit.fileType ? <span>{hit.fileType}</span> : null}
-                      {hit.url ? (
-                        <a
-                          className='break-all text-slate-700 underline'
-                          href={hit.url}
-                          target='_blank'
-                          rel='noreferrer'
-                        >
-                          在乐享打开
-                        </a>
-                      ) : null}
-                      {hit.fileType === 'page' && hit.entryId ? (
-                        <button
-                          type='button'
-                          className='rounded border border-slate-200 px-2 py-0.5 disabled:opacity-50'
-                          disabled={!!kbBusy}
-                          onClick={() =>
-                            void run('正在读取全文…', async () => {
-                              setContent(await getLexiangEntryContentApi(hit.entryId || ''));
-                            })
-                          }
-                        >
-                          读取全文
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ul>
+                在乐享打开
+              </a>
+            ) : null}
+            {selectedHit.entryId ? (
+              <button
+                type='button'
+                className='rounded border border-slate-200 px-2 py-0.5 disabled:opacity-50'
+                disabled={!!kbBusy}
+                onClick={() =>
+                  void run('正在读取全文…', async () => {
+                    setContent(await getLexiangEntryContentApi(selectedHit.entryId || ''));
+                  })
+                }
+              >
+                读取全文
+              </button>
+            ) : null}
+          </div>
         ) : null}
         <button
           type='button'
           className='rounded bg-slate-900 px-2 py-1 text-xs text-white disabled:opacity-50'
-          disabled={!!kbBusy || selected.length === 0}
+          disabled={!!kbBusy || !selectedHit}
           onClick={() =>
             void run('DeepSeek 总结中…', async () => {
-              const items = selected
-                .map((index) => hits[index])
-                .filter(Boolean)
-                .map((hit) => ({
-                  title: hit.title,
-                  content: hit.content,
-                  entryId: hit.entryId,
-                }));
-              const result = await summarizeLexiangHitsApi(items);
+              if (!selectedHit) return;
+              const result = await summarizeLexiangHitsApi([
+                {
+                  title: selectedHit.title,
+                  content: selectedHit.content,
+                  entryId: selectedHit.entryId,
+                },
+              ]);
               setSummary(result?.summary || '');
             })
           }
         >
-          用 DeepSeek 总结选中的 {selected.length} 条
+          用 DeepSeek 总结这篇
         </button>
         {content ? (
           <div className='mt-3'>
-            <div className='mb-1 font-medium break-all'>示例 2 · {content.name || content.id}</div>
+            <div className='mb-1 font-medium break-all'>{content.name || content.id}</div>
+            <div className='mb-2 flex flex-wrap gap-2 text-xs'>
+              {content.openUrl ? (
+                <a
+                  className='text-slate-700 underline'
+                  href={content.openUrl}
+                  target='_blank'
+                  rel='noreferrer'
+                >
+                  在乐享打开
+                </a>
+              ) : null}
+              {content.downloadUrl ? (
+                <a
+                  className='text-slate-700 underline'
+                  href={content.downloadUrl}
+                  target='_blank'
+                  rel='noreferrer'
+                >
+                  下载原文件
+                </a>
+              ) : null}
+            </div>
+            {content.image && content.downloadUrl ? (
+              <img
+                src={content.downloadUrl}
+                alt={content.name || '图片'}
+                className='mb-2 max-h-80 max-w-full'
+              />
+            ) : null}
             {content.truncated ? (
               <p className='mb-1 text-xs text-slate-500'>正文过长，页面只展示前 20000 字。</p>
             ) : null}
-            <pre className='max-h-80 overflow-auto rounded bg-slate-50 p-2 text-xs whitespace-pre-wrap'>
-              {content.text || '（正文为空）'}
-            </pre>
+            {content.text ? (
+              <pre className='max-h-80 overflow-auto rounded bg-slate-50 p-2 text-xs whitespace-pre-wrap'>
+                {content.text}
+              </pre>
+            ) : null}
           </div>
         ) : null}
         {summary ? (
