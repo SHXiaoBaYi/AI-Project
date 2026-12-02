@@ -31,6 +31,6 @@ public class LexiangKbContentVO {
     @Schema(description = "是否为图片，可直接用下载地址预览")
     private Boolean image;
 
-    @Schema(description = "正文来源：page 线上文档，file 原文件抽取，ocr 图片识别，asr 音视频转写")
+    @Schema(description = "正文来源：page 线上文档，parsed 乐享解析，file 原文件抽取，flink 外链页面，ocr 图片识别，asr 音视频转写")
     private String textKind;
 }

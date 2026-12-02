@@ -64,6 +64,10 @@ const FILE_LABEL: Record<string, string> = {
   doc: 'Word',
   xls: 'Excel',
   ppt: '幻灯片',
+  flink: '外链',
+  wps: 'WPS',
+  txt: '文本',
+  md: 'Markdown',
 };
 
 function callerLabel(caller: LexiangCaller | null) {
