@@ -80,6 +80,24 @@ public class LexiangTokenService {
         });
     }
 
+    /** 乐享返回 401 时丢掉缓存票，立刻再换一张。仍受 20 次/10 分钟限制。 */
+    public LexiangAccess forceRefresh() {
+        return refreshGate.call(() -> {
+            Snapshot app = appService.requireEnabled();
+            Cached cached = loadCached();
+            LocalDateTime now = LocalDateTime.now();
+            if (LexiangTokenPolicy.rateLimited(now,
+                    cached == null ? null : cached.windowStartedAt(),
+                    cached == null ? 0 : cached.windowFetchCount(),
+                    app.rateLimit(), app.rateWindowSeconds())) {
+                throw new BusinessException(rateLimitMessage(app));
+            }
+            Fetched fetched = exchange(app.tokenUrl(), app.appKey(), app.appSecret());
+            Cached saved = persist(cached, fetched, app.rateWindowSeconds());
+            return new LexiangAccess(saved.tokenType(), saved.accessToken(), saved.expireAt());
+        });
+    }
+
     public LexiangProbeVO probe(LexiangAppDTO dto) {
         String key = dto.getAppKey() == null ? "" : dto.getAppKey().trim();
         String submittedSecret = StringUtils.hasText(dto.getAppSecret()) ? dto.getAppSecret().trim() : "";
