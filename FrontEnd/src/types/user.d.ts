@@ -25,6 +25,9 @@ export interface UserVO {
   dingtalkBound?: number;
   dingtalkUserId?: string;
   dingtalkUnionId?: string;
+  lexiangBound?: number;
+  lexiangStaffId?: string;
+  lexiangStaffName?: string;
 }
 
 export interface UserDTO {

@@ -37,6 +37,12 @@ public class SysLexiangKbController {
         return Result.ok(lexiangUserService.currentCaller());
     }
 
+    @Operation(summary = "列出当前成员能看到的知识")
+    @GetMapping("/mine")
+    public Result<List<LexiangKbHitVO>> mine() {
+        return Result.ok(lexiangKbService.listReadable());
+    }
+
     @Operation(summary = "搜索当前成员能读到的知识")
     @PostMapping("/search")
     public Result<List<LexiangKbHitVO>> search(@Valid @RequestBody LexiangKbSearchDTO dto) {

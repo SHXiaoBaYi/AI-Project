@@ -3,7 +3,7 @@ import { useLocation } from 'react-router-dom';
 import {
   getLexiangCallerApi,
   getLexiangEntryContentApi,
-  searchLexiangKnowledgeApi,
+  listMyLexiangKnowledgeApi,
   summarizeLexiangHitsApi,
   type LexiangCaller,
   type LexiangKbContent,
@@ -42,6 +42,16 @@ function errorText(error: unknown) {
   return http.response?.data?.msg || http.message || '请求失败';
 }
 
+function isParentMessage(event: MessageEvent) {
+  if (window.parent === window || event.source !== window.parent) return false;
+  const payload = event.data;
+  if (payload && typeof payload === 'object' && 'source' in payload) {
+    const source = String((payload as { source?: unknown }).source || '');
+    if (/react-devtools|webpack|vite|extension/i.test(source)) return false;
+  }
+  return true;
+}
+
 function callerLabel(caller: LexiangCaller | null) {
   if (!caller) return '';
   const name = caller.nickname || caller.username || '';
@@ -59,8 +69,8 @@ export default function OnlineKfPage() {
   const [kbError, setKbError] = useState('');
   const [kbBusy, setKbBusy] = useState('');
   const [caller, setCaller] = useState<LexiangCaller | null>(null);
-  const [query, setQuery] = useState('');
   const [hits, setHits] = useState<LexiangKbHit[]>([]);
+  const embedded = window.parent !== window;
   const [selected, setSelected] = useState<number[]>([]);
   const [content, setContent] = useState<LexiangKbContent | null>(null);
   const [summary, setSummary] = useState('');
@@ -69,21 +79,19 @@ export default function OnlineKfPage() {
   const params = useMemo(() => Array.from(new URLSearchParams(location.search).entries()), [location.search]);
 
   useEffect(() => {
+    if (!embedded) return;
     const onMessage = (event: MessageEvent) => {
-      setMessages((prev) =>
-        [
-          {
-            at: new Date().toLocaleTimeString(),
-            origin: event.origin || '(空)',
-            data: formatMessageData(event.data),
-          },
-          ...prev,
-        ].slice(0, 20),
-      );
+      if (!isParentMessage(event)) return;
+      const data = formatMessageData(event.data);
+      const origin = event.origin || '(空)';
+      setMessages((prev) => {
+        if (prev.some((item) => item.origin === origin && item.data === data)) return prev;
+        return [{ at: new Date().toLocaleTimeString(), origin, data }, ...prev].slice(0, 20);
+      });
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [embedded]);
 
   const run = async (label: string, action: () => Promise<void>) => {
     setKbBusy(label);
@@ -97,12 +105,38 @@ export default function OnlineKfPage() {
     }
   };
 
-  useEffect(() => {
-    void run('正在确认乐享身份…', async () => {
-      setCaller((await getLexiangCallerApi()) ?? null);
+  const loadMine = () =>
+    run('正在读取可见知识…', async () => {
+      const list = (await listMyLexiangKnowledgeApi()) ?? [];
+      setHits(list);
+      setSelected([]);
+      setContent(null);
+      setSummary('');
     });
-    // 只在进入页面时确认一次当前登录人
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      setKbBusy('正在确认乐享身份…');
+      setKbError('');
+      try {
+        const me = (await getLexiangCallerApi()) ?? null;
+        if (cancelled) return;
+        setCaller(me);
+        if (!me?.bound) return;
+        setKbBusy('正在读取可见知识…');
+        const list = (await listMyLexiangKnowledgeApi()) ?? [];
+        if (cancelled) return;
+        setHits(list);
+      } catch (error) {
+        if (!cancelled) setKbError(errorText(error));
+      } finally {
+        if (!cancelled) setKbBusy('');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const toggleSelected = (index: number) => {
@@ -130,52 +164,32 @@ export default function OnlineKfPage() {
       <section className='mb-3 rounded-lg bg-white p-3'>
         <div className='mb-2 font-medium'>我能读到的乐享知识</div>
         <p className='mb-3 text-slate-500'>
-          按当前登录人绑定的乐享员工帐号搜索，乐享只返回这个人有权限的内容。勾选后可用 DeepSeek 总结，一次最多 5 条。
+          进入页面后按当前登录人的乐享员工帐号直接列出能看到的知识，不用先填名称。勾选后可用 DeepSeek 总结，一次最多 5
+          条。
         </p>
         {caller?.bound ? (
-          <p className='mb-3 text-xs text-slate-600'>当前身份：{callerLabel(caller)}</p>
+          <div className='mb-3 flex flex-wrap items-center gap-2 text-xs text-slate-600'>
+            <span>当前身份：{callerLabel(caller)}</span>
+            <button
+              type='button'
+              className='rounded border border-slate-200 px-2 py-0.5 disabled:opacity-50'
+              disabled={!!kbBusy}
+              onClick={() => void loadMine()}
+            >
+              {kbBusy || '重新读取'}
+            </button>
+          </div>
         ) : (
           <p className='mb-3 text-amber-700'>
             {caller
-              ? '当前账号还没绑定乐享员工帐号。请到「系统管理 → 乐享知识库」绑定后再搜索。'
+              ? '当前账号还没绑定乐享员工帐号。请到「系统管理 → 用户管理」绑定后再读取。'
               : '正在确认当前登录人，或本浏览器尚未登录后台。'}
           </p>
         )}
-        <div className='mb-3 flex gap-2'>
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder='输入要查找的知识，例如：退货流程'
-            className='min-w-0 flex-1 rounded border border-slate-200 px-2 py-1 text-xs'
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter' || !query.trim() || !caller?.bound || kbBusy) return;
-              void run('正在搜索可见知识…', async () => {
-                const list = (await searchLexiangKnowledgeApi(query.trim())) ?? [];
-                setHits(list);
-                setSelected([]);
-                setContent(null);
-                setSummary('');
-              });
-            }}
-          />
-          <button
-            type='button'
-            className='rounded bg-slate-900 px-2 py-1 text-xs text-white disabled:opacity-50'
-            disabled={!!kbBusy || !query.trim() || !caller?.bound}
-            onClick={() =>
-              void run('正在搜索可见知识…', async () => {
-                const list = (await searchLexiangKnowledgeApi(query.trim())) ?? [];
-                setHits(list);
-                setSelected([]);
-                setContent(null);
-                setSummary('');
-              })
-            }
-          >
-            {kbBusy || '读取我能看的知识'}
-          </button>
-        </div>
         {kbError ? <p className='mb-3 break-all text-red-600'>{kbError}</p> : null}
+        {caller?.bound && !kbBusy && !kbError && hits.length === 0 ? (
+          <p className='mb-3 text-slate-500'>这个乐享帐号当前没有读到可见知识。</p>
+        ) : null}
         {hits.length > 0 ? (
           <ul className='mb-3 space-y-2'>
             {hits.map((hit, index) => (
@@ -209,7 +223,7 @@ export default function OnlineKfPage() {
                           在乐享打开
                         </a>
                       ) : null}
-                      {hit.entryId ? (
+                      {hit.fileType === 'page' && hit.entryId ? (
                         <button
                           type='button'
                           className='rounded border border-slate-200 px-2 py-0.5 disabled:opacity-50'
@@ -325,7 +339,11 @@ export default function OnlineKfPage() {
       <section className='rounded-lg bg-white p-3'>
         <div className='mb-2 font-medium'>父页面 postMessage（{messages.length}）</div>
         {messages.length === 0 ? (
-          <p className='text-slate-500'>还没有收到父页面消息。七鱼若用 postMessage 传会话，会显示在这里。</p>
+          <p className='text-slate-500'>
+            {embedded
+              ? '还没有收到父页面消息。七鱼若用 postMessage 传会话，会显示在这里。相同内容不会重复记录。'
+              : '当前页面没有父页面，已停止监听。只有被七鱼嵌进来时，才接收父页面发来的消息。'}
+          </p>
         ) : (
           <ul className='space-y-2'>
             {messages.map((item, index) => (

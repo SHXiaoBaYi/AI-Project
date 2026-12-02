@@ -70,7 +70,7 @@ public class SysLexiangController {
 
     @Operation(summary = "绑定或解除系统用户的乐享员工帐号")
     @PutMapping("/users")
-    @RequiresPermission("system:lexiang:edit")
+    @RequiresPermission("system:user:edit")
     @Log(title = "乐享知识库", businessType = 2)
     public Result<Void> bindUser(@Valid @RequestBody LexiangUserBindDTO dto) {
         String staffId = dto.getStaffId() == null ? "" : dto.getStaffId().trim();

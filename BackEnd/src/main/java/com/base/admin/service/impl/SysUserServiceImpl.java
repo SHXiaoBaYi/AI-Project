@@ -82,6 +82,7 @@ public class SysUserServiceImpl implements SysUserService {
                 new Page<>(query.getPageNum(), query.getPageSize()), wrapper);
         List<UserVO> rows = page.getRecords().stream().map(this::toUserVO).collect(Collectors.toList());
         fillDingTalk(rows);
+        fillLexiang(rows);
         return new PageResult<>(page.getTotal(), rows);
     }
 
@@ -93,6 +94,7 @@ public class SysUserServiceImpl implements SysUserService {
         }
         UserVO vo = toUserVO(user);
         fillDingTalk(List.of(vo));
+        fillLexiang(List.of(vo));
         return vo;
     }
 
@@ -241,6 +243,28 @@ public class SysUserServiceImpl implements SysUserService {
                 vo.setDingtalkBound(1);
                 vo.setDingtalkUserId(rs.getString("dingtalk_user_id"));
                 vo.setDingtalkUnionId(rs.getString("dingtalk_union_id"));
+            }
+        }, args);
+    }
+
+    private void fillLexiang(List<UserVO> rows) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        String marks = rows.stream().map(row -> "?").collect(Collectors.joining(","));
+        Object[] args = rows.stream().map(UserVO::getUserId).toArray();
+        Map<Long, UserVO> byId = new HashMap<>();
+        rows.forEach(row -> {
+            row.setLexiangBound(0);
+            byId.put(row.getUserId(), row);
+        });
+        jdbc.query("SELECT user_id, staff_id, staff_name FROM sys_lexiang_user WHERE is_active = 1 AND user_id IN ("
+                + marks + ")", rs -> {
+            UserVO vo = byId.get(rs.getLong("user_id"));
+            if (vo != null) {
+                vo.setLexiangBound(1);
+                vo.setLexiangStaffId(rs.getString("staff_id"));
+                vo.setLexiangStaffName(rs.getString("staff_name"));
             }
         }, args);
     }

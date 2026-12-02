@@ -50,4 +50,13 @@ public class UserVO {
 
     @Schema(description = "钉钉 unionId")
     private String dingtalkUnionId;
+
+    @Schema(description = "是否已绑定乐享，1是 0否")
+    private Integer lexiangBound;
+
+    @Schema(description = "乐享员工帐号")
+    private String lexiangStaffId;
+
+    @Schema(description = "乐享成员姓名")
+    private String lexiangStaffName;
 }

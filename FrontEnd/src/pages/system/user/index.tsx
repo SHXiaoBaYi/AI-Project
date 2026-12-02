@@ -4,6 +4,7 @@ import type { ActionType, ProColumnType } from '@ant-design/pro-components';
 import BaseProTable from '@/components/BaseProTable';
 import BaseModalForm from '@/components/BaseModalForm/index';
 import { App, Tag } from 'antd';
+import { bindLexiangUserApi } from '@/api/lexiang';
 import { getUserListApi, updateUserApi, assignRolesApi } from '@/api/user';
 import { getRoleListApi } from '@/api/role';
 import ActionButtons from '@/components/Buttons/ActionButtons';
@@ -14,6 +15,7 @@ import tools from '@/utils/tools';
 import validate from '@/utils/validate';
 import type { UserVO } from '@/types/user';
 import BindDingTalkModal from './components/BindDingTalkModal';
+import BindLexiangModal from './components/BindLexiangModal';
 import { unbindHrDingTalkApi } from '@/api/hr';
 import { createTimeDisplayColumn, createTimeRangeColumn } from '@/components/table/createTimeColumns';
 
@@ -30,6 +32,8 @@ const UserManage = memo(function UserManage() {
   const [formModalKey, setFormModalKey] = useState(0);
   const [bindUser, setBindUser] = useState<UserVO | null>(null);
   const [bindOpen, setBindOpen] = useState(false);
+  const [lexiangUser, setLexiangUser] = useState<UserVO | null>(null);
+  const [lexiangOpen, setLexiangOpen] = useState(false);
 
   const openUserModal = async (user?: UserVO) => {
     setEditingUser(user ?? null);
@@ -85,6 +89,23 @@ const UserManage = memo(function UserManage() {
         hideInForm: true,
         ellipsis: true,
         render: (_, record) => record.dingtalkUnionId || '—',
+      },
+      {
+        title: '乐享',
+        dataIndex: 'lexiangBound',
+        width: 90,
+        search: false,
+        hideInForm: true,
+        render: (_, record) => (record.lexiangBound === 1 ? <Tag color='green'>已绑定</Tag> : <Tag>未绑定</Tag>),
+      },
+      {
+        title: '乐享帐号',
+        dataIndex: 'lexiangStaffId',
+        width: 140,
+        search: false,
+        hideInForm: true,
+        ellipsis: true,
+        render: (_, record) => record.lexiangStaffName || record.lexiangStaffId || '—',
       },
       { title: '邮箱', dataIndex: 'email', width: 200, ellipsis: true, formItemProps: { rules: validate.email } },
       {
@@ -175,7 +196,7 @@ const UserManage = memo(function UserManage() {
       {
         title: '操作',
         valueType: 'option',
-        width: 200,
+        width: 280,
         render: (_, record) => (
           <ActionButtons
             items={[
@@ -220,6 +241,27 @@ const UserManage = memo(function UserManage() {
                 },
               },
               {
+                key: 'lexiang',
+                perm: 'system:user:edit',
+                label: '绑定乐享',
+                onClick: () => {
+                  setLexiangUser(record);
+                  setLexiangOpen(true);
+                },
+              },
+              {
+                key: 'unbindLexiang',
+                perm: 'system:user:edit',
+                label: '解除乐享',
+                disabled: record.lexiangBound !== 1,
+                confirmTitle: '解除后，这个用户不能再按自己的乐享权限读取知识',
+                onClick: async () => {
+                  await bindLexiangUserApi({ userId: record.userId, staffId: '' });
+                  message.success('已解除');
+                  actionRef.current?.reload();
+                },
+              },
+              {
                 key: 'detail',
                 label: '详情',
                 onClick: () => {
@@ -241,7 +283,7 @@ const UserManage = memo(function UserManage() {
         headerTitle='用户列表'
         actionRef={actionRef}
         rowKey='userId'
-        scroll={{ x: 1680 }}
+        scroll={{ x: 1960 }}
         request={async (params) => {
           const { rows: data, total } = await getUserListApi(tools.handleSearchParams(params));
           return { data, total, success: true };
@@ -318,6 +360,12 @@ const UserManage = memo(function UserManage() {
         user={bindUser}
         open={bindOpen}
         onOpenChange={setBindOpen}
+        onSuccess={() => actionRef.current?.reload()}
+      />
+      <BindLexiangModal
+        user={lexiangUser}
+        open={lexiangOpen}
+        onOpenChange={setLexiangOpen}
         onSuccess={() => actionRef.current?.reload()}
       />
     </>

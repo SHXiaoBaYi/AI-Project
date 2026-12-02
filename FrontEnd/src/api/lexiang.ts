@@ -79,10 +79,6 @@ export type LexiangKbSummary = {
 
 const kbSilent = { silent: true, timeout: 30000 };
 
-export function listLexiangUsersApi() {
-  return request.get<unknown, LexiangUserBind[]>('/system/lexiang/users');
-}
-
 export function bindLexiangUserApi(data: { userId: number; staffId?: string }) {
   return request.put('/system/lexiang/users', data);
 }
@@ -91,8 +87,8 @@ export function getLexiangCallerApi() {
   return request.get<unknown, LexiangCaller>('/system/lexiang/kb/me', kbSilent);
 }
 
-export function searchLexiangKnowledgeApi(query: string) {
-  return request.post<unknown, LexiangKbHit[]>('/system/lexiang/kb/search', { query }, kbSilent);
+export function listMyLexiangKnowledgeApi() {
+  return request.get<unknown, LexiangKbHit[]>('/system/lexiang/kb/mine', kbSilent);
 }
 
 export function getLexiangEntryContentApi(entryId: string) {

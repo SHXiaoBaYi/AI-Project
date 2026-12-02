@@ -76,6 +76,44 @@ public class LexiangKbService {
         return list;
     }
 
+    /** 不带关键词，按当前成员身份列出其可见知识。乐享按 x-staff-id 做权限过滤。 */
+    public List<LexiangKbHitVO> listReadable() {
+        ObjectNode body = mapper.createObjectNode();
+        body.put("limit", 100);
+        body.put("sort_by", "-edited_at");
+        JsonNode root = postJson("/cgi-bin/v1/kb/entries/search", body);
+        JsonNode listNode = root.path("data");
+        if (listNode.isObject()) {
+            listNode = listNode.path("list");
+        }
+        List<LexiangKbHitVO> list = new ArrayList<>();
+        if (!listNode.isArray()) {
+            return list;
+        }
+        for (JsonNode item : listNode) {
+            LexiangKbHitVO vo = new LexiangKbHitVO();
+            JsonNode attributes = item.path("attributes");
+            if (attributes.isObject()) {
+                vo.setTitle(attributes.path("name").asText(""));
+                vo.setFileType(attributes.path("entry_type").asText(""));
+                vo.setEntryId(item.path("id").asText(""));
+            } else {
+                vo.setTitle(item.path("title").asText(""));
+                vo.setContent(item.path("content").asText(""));
+                vo.setUrl(item.path("url").asText(""));
+                vo.setFileType(item.path("file_type").asText(""));
+                vo.setEntryId(entryIdFromUrl(vo.getUrl()));
+            }
+            if ("page".equals(vo.getFileType()) && StringUtils.hasText(vo.getEntryId()) && !StringUtils.hasText(vo.getUrl())) {
+                vo.setUrl("https://lexiangla.com/pages/" + vo.getEntryId());
+            }
+            if (StringUtils.hasText(vo.getTitle()) || StringUtils.hasText(vo.getEntryId())) {
+                list.add(vo);
+            }
+        }
+        return list;
+    }
+
     /** 绑定前核对乐享员工帐号是否存在。这个接口只认应用凭证，不代表该成员的知识权限。 */
     public String lookupStaffName(String staffId) {
         String account = requireStaffAccount(staffId);
