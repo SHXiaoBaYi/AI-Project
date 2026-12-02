@@ -21,11 +21,12 @@ export default function App() {
   const routesLoaded = useSelector((state: RootState) => state.menu.routesLoaded);
 
   const fetchingRef = useRef(false);
-  // 催评落地页自己做免登，不能等后台会话，也不能被互踢跳走
-  const onReviewEntry = (window.location.pathname || '').includes('/hr/review-entry');
+  // 催评落地页自己做免登；七鱼侧边栏只展示地址，两者都不能等后台会话，也不能被互踢跳走
+  const pathname = window.location.pathname || '';
+  const onStandalonePage = pathname.includes('/hr/review-entry') || pathname.includes('/online-kf');
 
   useEffect(() => {
-    if (onReviewEntry) {
+    if (onStandalonePage) {
       return;
     }
     if (token && !routesLoaded && !fetchingRef.current) {
@@ -34,11 +35,11 @@ export default function App() {
         fetchingRef.current = false;
       });
     }
-  }, [token, routesLoaded, dispatch, onReviewEntry]);
+  }, [token, routesLoaded, dispatch, onStandalonePage]);
 
-  // 定时探活：被其他设备强制下线后尽快跳回登录页。催评免登不参与互踢，这里不探活。
+  // 定时探活：被其他设备强制下线后尽快跳回登录页。独立落地页不参与互踢，这里不探活。
   useEffect(() => {
-    if (!token || onReviewEntry) {
+    if (!token || onStandalonePage) {
       return;
     }
     const timer = window.setInterval(() => {
@@ -47,10 +48,10 @@ export default function App() {
       });
     }, 10000);
     return () => window.clearInterval(timer);
-  }, [token, onReviewEntry]);
+  }, [token, onStandalonePage]);
 
-  const isLoggedIn = !!token && routesLoaded && !onReviewEntry;
-  const showLoading = !!token && !routesLoaded && !onReviewEntry;
+  const isLoggedIn = !!token && routesLoaded && !onStandalonePage;
+  const showLoading = !!token && !routesLoaded && !onStandalonePage;
   // 登录态变化才重建路由；避免每次渲染 new createBrowserRouter 导致导航丢状态
   const router = useMemo(() => createAppRouter(menus, isLoggedIn), [menus, isLoggedIn]);
 

@@ -31,6 +31,7 @@ function PagePlaceholder() {
 }
 
 const Login = lazy(() => import('@/pages/login'));
+const OnlineKfPage = lazy(() => import('@/pages/online-kf'));
 const NotFound = lazy(() => import('@/pages/404'));
 const Demo = lazy(() => import('@/pages/test/demo'));
 const DataScopePage = lazy(() => import('@/pages/system/data-scope'));
@@ -135,6 +136,11 @@ export function createAppRouter(menus: MenuTree[], isLoggedIn: boolean) {
           errorElement: <RouteErrorPage />,
         },
         {
+          path: '/online-kf',
+          element: withSuspense(OnlineKfPage),
+          errorElement: <RouteErrorPage />,
+        },
+        {
           path: '/dingtalk/bridge',
           element: withSuspense(DingTalkBridgePage),
           errorElement: <RouteErrorPage />,
@@ -180,6 +186,11 @@ export function createAppRouter(menus: MenuTree[], isLoggedIn: boolean) {
             replace
           />
         ),
+      },
+      {
+        path: '/online-kf',
+        element: withSuspense(OnlineKfPage),
+        errorElement: <RouteErrorPage />,
       },
       {
         path: '/dingtalk/bridge',

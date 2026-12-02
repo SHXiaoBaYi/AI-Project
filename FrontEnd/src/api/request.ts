@@ -38,7 +38,8 @@ function isDingTalkBridgePath() {
       path.includes('/dingtalk/bridge') ||
       path.includes('/train/cashier-assistant') ||
       path.includes('/robot/link-monitor/fill') ||
-      path.includes('/hr/review-entry')
+      path.includes('/hr/review-entry') ||
+      path.includes('/online-kf')
     );
   } catch {
     return false;
