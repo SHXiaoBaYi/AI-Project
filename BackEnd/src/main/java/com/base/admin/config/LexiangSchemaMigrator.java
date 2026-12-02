@@ -59,6 +59,22 @@ public class LexiangSchemaMigrator implements ApplicationRunner {
                   UNIQUE KEY uk_lexiang_token_app (app_id)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='乐享全站共用 access_token'
                 """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS sys_lexiang_user (
+                  id           BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
+                  user_id      BIGINT      NOT NULL                COMMENT '系统用户 ID',
+                  staff_id     VARCHAR(64) NOT NULL                COMMENT '乐享员工帐号，请求头 x-staff-id',
+                  staff_name   VARCHAR(128) NOT NULL DEFAULT ''    COMMENT '乐享成员姓名，绑定时回填',
+                  create_by    VARCHAR(50) DEFAULT ''              COMMENT '创建者',
+                  create_time  DATETIME    DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+                  update_by    VARCHAR(50) DEFAULT ''              COMMENT '更新者',
+                  update_time  DATETIME    DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+                  is_active    TINYINT     NOT NULL DEFAULT 1      COMMENT '是否有效 1=有效 0=已删除',
+                  PRIMARY KEY (id),
+                  UNIQUE KEY uk_lexiang_user (user_id),
+                  UNIQUE KEY uk_lexiang_staff (staff_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统用户与乐享员工帐号'
+                """);
         Integer count = jdbc.queryForObject("SELECT COUNT(1) FROM sys_lexiang_app WHERE id = 1", Integer.class);
         if (count == null || count == 0) {
             jdbc.update("""

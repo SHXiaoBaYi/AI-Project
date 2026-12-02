@@ -44,12 +44,24 @@ export function testLexiangAppApi(data: LexiangAppDTO) {
   return request.post<unknown, LexiangProbeVO>('/system/lexiang/test', data);
 }
 
-export type LexiangKbNode = {
-  id: string;
-  name: string;
-  entryType?: string;
-  hasChildren?: boolean;
-  rootEntryId?: string;
+export type LexiangUserBind = {
+  userId: number;
+  username?: string;
+  nickname?: string;
+  staffId?: string;
+  staffName?: string;
+};
+
+export type LexiangCaller = LexiangUserBind & {
+  bound?: boolean;
+};
+
+export type LexiangKbHit = {
+  title: string;
+  content?: string;
+  url?: string;
+  fileType?: string;
+  entryId?: string;
 };
 
 export type LexiangKbContent = {
@@ -67,32 +79,30 @@ export type LexiangKbSummary = {
 
 const kbSilent = { silent: true, timeout: 30000 };
 
-export function listLexiangTeamsApi() {
-  return request.get<unknown, LexiangKbNode[]>('/system/lexiang/kb/teams', kbSilent);
+export function listLexiangUsersApi() {
+  return request.get<unknown, LexiangUserBind[]>('/system/lexiang/users');
 }
 
-export function listLexiangSpacesApi(teamId: string) {
-  return request.get<unknown, LexiangKbNode[]>('/system/lexiang/kb/spaces', { ...kbSilent, params: { teamId } });
+export function bindLexiangUserApi(data: { userId: number; staffId?: string }) {
+  return request.put('/system/lexiang/users', data);
 }
 
-export function listLexiangEntriesApi(spaceId: string, parentId?: string) {
-  return request.get<unknown, LexiangKbNode[]>('/system/lexiang/kb/entries', {
-    ...kbSilent,
-    params: { spaceId, parentId: parentId || undefined },
-  });
+export function getLexiangCallerApi() {
+  return request.get<unknown, LexiangCaller>('/system/lexiang/kb/me', kbSilent);
+}
+
+export function searchLexiangKnowledgeApi(query: string) {
+  return request.post<unknown, LexiangKbHit[]>('/system/lexiang/kb/search', { query }, kbSilent);
 }
 
 export function getLexiangEntryContentApi(entryId: string) {
   return request.get<unknown, LexiangKbContent>(`/system/lexiang/kb/entries/${entryId}/content`, kbSilent);
 }
 
-export function summarizeLexiangEntriesApi(entryIds: string[]) {
+export function summarizeLexiangHitsApi(items: { title: string; content?: string; entryId?: string }[]) {
   return request.post<unknown, LexiangKbSummary>(
     '/system/lexiang/kb/summarize',
-    { entryIds },
-    {
-      silent: true,
-      timeout: 120000,
-    },
+    { items },
+    { silent: true, timeout: 120000 },
   );
 }

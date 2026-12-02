@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
+  getLexiangCallerApi,
   getLexiangEntryContentApi,
-  listLexiangEntriesApi,
-  listLexiangSpacesApi,
-  listLexiangTeamsApi,
-  summarizeLexiangEntriesApi,
+  searchLexiangKnowledgeApi,
+  summarizeLexiangHitsApi,
+  type LexiangCaller,
   type LexiangKbContent,
-  type LexiangKbNode,
+  type LexiangKbHit,
 } from '@/api/lexiang';
 
 type InboundMessage = {
@@ -25,27 +25,29 @@ function formatMessageData(data: unknown) {
   }
 }
 
-const ENTRY_LABEL: Record<string, string> = {
-  page: '线上文档',
-  folder: '文件夹',
-  file: '文件',
-  video: '视频',
-  audio: '音频',
-  smartsheet: '智能表格',
-};
-
 function errorText(error: unknown) {
   const http = error as { response?: { status?: number; data?: { msg?: string } }; message?: string };
   if (/timeout/i.test(http.message || '')) {
-    return '请求超时。总结可少选几篇再试。';
+    return '请求超时。总结可少选几条再试。';
   }
-  if (http.response?.status === 401 || http.response?.status === 403) {
-    return '请先用有「乐享知识库」权限的账号在本浏览器登录后台，再回到本页。本页免登，读取知识库仍走后台权限。';
+  if (http.response?.status === 401) {
+    return '请先在本浏览器登录后台，再回到本页。本页免登，读取知识仍使用当前登录人的乐享身份。';
+  }
+  if (http.response?.status === 502 || http.response?.status === 503) {
+    return '后台没有响应。请先重启接到这个页面的后端；本地前端默认把接口转到测试环境，新接口要发到那台机器，或把代理改到本机后端。';
   }
   if (error instanceof Error && error.message && !error.message.startsWith('Request failed')) {
     return error.message;
   }
   return http.response?.data?.msg || http.message || '请求失败';
+}
+
+function callerLabel(caller: LexiangCaller | null) {
+  if (!caller) return '';
+  const name = caller.nickname || caller.username || '';
+  return caller.staffName
+    ? `${name}（乐享：${caller.staffName} / ${caller.staffId}）`
+    : `${name}（乐享帐号 ${caller.staffId}）`;
 }
 
 /** 七鱼侧边栏调试页：展示地址参数，并试读乐享知识、用 DeepSeek 总结选中文档。 */
@@ -56,14 +58,10 @@ export default function OnlineKfPage() {
 
   const [kbError, setKbError] = useState('');
   const [kbBusy, setKbBusy] = useState('');
-  const [manualTeamId, setManualTeamId] = useState('');
-  const [teams, setTeams] = useState<LexiangKbNode[]>([]);
-  const [teamId, setTeamId] = useState('');
-  const [spaces, setSpaces] = useState<LexiangKbNode[]>([]);
-  const [spaceId, setSpaceId] = useState('');
-  const [folderStack, setFolderStack] = useState<LexiangKbNode[]>([]);
-  const [entries, setEntries] = useState<LexiangKbNode[]>([]);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [caller, setCaller] = useState<LexiangCaller | null>(null);
+  const [query, setQuery] = useState('');
+  const [hits, setHits] = useState<LexiangKbHit[]>([]);
+  const [selected, setSelected] = useState<number[]>([]);
   const [content, setContent] = useState<LexiangKbContent | null>(null);
   const [summary, setSummary] = useState('');
 
@@ -99,51 +97,19 @@ export default function OnlineKfPage() {
     }
   };
 
-  const loadSpaces = (nextTeamId: string) =>
-    run('正在读取知识库…', async () => {
-      const list = (await listLexiangSpacesApi(nextTeamId)) ?? [];
-      setTeamId(nextTeamId);
-      setSpaces(list);
-      setSpaceId('');
-      setEntries([]);
-      setFolderStack([]);
-      setContent(null);
-      setSummary('');
-      setSelectedIds([]);
+  useEffect(() => {
+    void run('正在确认乐享身份…', async () => {
+      setCaller((await getLexiangCallerApi()) ?? null);
     });
+    // 只在进入页面时确认一次当前登录人
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const loadEntries = (nextSpaceId: string, parent?: LexiangKbNode, stack?: LexiangKbNode[]) =>
-    run('正在读取目录…', async () => {
-      const list = (await listLexiangEntriesApi(nextSpaceId, parent?.id)) ?? [];
-      setSpaceId(nextSpaceId);
-      setFolderStack(stack ?? []);
-      setEntries(list);
-    });
-
-  const openEntry = (entry: LexiangKbNode) => {
-    if (entry.entryType === 'folder') {
-      const nextStack = [...folderStack, entry];
-      void loadEntries(spaceId, entry, nextStack);
-      return;
-    }
-    if (entry.entryType !== 'page') {
-      setKbError(
-        `「${entry.name || entry.id}」是${ENTRY_LABEL[entry.entryType || ''] || '非线上文档'}，目前只能拉取线上文档正文。`,
-      );
-      return;
-    }
-    void run('正在读取正文…', async () => {
-      const doc = await getLexiangEntryContentApi(entry.id);
-      setContent(doc);
-      setSelectedIds((prev) => (prev.includes(entry.id) ? prev : [...prev, entry.id].slice(0, 5)));
-    });
-  };
-
-  const toggleSelected = (id: string) => {
-    setSelectedIds((prev) => {
-      if (prev.includes(id)) return prev.filter((item) => item !== id);
+  const toggleSelected = (index: number) => {
+    setSelected((prev) => {
+      if (prev.includes(index)) return prev.filter((item) => item !== index);
       if (prev.length >= 5) return prev;
-      return [...prev, id];
+      return [...prev, index];
     });
   };
 
@@ -162,146 +128,128 @@ export default function OnlineKfPage() {
       <h1 className='mb-3 text-base font-semibold'>在线客服接入调试</h1>
 
       <section className='mb-3 rounded-lg bg-white p-3'>
-        <div className='mb-2 font-medium'>乐享知识库测试</div>
+        <div className='mb-2 font-medium'>我能读到的乐享知识</div>
         <p className='mb-3 text-slate-500'>
-          示例 1：读取团队和知识库。示例 2：点开一篇线上文档看正文。示例 3：勾选文档后用 DeepSeek 总结。一次最多 5
-          篇。需要本浏览器已登录后台。
+          按当前登录人绑定的乐享员工帐号搜索，乐享只返回这个人有权限的内容。勾选后可用 DeepSeek 总结，一次最多 5 条。
         </p>
-        <div className='mb-3 flex flex-wrap gap-2'>
+        {caller?.bound ? (
+          <p className='mb-3 text-xs text-slate-600'>当前身份：{callerLabel(caller)}</p>
+        ) : (
+          <p className='mb-3 text-amber-700'>
+            {caller
+              ? '当前账号还没绑定乐享员工帐号。请到「系统管理 → 乐享知识库」绑定后再搜索。'
+              : '正在确认当前登录人，或本浏览器尚未登录后台。'}
+          </p>
+        )}
+        <div className='mb-3 flex gap-2'>
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder='输入要查找的知识，例如：退货流程'
+            className='min-w-0 flex-1 rounded border border-slate-200 px-2 py-1 text-xs'
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || !query.trim() || !caller?.bound || kbBusy) return;
+              void run('正在搜索可见知识…', async () => {
+                const list = (await searchLexiangKnowledgeApi(query.trim())) ?? [];
+                setHits(list);
+                setSelected([]);
+                setContent(null);
+                setSummary('');
+              });
+            }}
+          />
           <button
             type='button'
             className='rounded bg-slate-900 px-2 py-1 text-xs text-white disabled:opacity-50'
-            disabled={!!kbBusy}
+            disabled={!!kbBusy || !query.trim() || !caller?.bound}
             onClick={() =>
-              void run('正在读取团队…', async () => {
-                const list = (await listLexiangTeamsApi()) ?? [];
-                setTeams(list);
-                setSpaces([]);
-                setEntries([]);
+              void run('正在搜索可见知识…', async () => {
+                const list = (await searchLexiangKnowledgeApi(query.trim())) ?? [];
+                setHits(list);
+                setSelected([]);
                 setContent(null);
                 setSummary('');
               })
             }
           >
-            {kbBusy || '示例 1 · 读取团队'}
+            {kbBusy || '读取我能看的知识'}
           </button>
         </div>
         {kbError ? <p className='mb-3 break-all text-red-600'>{kbError}</p> : null}
-        {teams.length > 0 ? (
-          <div className='mb-3 flex flex-wrap gap-2'>
-            {teams.map((team) => (
-              <button
-                key={team.id}
-                type='button'
-                className={`rounded border px-2 py-1 text-xs ${teamId === team.id ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200'}`}
-                disabled={!!kbBusy}
-                onClick={() => void loadSpaces(team.id)}
+        {hits.length > 0 ? (
+          <ul className='mb-3 space-y-2'>
+            {hits.map((hit, index) => (
+              <li
+                key={`${hit.url || hit.title}-${index}`}
+                className='rounded bg-slate-50 px-2 py-2'
               >
-                {team.name || team.id}
-              </button>
+                <div className='flex items-start gap-2'>
+                  <input
+                    type='checkbox'
+                    className='mt-0.5'
+                    checked={selected.includes(index)}
+                    onChange={() => toggleSelected(index)}
+                  />
+                  <div className='min-w-0 flex-1'>
+                    <div className='font-medium break-all'>{hit.title || '未命名'}</div>
+                    {hit.content ? (
+                      <p className='mt-1 line-clamp-3 text-xs break-all whitespace-pre-wrap text-slate-600'>
+                        {hit.content}
+                      </p>
+                    ) : null}
+                    <div className='mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500'>
+                      {hit.fileType ? <span>{hit.fileType}</span> : null}
+                      {hit.url ? (
+                        <a
+                          className='break-all text-slate-700 underline'
+                          href={hit.url}
+                          target='_blank'
+                          rel='noreferrer'
+                        >
+                          在乐享打开
+                        </a>
+                      ) : null}
+                      {hit.entryId ? (
+                        <button
+                          type='button'
+                          className='rounded border border-slate-200 px-2 py-0.5 disabled:opacity-50'
+                          disabled={!!kbBusy}
+                          onClick={() =>
+                            void run('正在读取全文…', async () => {
+                              setContent(await getLexiangEntryContentApi(hit.entryId || ''));
+                            })
+                          }
+                        >
+                          读取全文
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              </li>
             ))}
-          </div>
-        ) : null}
-        <div className='mb-3 flex gap-2'>
-          <input
-            value={manualTeamId}
-            onChange={(event) => setManualTeamId(event.target.value)}
-            placeholder='团队列表为空时，粘贴团队 ID'
-            className='min-w-0 flex-1 rounded border border-slate-200 px-2 py-1 text-xs'
-          />
-          <button
-            type='button'
-            className='rounded border border-slate-200 px-2 py-1 text-xs disabled:opacity-50'
-            disabled={!!kbBusy || !manualTeamId.trim()}
-            onClick={() => void loadSpaces(manualTeamId.trim())}
-          >
-            按团队读取
-          </button>
-        </div>
-        {spaces.length > 0 ? (
-          <div className='mb-3'>
-            <div className='mb-1 text-xs text-slate-500'>知识库</div>
-            <div className='flex flex-wrap gap-2'>
-              {spaces.map((space) => (
-                <button
-                  key={space.id}
-                  type='button'
-                  className={`rounded border px-2 py-1 text-xs ${spaceId === space.id ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200'}`}
-                  disabled={!!kbBusy}
-                  onClick={() => void loadEntries(space.id)}
-                >
-                  {space.name || space.id}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-        {spaceId ? (
-          <div className='mb-3'>
-            <div className='mb-1 flex flex-wrap items-center gap-2 text-xs text-slate-500'>
-              <span>目录</span>
-              {folderStack.length > 0 ? (
-                <button
-                  type='button'
-                  className='rounded border border-slate-200 px-2 py-0.5'
-                  disabled={!!kbBusy}
-                  onClick={() => {
-                    const next = folderStack.slice(0, -1);
-                    const parent = next[next.length - 1];
-                    void loadEntries(spaceId, parent, next);
-                  }}
-                >
-                  返回上一级
-                </button>
-              ) : null}
-              <span className='break-all'>{folderStack.map((item) => item.name || item.id).join(' / ')}</span>
-            </div>
-            {entries.length === 0 ? (
-              <p className='text-slate-500'>这个目录下没有节点。</p>
-            ) : (
-              <ul className='space-y-1'>
-                {entries.map((entry) => {
-                  const isPage = entry.entryType === 'page';
-                  return (
-                    <li
-                      key={entry.id}
-                      className='flex items-start gap-2 rounded bg-slate-50 px-2 py-1'
-                    >
-                      <input
-                        type='checkbox'
-                        className='mt-0.5'
-                        disabled={!isPage}
-                        checked={selectedIds.includes(entry.id)}
-                        onChange={() => toggleSelected(entry.id)}
-                      />
-                      <button
-                        type='button'
-                        className='min-w-0 flex-1 text-left break-all'
-                        disabled={!!kbBusy}
-                        onClick={() => openEntry(entry)}
-                      >
-                        <span className='mr-1 text-slate-400'>{ENTRY_LABEL[entry.entryType || ''] || '节点'}</span>
-                        {entry.name || entry.id}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
+          </ul>
         ) : null}
         <button
           type='button'
           className='rounded bg-slate-900 px-2 py-1 text-xs text-white disabled:opacity-50'
-          disabled={!!kbBusy || selectedIds.length === 0}
+          disabled={!!kbBusy || selected.length === 0}
           onClick={() =>
             void run('DeepSeek 总结中…', async () => {
-              const result = await summarizeLexiangEntriesApi(selectedIds);
+              const items = selected
+                .map((index) => hits[index])
+                .filter(Boolean)
+                .map((hit) => ({
+                  title: hit.title,
+                  content: hit.content,
+                  entryId: hit.entryId,
+                }));
+              const result = await summarizeLexiangHitsApi(items);
               setSummary(result?.summary || '');
             })
           }
         >
-          示例 3 · 用 DeepSeek 总结选中的 {selectedIds.length} 篇
+          用 DeepSeek 总结选中的 {selected.length} 条
         </button>
         {content ? (
           <div className='mt-3'>
