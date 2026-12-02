@@ -12,11 +12,11 @@
 | 1–99 | 系统核心（用户/角色/菜单等） | 初始化 SQL / 系统管理 |
 | 100–139、150–159、170–199、310–319 | GEO | `GeoSchemaMigrator` |
 | **355–369** | **GEO 自动监测**（GEO 子段） | `GeoSchemaMigrator` |
-| 140–149 | 系统扩展（AI / 钉钉 / 日程规则） | `AiSchemaMigrator` / `DingTalkSchemaMigrator` |
+| 140–149、280–289 | 系统扩展（AI / 钉钉 / 日程规则 / 乐享） | `AiSchemaMigrator` / `DingTalkSchemaMigrator` / `LexiangSchemaMigrator` |
 | 160–169 | 数据看板 | `db/v13_board_menu.sql` 等 |
 | **200–249、261–279** | **招聘 HR** | `HrSchemaMigrator` |
 | **250–260** | **机器人** | `RobotSchemaMigrator` |
-| 280–299 | **预留（未分配）** | 新大模块优先用此段 |
+| 290–299 | **预留（未分配）** | 新大模块优先用此段 |
 | 300–309、320–349 | 收银培训 | `TrainSchemaMigrator` |
 | 350–354、370+ | 预留 | 新模块 |
 
@@ -59,6 +59,14 @@
 | **272** | **黑名单记录** | 按钮 `hr:blacklist:log`，弹窗查看移入移出 |
 | **273** | **人才库** | `hr/talent`，权限复用 `hr:application:list`，按人归档 |
 | **274–279** | **空闲（HR 下一菜单从 274 起）** | |
+
+## 系统扩展 · 乐享（280–289）
+
+| ID | 名称 | 备注 |
+|----|------|------|
+| **280** | **乐享知识库** | 父=1，path=`lexiang`，`system:lexiang:list` |
+| **281** | **乐享配置保存** | 按钮 `system:lexiang:edit` |
+| **282–289** | **空闲（乐享下一菜单从 282 起）** | 知识空间、检索等后续能力 |
 
 ## 机器人（250–260）— 禁止占用
 

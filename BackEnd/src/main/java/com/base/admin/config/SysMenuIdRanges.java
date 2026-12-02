@@ -7,7 +7,7 @@ package com.base.admin.config;
 public final class SysMenuIdRanges {
 
     public enum Owner {
-        /** 系统管理扩展（AI/钉钉等挂在系统下） */
+        /** 系统管理扩展（AI/钉钉/乐享等挂在系统下） */
         SYSTEM_EXT,
         /** GEO 监测/内容/知识库 */
         GEO,
@@ -29,7 +29,7 @@ public final class SysMenuIdRanges {
     /** 号段是否允许该模块写入该 menu_id。 */
     public static boolean allows(Owner owner, int menuId) {
         return switch (owner) {
-            case SYSTEM_EXT -> menuId >= 140 && menuId <= 149;
+            case SYSTEM_EXT -> (menuId >= 140 && menuId <= 149) || (menuId >= 280 && menuId <= 289);
             case GEO -> (menuId >= 100 && menuId <= 139)
                     || (menuId >= 150 && menuId <= 159)
                     || (menuId >= 170 && menuId <= 199)
@@ -65,8 +65,9 @@ public final class SysMenuIdRanges {
             return Owner.GEO;
         }
         if (perm.startsWith("system:ai:") || perm.startsWith("system:dingtalk")
-                || perm.startsWith("system:schedule-rule")
-                || p.contains("ai-provider") || p.contains("dingtalk") || p.contains("schedule-rule")) {
+                || perm.startsWith("system:schedule-rule") || perm.startsWith("system:lexiang")
+                || p.contains("ai-provider") || p.contains("dingtalk") || p.contains("schedule-rule")
+                || p.contains("lexiang")) {
             return Owner.SYSTEM_EXT;
         }
         return null;
