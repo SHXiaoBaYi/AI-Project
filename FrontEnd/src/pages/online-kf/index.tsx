@@ -92,6 +92,7 @@ export default function OnlineKfPage() {
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [content, setContent] = useState<LexiangKbContent | null>(null);
   const [summary, setSummary] = useState('');
+  const [tongyiSummary, setTongyiSummary] = useState('');
 
   const href = window.location.href;
   const params = useMemo(() => Array.from(new URLSearchParams(location.search).entries()), [location.search]);
@@ -130,6 +131,7 @@ export default function OnlineKfPage() {
       setSelectedIndex(null);
       setContent(null);
       setSummary('');
+      setTongyiSummary('');
     });
 
   useEffect(() => {
@@ -179,7 +181,7 @@ export default function OnlineKfPage() {
       <section className='mb-3 rounded-lg bg-white p-3'>
         <div className='mb-2 font-medium'>我能读到的乐享知识</div>
         <p className='mb-3 text-slate-500'>
-          进入页面后列出当前登录人在乐享能读到的知识。从下拉框选一篇，再用 DeepSeek 总结。
+          进入页面后列出当前登录人在乐享能读到的知识。从下拉框选一篇，可分别用 DeepSeek 和通义总结，对照两份结果。
         </p>
         {caller?.bound ? (
           <div className='mb-3 flex flex-wrap items-center gap-2 text-xs text-slate-600'>
@@ -216,6 +218,7 @@ export default function OnlineKfPage() {
                 setSelectedIndex(next);
                 setContent(null);
                 setSummary('');
+                setTongyiSummary('');
               }}
             >
               <option value=''>请选择一篇知识</option>
@@ -258,26 +261,54 @@ export default function OnlineKfPage() {
             ) : null}
           </div>
         ) : null}
-        <button
-          type='button'
-          className='rounded bg-slate-900 px-2 py-1 text-xs text-white disabled:opacity-50'
-          disabled={!!kbBusy || !selectedHit}
-          onClick={() =>
-            void run('DeepSeek 总结中…', async () => {
-              if (!selectedHit) return;
-              const result = await summarizeLexiangHitsApi([
-                {
-                  title: selectedHit.title,
-                  content: selectedHit.content,
-                  entryId: selectedHit.entryId,
-                },
-              ]);
-              setSummary(result?.summary || '');
-            })
-          }
-        >
-          用 DeepSeek 总结这篇
-        </button>
+        <div className='flex flex-wrap gap-2'>
+          <button
+            type='button'
+            className='rounded bg-slate-900 px-2 py-1 text-xs text-white disabled:opacity-50'
+            disabled={!!kbBusy || !selectedHit}
+            onClick={() =>
+              void run('DeepSeek 总结中…', async () => {
+                if (!selectedHit) return;
+                const result = await summarizeLexiangHitsApi(
+                  [
+                    {
+                      title: selectedHit.title,
+                      content: selectedHit.content,
+                      entryId: selectedHit.entryId,
+                    },
+                  ],
+                  'deepseek',
+                );
+                setSummary(result?.summary || '');
+              })
+            }
+          >
+            用 DeepSeek 总结这篇
+          </button>
+          <button
+            type='button'
+            className='rounded bg-sky-700 px-2 py-1 text-xs text-white disabled:opacity-50'
+            disabled={!!kbBusy || !selectedHit}
+            onClick={() =>
+              void run('通义总结中…', async () => {
+                if (!selectedHit) return;
+                const result = await summarizeLexiangHitsApi(
+                  [
+                    {
+                      title: selectedHit.title,
+                      content: selectedHit.content,
+                      entryId: selectedHit.entryId,
+                    },
+                  ],
+                  'tongyi',
+                );
+                setTongyiSummary(result?.summary || '');
+              })
+            }
+          >
+            用通义总结这篇
+          </button>
+        </div>
         {content ? (
           <div className='mt-3'>
             <div className='mb-1 font-medium break-all'>{content.name || content.id}</div>
@@ -324,6 +355,14 @@ export default function OnlineKfPage() {
           <div className='mt-3'>
             <div className='mb-1 font-medium'>DeepSeek 总结</div>
             <pre className='max-h-80 overflow-auto rounded bg-slate-50 p-2 text-xs whitespace-pre-wrap'>{summary}</pre>
+          </div>
+        ) : null}
+        {tongyiSummary ? (
+          <div className='mt-3'>
+            <div className='mb-1 font-medium'>通义总结</div>
+            <pre className='max-h-80 overflow-auto rounded bg-slate-50 p-2 text-xs whitespace-pre-wrap'>
+              {tongyiSummary}
+            </pre>
           </div>
         ) : null}
       </section>

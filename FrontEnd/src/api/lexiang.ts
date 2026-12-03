@@ -97,14 +97,17 @@ export function listMyLexiangKnowledgeApi() {
 export function getLexiangEntryContentApi(entryId: string) {
   return request.get<unknown, LexiangKbContent>(`/system/lexiang/kb/entries/${entryId}/content`, {
     silent: true,
-    timeout: 60000,
+    timeout: 180000,
   });
 }
 
-export function summarizeLexiangHitsApi(items: { title: string; content?: string; entryId?: string }[]) {
+export function summarizeLexiangHitsApi(
+  items: { title: string; content?: string; entryId?: string }[],
+  provider: 'deepseek' | 'tongyi' = 'deepseek',
+) {
   return request.post<unknown, LexiangKbSummary>(
     '/system/lexiang/kb/summarize',
-    { items },
-    { silent: true, timeout: 120000 },
+    { items, provider },
+    { silent: true, timeout: 180000 },
   );
 }

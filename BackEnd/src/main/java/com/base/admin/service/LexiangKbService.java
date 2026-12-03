@@ -23,7 +23,12 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 读取乐享知识库真实内容，并用已配置的 DeepSeek 总结选中的线上文档。
@@ -36,6 +41,12 @@ public class LexiangKbService {
     private static final String API_ROOT = "https://lxapi.lexiangla.com";
     private static final int LIST_LIMIT = 50;
     private static final int CONTENT_LIMIT = 20000;
+    private static final int PICTURE_LIMIT = 5;
+    private static final int PICTURE_TEXT_LIMIT = 4000;
+    private static final Pattern KB_FILE_ID = Pattern.compile("/kb_files/([A-Za-z0-9]{16,64})");
+    private static final Pattern ASSET_ID = Pattern.compile("/assets/([A-Za-z0-9]{16,64})");
+    private static final Pattern FILE_ID_ATTR = Pattern.compile("data-file-id=[\"']([A-Za-z0-9]{16,64})[\"']");
+    private static final Pattern ASSET_ID_ATTR = Pattern.compile("data-asset-id=[\"']([A-Za-z0-9]{16,64})[\"']");
     private static final int SUMMARY_DOC_LIMIT = 15000;
     private static final int SUMMARY_TOTAL_LIMIT = 45000;
 
@@ -225,9 +236,13 @@ public class LexiangKbService {
         }
         if (!StringUtils.hasText(text) && StringUtils.hasText(vo.getDownloadUrl()) && !media) {
             byte[] bytes = downloadBytes(vo.getDownloadUrl());
-            if (LexiangFileText.isImage(bytes)) {
+            if (LexiangFileText.isImage(bytes) || Boolean.TRUE.equals(vo.getImage())) {
                 vo.setImage(true);
-            } else if (!Boolean.TRUE.equals(vo.getImage())) {
+                text = transcribePicture(bytes);
+                if (StringUtils.hasText(text)) {
+                    kind = "ocr";
+                }
+            } else {
                 text = LexiangFileText.extract(vo.getName(), bytes);
                 if (StringUtils.hasText(text)) {
                     kind = "file";
@@ -263,7 +278,162 @@ public class LexiangKbService {
         if (root == null) {
             return "";
         }
-        return htmlToText(root.path("data").path("attributes").path("html_content").asText(""));
+        String html = root.path("data").path("attributes").path("html_content").asText("");
+        String text = htmlToText(html);
+        String pictures = embeddedMediaText(html);
+        if (!StringUtils.hasText(pictures)) {
+            return text;
+        }
+        if (!StringUtils.hasText(text)) {
+            return pictures;
+        }
+        return text + "\n\n" + pictures;
+    }
+
+    /** 线上文档 HTML 里的 /kb_files 和 /assets 是嵌在正文中的图片或附件，要单独取回再转写。 */
+    private String embeddedMediaText(String html) {
+        List<EmbeddedRef> refs = embeddedRefs(html);
+        if (refs.isEmpty()) {
+            return "";
+        }
+        StringBuilder text = new StringBuilder();
+        int count = 0;
+        for (EmbeddedRef ref : refs) {
+            if (count >= PICTURE_LIMIT) {
+                text.append("【文档中还有更多图片或附件，本次未继续读取】\n");
+                break;
+            }
+            count++;
+            String piece = readEmbedded(ref, count);
+            if (text.length() > 0) {
+                text.append('\n');
+            }
+            text.append(piece);
+        }
+        return text.toString().trim();
+    }
+
+    private String readEmbedded(EmbeddedRef ref, int index) {
+        JsonNode file = ref.file() ? getEither("/cgi-bin/v1/kb/files/" + encode(ref.id())) : null;
+        String name = file == null ? "" : file.path("data").path("attributes").path("name").asText("");
+        boolean namedImage = imageName(name);
+        if (ref.file() && !namedImage && name.contains(".")) {
+            String parsed = clip(textOf(getJsonQuiet("/cgi-bin/v1/kb/files/" + encode(ref.id()) + "/parsed-content")));
+            if (!StringUtils.hasText(parsed)) {
+                parsed = clip(LexiangFileText.extract(name, downloadBytes(firstDownload(file))));
+            }
+            if (!StringUtils.hasText(parsed)) {
+                return "【文中附件" + index + "】\n附件已从乐享取到，但没有抽出文字。";
+            }
+            return "【文中附件" + index + " " + name + "】\n" + parsed;
+        }
+        if (ref.file()) {
+            String parsed = clip(textOf(getJsonQuiet("/cgi-bin/v1/kb/files/" + encode(ref.id()) + "/parsed-content")));
+            if (StringUtils.hasText(parsed)) {
+                return "【文中图片" + index + "】\n" + parsed;
+            }
+        }
+        String url = ref.file() ? firstDownload(file) : assetUrl(getEither("/cgi-bin/v1/assets/" + encode(ref.id())));
+        byte[] bytes = downloadBytes(url);
+        if (bytes == null) {
+            return "【文中图片" + index + "】\n乐享没有返回这张图片的下载地址，文字无法转写。";
+        }
+        if (!LexiangFileText.isImage(bytes)) {
+            String extracted = clip(LexiangFileText.extract(name, bytes));
+            if (!StringUtils.hasText(extracted)) {
+                return "【文中附件" + index + "】\n附件已下载，但没有抽出文字。";
+            }
+            return "【文中附件" + index + "】\n" + extracted;
+        }
+        String ocr = clip(transcribePicture(bytes));
+        if (!StringUtils.hasText(ocr)) {
+            return "【文中图片" + index + "】\n图片已从乐享下载，但没有转写出文字。DeepSeek 不能直接看图；需要在「系统管理 → AI模型配置」中配置通义、智谱或豆包后再总结。";
+        }
+        return "【文中图片" + index + "】\n" + ocr;
+    }
+
+    private static String clip(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        String trimmed = text.trim();
+        return trimmed.length() > PICTURE_TEXT_LIMIT ? trimmed.substring(0, PICTURE_TEXT_LIMIT) : trimmed;
+    }
+
+    private String transcribePicture(byte[] bytes) {
+        if (!LexiangFileText.isImage(bytes)) {
+            return "";
+        }
+        try {
+            return aiChatService.transcribeImage(bytes, imageMime(bytes));
+        } catch (Exception ex) {
+            log.info("文档图片转写失败 msg={}", ex.getMessage());
+            return "";
+        }
+    }
+
+    private JsonNode getEither(String path) {
+        JsonNode node = getJsonQuiet(path);
+        if (node != null) {
+            return node;
+        }
+        try {
+            return getJsonAsApp(path);
+        } catch (BusinessException ex) {
+            log.info("乐享内容读取跳过 path={} msg={}", path, ex.getMessage());
+            return null;
+        }
+    }
+
+    private static String assetUrl(JsonNode root) {
+        if (root == null) {
+            return "";
+        }
+        String url = root.path("url").asText("");
+        if (!StringUtils.hasText(url)) {
+            url = root.path("data").path("url").asText("");
+        }
+        return url;
+    }
+
+    private static String imageMime(byte[] bytes) {
+        if (bytes.length >= 8 && bytes[0] == (byte) 0x89 && bytes[1] == 0x50) {
+            return "image/png";
+        }
+        if (bytes.length >= 6 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F') {
+            return "image/gif";
+        }
+        if (bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[8] == 'W' && bytes[9] == 'E') {
+            return "image/webp";
+        }
+        return "image/jpeg";
+    }
+
+    private static List<EmbeddedRef> embeddedRefs(String html) {
+        if (!StringUtils.hasText(html)) {
+            return List.of();
+        }
+        List<EmbeddedRef> refs = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        collectRefs(html, KB_FILE_ID, true, refs, seen);
+        collectRefs(html, FILE_ID_ATTR, true, refs, seen);
+        collectRefs(html, ASSET_ID, false, refs, seen);
+        collectRefs(html, ASSET_ID_ATTR, false, refs, seen);
+        refs.sort(Comparator.comparingInt(EmbeddedRef::position));
+        return refs;
+    }
+
+    private static void collectRefs(String html, Pattern pattern, boolean file, List<EmbeddedRef> refs, Set<String> seen) {
+        Matcher matcher = pattern.matcher(html);
+        while (matcher.find()) {
+            String id = matcher.group(1);
+            if (seen.add((file ? "f:" : "a:") + id)) {
+                refs.add(new EmbeddedRef(file, id, matcher.start()));
+            }
+        }
+    }
+
+    private record EmbeddedRef(boolean file, String id, int position) {
     }
 
     /** 文件、图片、视频的正文以乐享解析接口为准。 */
@@ -411,7 +581,7 @@ public class LexiangKbService {
         }
     }
 
-    public LexiangKbSummaryVO summarize(List<LexiangKbSummarizeItemDTO> items) {
+    public LexiangKbSummaryVO summarize(List<LexiangKbSummarizeItemDTO> items, String provider) {
         if (items == null || items.isEmpty()) {
             throw new BusinessException("请先选中知识");
         }
@@ -447,15 +617,26 @@ public class LexiangKbService {
                 "你是企业知识库助手。材料是乐享接口返回的知识内容，只根据这些内容汇总，用中文。"
                         + "数字、日期、表头以乐享返回的文字为准，不要换算，不要补没有写出的内容。"
                         + "标明乐享尚未返回正文的材料，不要编造。"
-                        + "图片和视频只采用乐享解析或转写出来的文字。"
+                        + "「文中图片」和「文中附件」是这篇文档里嵌的内容，和正文一起汇总，不要忽略。"
+                        + "图片转写写明读不到的，不要编造画面里的数字和条款。"
                         + "先写结论，再列要点，每条要点能在材料里对上。",
                 material.toString(),
-                "deepseek",
+                summaryProvider(provider),
                 0.1);
         LexiangKbSummaryVO vo = new LexiangKbSummaryVO();
         vo.setSummary(summary);
         vo.setDocumentNames(names);
         return vo;
+    }
+
+    private static String summaryProvider(String provider) {
+        if (!StringUtils.hasText(provider) || "deepseek".equalsIgnoreCase(provider.trim())) {
+            return "deepseek";
+        }
+        if ("tongyi".equalsIgnoreCase(provider.trim()) || "qwen".equalsIgnoreCase(provider.trim())) {
+            return "tongyi";
+        }
+        throw new BusinessException("总结只支持 DeepSeek 或通义");
     }
 
     private String readableText(LexiangKbSummarizeItemDTO item) {

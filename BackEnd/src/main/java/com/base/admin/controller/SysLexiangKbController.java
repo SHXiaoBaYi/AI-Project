@@ -55,9 +55,9 @@ public class SysLexiangKbController {
         return Result.ok(lexiangKbService.content(entryId));
     }
 
-    @Operation(summary = "用 DeepSeek 总结当前成员选中的知识")
+    @Operation(summary = "用 DeepSeek 或通义总结当前成员选中的知识")
     @PostMapping("/summarize")
     public Result<LexiangKbSummaryVO> summarize(@Valid @RequestBody LexiangKbSummarizeDTO dto) {
-        return Result.ok(lexiangKbService.summarize(dto.getItems()));
+        return Result.ok(lexiangKbService.summarize(dto.getItems(), dto.getProvider()));
     }
 }

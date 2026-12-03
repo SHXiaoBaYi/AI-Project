@@ -20,6 +20,7 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URI;
+import java.util.Base64;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -159,6 +160,103 @@ public class AiChatService {
             }
         }
         throw lastBiz != null ? lastBiz : new BusinessException("没有可用的 AI 厂商");
+    }
+
+    /**
+     * 把图片里的文字转写出来。DeepSeek 当前接口不能看图，依次使用已配置的通义、智谱、豆包视觉模型。
+     * 都不可用时返回空字符串。
+     */
+    public String transcribeImage(byte[] image, String mimeType) {
+        if (image == null || image.length < 32 || image.length > 5_000_000) {
+            return "";
+        }
+        String mime = StringUtils.hasText(mimeType) ? mimeType : "image/jpeg";
+        String dataUrl = "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(image);
+        List<String[]> targets = List.of(
+                new String[]{AiProperties.PROVIDER_TONGYI, "qwen-vl-plus"},
+                new String[]{AiProperties.PROVIDER_TONGYI, "qwen3-vl-plus"},
+                new String[]{AiProperties.PROVIDER_ZHIPU, "glm-4v-flash"},
+                new String[]{AiProperties.PROVIDER_ZHIPU, "glm-4v-plus"},
+                new String[]{AiProperties.PROVIDER_DOUBAO, ""}
+        );
+        for (String[] target : targets) {
+            if (!isProviderConfigured(target[0]) || isInRateLimitCooldown(target[0])) {
+                continue;
+            }
+            try {
+                ResolvedEndpoint ep = resolveEndpoint(target[0]);
+                String model = StringUtils.hasText(target[1]) ? target[1] : ep.model();
+                String text = visionOnce(ep, model, dataUrl);
+                if (StringUtils.hasText(text)) {
+                    return text.trim();
+                }
+            } catch (Exception ex) {
+                log.info("看图转写跳过 provider={} model={} msg={}", target[0], target[1], ex.getMessage());
+            }
+        }
+        return "";
+    }
+
+    private String visionOnce(ResolvedEndpoint ep, String model, String dataUrl) {
+        int timeoutSec = Math.max(30, aiProperties.getTimeoutSeconds());
+        Duration timeout = Duration.ofSeconds(timeoutSec);
+        HttpClient httpClient = HttpClient.newBuilder().connectTimeout(timeout).build();
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(timeout);
+        RestClient.Builder clientBuilder = RestClient.builder()
+                .baseUrl(ep.baseUrl())
+                .requestFactory(requestFactory)
+                .defaultHeader("Authorization", "Bearer " + ep.apiKey());
+        if (AiProperties.PROVIDER_TONGYI.equals(ep.provider())) {
+            clientBuilder.defaultHeader("X-DashScope-Wait-Timeout", DASHSCOPE_WAIT_TIMEOUT);
+        }
+        RestClient client = clientBuilder.build();
+
+        Map<String, Object> textPart = new LinkedHashMap<>();
+        textPart.put("type", "text");
+        textPart.put("text", "只转写这张图片里看得见的文字、数字和表格，保持原来的行列。"
+                + "不要描述画面，不要补充图片里没有的内容。图片里没有文字时，只回答：图片中没有可转写的文字。");
+        Map<String, Object> imagePart = new LinkedHashMap<>();
+        imagePart.put("type", "image_url");
+        imagePart.put("image_url", Map.of("url", dataUrl));
+        Map<String, Object> user = new LinkedHashMap<>();
+        user.put("role", "user");
+        user.put("content", List.of(textPart, imagePart));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("model", model);
+        body.put("temperature", 0.1);
+        body.put("messages", List.of(user));
+        String raw;
+        try {
+            raw = client.post()
+                    .uri("/chat/completions")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .body(String.class);
+        } catch (RestClientResponseException e) {
+            throw new CallFailedException(e.getStatusCode().value(), e.getResponseBodyAsString(), isRateLimited(e));
+        }
+        try {
+            JsonNode message = objectMapper.readTree(raw == null ? "{}" : raw).path("choices").path(0).path("message");
+            JsonNode content = message.path("content");
+            if (content.isArray()) {
+                StringBuilder text = new StringBuilder();
+                for (JsonNode part : content) {
+                    String piece = part.isTextual() ? part.asText("") : part.path("text").asText("");
+                    if (StringUtils.hasText(piece)) {
+                        if (text.length() > 0) {
+                            text.append('\n');
+                        }
+                        text.append(piece.trim());
+                    }
+                }
+                return text.toString();
+            }
+            return content.asText("");
+        } catch (Exception ex) {
+            throw new BusinessException("看图结果解析失败");
+        }
     }
 
     /**
