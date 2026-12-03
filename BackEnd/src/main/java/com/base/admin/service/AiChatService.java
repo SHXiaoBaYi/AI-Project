@@ -163,35 +163,39 @@ public class AiChatService {
     }
 
     /**
-     * 把图片里的文字转写出来。DeepSeek 当前接口不能看图，依次使用已配置的通义、智谱、豆包视觉模型。
-     * 都不可用时返回空字符串。
+     * 图像识别：主旨、风格、内容、光线氛围、环境，以及看得见的文字。
+     * 只用 DeepSeek 视觉模型或通义视觉模型。visionProvider 为 tongyi 时优先通义，否则优先 DeepSeek。
      */
-    public String transcribeImage(byte[] image, String mimeType) {
+    public String describeImage(byte[] image, String mimeType, String visionProvider) {
         if (image == null || image.length < 32 || image.length > 5_000_000) {
             return "";
         }
         String mime = StringUtils.hasText(mimeType) ? mimeType : "image/jpeg";
         String dataUrl = "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(image);
-        List<String[]> targets = List.of(
+        boolean tongyiFirst = "tongyi".equals(visionProvider);
+        List<String[]> targets = tongyiFirst
+                ? List.of(
+                new String[]{AiProperties.PROVIDER_TONGYI, "qwen-vl-max"},
                 new String[]{AiProperties.PROVIDER_TONGYI, "qwen-vl-plus"},
                 new String[]{AiProperties.PROVIDER_TONGYI, "qwen3-vl-plus"},
-                new String[]{AiProperties.PROVIDER_ZHIPU, "glm-4v-flash"},
-                new String[]{AiProperties.PROVIDER_ZHIPU, "glm-4v-plus"},
-                new String[]{AiProperties.PROVIDER_DOUBAO, ""}
-        );
+                new String[]{AiProperties.PROVIDER_DEEPSEEK, "deepseek-flash"})
+                : List.of(
+                new String[]{AiProperties.PROVIDER_DEEPSEEK, "deepseek-flash"},
+                new String[]{AiProperties.PROVIDER_TONGYI, "qwen-vl-max"},
+                new String[]{AiProperties.PROVIDER_TONGYI, "qwen-vl-plus"},
+                new String[]{AiProperties.PROVIDER_TONGYI, "qwen3-vl-plus"});
         for (String[] target : targets) {
             if (!isProviderConfigured(target[0]) || isInRateLimitCooldown(target[0])) {
                 continue;
             }
             try {
                 ResolvedEndpoint ep = resolveEndpoint(target[0]);
-                String model = StringUtils.hasText(target[1]) ? target[1] : ep.model();
-                String text = visionOnce(ep, model, dataUrl);
-                if (StringUtils.hasText(text)) {
+                String text = visionOnce(ep, target[1], dataUrl);
+                if (StringUtils.hasText(text) && !text.contains("没有可转写的文字")) {
                     return text.trim();
                 }
             } catch (Exception ex) {
-                log.info("看图转写跳过 provider={} model={} msg={}", target[0], target[1], ex.getMessage());
+                log.info("图像识别跳过 provider={} model={} msg={}", target[0], target[1], ex.getMessage());
             }
         }
         return "";
@@ -214,8 +218,14 @@ public class AiChatService {
 
         Map<String, Object> textPart = new LinkedHashMap<>();
         textPart.put("type", "text");
-        textPart.put("text", "只转写这张图片里看得见的文字、数字和表格，保持原来的行列。"
-                + "不要描述画面，不要补充图片里没有的内容。图片里没有文字时，只回答：图片中没有可转写的文字。");
+        textPart.put("text", "请做图像识别，用中文按下面六段写，每段都要有："
+                + "主旨：这张图在讲什么；"
+                + "风格：画面风格、版式或表现形式；"
+                + "内容：画面里的对象、场景、步骤和它们的关系；"
+                + "光线氛围：明暗、色调、气氛；"
+                + "环境：地点、背景和周围条件；"
+                + "图中文字：把看得见的文字、数字、表格照实列出，没有文字就写「图中没有文字」。"
+                + "不要因为图里没有文字就停止分析。不要编造图里没有的数字和条款。");
         Map<String, Object> imagePart = new LinkedHashMap<>();
         imagePart.put("type", "image_url");
         imagePart.put("image_url", Map.of("url", dataUrl));
@@ -224,7 +234,7 @@ public class AiChatService {
         user.put("content", List.of(textPart, imagePart));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
-        body.put("temperature", 0.1);
+        body.put("temperature", 0.3);
         body.put("messages", List.of(user));
         String raw;
         try {

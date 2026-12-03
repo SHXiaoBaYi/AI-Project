@@ -179,6 +179,10 @@ public class LexiangKbService {
     }
 
     public LexiangKbContentVO content(String entryId) {
+        return readContent(entryId, null);
+    }
+
+    private LexiangKbContentVO readContent(String entryId, String visionProvider) {
         String id = requireId(entryId, "知识节点 ID");
         JsonNode detail = getJson("/cgi-bin/v1/kb/entries/" + encode(id));
         JsonNode data = detail.path("data");
@@ -215,7 +219,7 @@ public class LexiangKbService {
         String text = "";
         String kind = "";
         if ("page".equals(type) || "smartsheet".equals(type)) {
-            text = pageText(id);
+            text = pageText(id, visionProvider);
             if (StringUtils.hasText(text)) {
                 kind = "page";
             }
@@ -238,7 +242,7 @@ public class LexiangKbService {
             byte[] bytes = downloadBytes(vo.getDownloadUrl());
             if (LexiangFileText.isImage(bytes) || Boolean.TRUE.equals(vo.getImage())) {
                 vo.setImage(true);
-                text = transcribePicture(bytes);
+                text = describePicture(bytes, visionProvider);
                 if (StringUtils.hasText(text)) {
                     kind = "ocr";
                 }
@@ -247,6 +251,13 @@ public class LexiangKbService {
                 if (StringUtils.hasText(text)) {
                     kind = "file";
                 }
+            }
+        }
+        if (!usableRecognition(text) && Boolean.TRUE.equals(vo.getImage()) && StringUtils.hasText(vo.getDownloadUrl()) && !media) {
+            String analysis = clip(describePicture(downloadBytes(vo.getDownloadUrl()), visionProvider));
+            if (StringUtils.hasText(analysis)) {
+                text = (StringUtils.hasText(text) ? text + "\n\n" : "") + "【图片解析】\n" + analysis;
+                kind = "ocr";
             }
         }
         if (!StringUtils.hasText(text) && link) {
@@ -273,14 +284,21 @@ public class LexiangKbService {
         return vo;
     }
 
-    private String pageText(String id) {
+    private String pageText(String id, String visionProvider) {
         JsonNode root = getJsonQuiet("/cgi-bin/v1/kb/entries/" + encode(id) + "/content?content_type=html");
         if (root == null) {
-            return "";
+            return parsedText(id);
         }
         String html = root.path("data").path("attributes").path("html_content").asText("");
         String text = htmlToText(html);
-        String pictures = embeddedMediaText(html);
+        String pictures = embeddedMediaText(html, visionProvider);
+        String recognized = parsedText(id);
+        if (StringUtils.hasText(recognized)) {
+            String head = recognized.substring(0, Math.min(48, recognized.length()));
+            if (!text.contains(head) && !pictures.contains(head)) {
+                pictures = (StringUtils.hasText(pictures) ? pictures + "\n\n" : "") + "【乐享识别】\n" + recognized.trim();
+            }
+        }
         if (!StringUtils.hasText(pictures)) {
             return text;
         }
@@ -290,8 +308,8 @@ public class LexiangKbService {
         return text + "\n\n" + pictures;
     }
 
-    /** 线上文档 HTML 里的 /kb_files 和 /assets 是嵌在正文中的图片或附件，要单独取回再转写。 */
-    private String embeddedMediaText(String html) {
+    /** 文档内图片先用乐享解析；乐享没有可用结果时，再用 DeepSeek 或通义做图像识别。 */
+    private String embeddedMediaText(String html, String visionProvider) {
         List<EmbeddedRef> refs = embeddedRefs(html);
         if (refs.isEmpty()) {
             return "";
@@ -304,7 +322,7 @@ public class LexiangKbService {
                 break;
             }
             count++;
-            String piece = readEmbedded(ref, count);
+            String piece = readEmbedded(ref, count, visionProvider);
             if (text.length() > 0) {
                 text.append('\n');
             }
@@ -313,7 +331,7 @@ public class LexiangKbService {
         return text.toString().trim();
     }
 
-    private String readEmbedded(EmbeddedRef ref, int index) {
+    private String readEmbedded(EmbeddedRef ref, int index, String visionProvider) {
         JsonNode file = ref.file() ? getEither("/cgi-bin/v1/kb/files/" + encode(ref.id())) : null;
         String name = file == null ? "" : file.path("data").path("attributes").path("name").asText("");
         boolean namedImage = imageName(name);
@@ -327,29 +345,49 @@ public class LexiangKbService {
             }
             return "【文中附件" + index + " " + name + "】\n" + parsed;
         }
-        if (ref.file()) {
-            String parsed = clip(textOf(getJsonQuiet("/cgi-bin/v1/kb/files/" + encode(ref.id()) + "/parsed-content")));
-            if (StringUtils.hasText(parsed)) {
-                return "【文中图片" + index + "】\n" + parsed;
-            }
+        String parsed = ref.file()
+                ? clip(textOf(getJsonQuiet("/cgi-bin/v1/kb/files/" + encode(ref.id()) + "/parsed-content")))
+                : "";
+        if (usableRecognition(parsed)) {
+            return "【文中图片" + index + "·乐享识别】\n" + parsed;
         }
         String url = ref.file() ? firstDownload(file) : assetUrl(getEither("/cgi-bin/v1/assets/" + encode(ref.id())));
         byte[] bytes = downloadBytes(url);
         if (bytes == null) {
-            return "【文中图片" + index + "】\n乐享没有返回这张图片的下载地址，文字无法转写。";
+            if (StringUtils.hasText(parsed)) {
+                return "【文中图片" + index + "·乐享识别】\n" + parsed;
+            }
+            return "【文中图片" + index + "】\n乐享没有返回这张图片的识别结果，也没有下载地址。";
         }
         if (!LexiangFileText.isImage(bytes)) {
             String extracted = clip(LexiangFileText.extract(name, bytes));
+            if (StringUtils.hasText(parsed)) {
+                return "【文中附件" + index + "】\n" + parsed;
+            }
             if (!StringUtils.hasText(extracted)) {
                 return "【文中附件" + index + "】\n附件已下载，但没有抽出文字。";
             }
             return "【文中附件" + index + "】\n" + extracted;
         }
-        String ocr = clip(transcribePicture(bytes));
-        if (!StringUtils.hasText(ocr)) {
-            return "【文中图片" + index + "】\n图片已从乐享下载，但没有转写出文字。DeepSeek 不能直接看图；需要在「系统管理 → AI模型配置」中配置通义、智谱或豆包后再总结。";
+        String analysis = clip(describePicture(bytes, visionProvider));
+        if (!StringUtils.hasText(analysis)) {
+            if (StringUtils.hasText(parsed)) {
+                return "【文中图片" + index + "·乐享识别】\n" + parsed;
+            }
+            return "【文中图片" + index + "】\n乐享没有识别结果，DeepSeek 和通义也没有返回图像识别。";
         }
-        return "【文中图片" + index + "】\n" + ocr;
+        if (StringUtils.hasText(parsed)) {
+            return "【文中图片" + index + "·图像识别】\n" + analysis + "\n乐享原文：\n" + parsed;
+        }
+        return "【文中图片" + index + "·图像识别】\n" + analysis;
+    }
+
+    private static boolean usableRecognition(String text) {
+        if (!StringUtils.hasText(text)) {
+            return false;
+        }
+        String trimmed = text.trim();
+        return trimmed.length() >= 40 && !trimmed.contains("没有可转写的文字");
     }
 
     private static String clip(String text) {
@@ -360,14 +398,14 @@ public class LexiangKbService {
         return trimmed.length() > PICTURE_TEXT_LIMIT ? trimmed.substring(0, PICTURE_TEXT_LIMIT) : trimmed;
     }
 
-    private String transcribePicture(byte[] bytes) {
+    private String describePicture(byte[] bytes, String visionProvider) {
         if (!LexiangFileText.isImage(bytes)) {
             return "";
         }
         try {
-            return aiChatService.transcribeImage(bytes, imageMime(bytes));
+            return aiChatService.describeImage(bytes, imageMime(bytes), visionProvider);
         } catch (Exception ex) {
-            log.info("文档图片转写失败 msg={}", ex.getMessage());
+            log.info("文档图像识别失败 msg={}", ex.getMessage());
             return "";
         }
     }
@@ -597,7 +635,7 @@ public class LexiangKbService {
                 throw new BusinessException("知识标题不能为空");
             }
             names.add(name);
-            String body = readableText(item);
+            String body = readableText(item, summaryProvider(provider));
             if (body.length() > SUMMARY_DOC_LIMIT) {
                 body = body.substring(0, SUMMARY_DOC_LIMIT) + "\n【原文在此处被截断。没有出现的数字和条款不要补。】";
             }
@@ -617,8 +655,8 @@ public class LexiangKbService {
                 "你是企业知识库助手。材料是乐享接口返回的知识内容，只根据这些内容汇总，用中文。"
                         + "数字、日期、表头以乐享返回的文字为准，不要换算，不要补没有写出的内容。"
                         + "标明乐享尚未返回正文的材料，不要编造。"
-                        + "「文中图片」和「文中附件」是这篇文档里嵌的内容，和正文一起汇总，不要忽略。"
-                        + "图片转写写明读不到的，不要编造画面里的数字和条款。"
+                        + "材料里的「乐享识别」和「图像识别」是图片解析结果，总结时要写出主旨、风格、内容、光线氛围、环境。"
+                        + "图中文字和数字以解析结果里列出的原文为准，没有列出的不要补。"
                         + "先写结论，再列要点，每条要点能在材料里对上。",
                 material.toString(),
                 summaryProvider(provider),
@@ -639,10 +677,10 @@ public class LexiangKbService {
         throw new BusinessException("总结只支持 DeepSeek 或通义");
     }
 
-    private String readableText(LexiangKbSummarizeItemDTO item) {
+    private String readableText(LexiangKbSummarizeItemDTO item, String visionProvider) {
         if (StringUtils.hasText(item.getEntryId())) {
             try {
-                LexiangKbContentVO doc = content(item.getEntryId());
+                LexiangKbContentVO doc = readContent(item.getEntryId(), visionProvider);
                 if ("pending".equals(doc.getTextKind())) {
                     return "【乐享还在解析这篇知识，接口尚未返回正文。不要编造。】";
                 }
@@ -652,7 +690,7 @@ public class LexiangKbService {
                 if (StringUtils.hasText(doc.getText())) {
                     String body = doc.getText().trim();
                     if ("ocr".equals(doc.getTextKind())) {
-                        body = "【以下是乐享接口返回的图片知识内容。只根据这些文字汇总】\n" + body;
+                        body = "【以下是图片解析结果，总结时写出主旨、风格、内容、光线氛围、环境】\n" + body;
                     } else if ("asr".equals(doc.getTextKind())) {
                         body = "【以下是乐享接口返回的音视频转写。只根据这些文字汇总】\n" + body;
                     } else if ("parsed".equals(doc.getTextKind())) {
