@@ -255,7 +255,7 @@ const AssessmentPage = memo(function AssessmentPage() {
       },
     },
     { title: '发布', dataIndex: 'publishedAt', width: 110, render: fmtDate },
-    { title: '到期', dataIndex: 'dueAt', width: 110, render: fmtDate },
+    { title: '任务截止日期', dataIndex: 'dueAt', width: 120, render: fmtDate },
     {
       title: '完成方式',
       dataIndex: 'doneReason',
@@ -338,7 +338,8 @@ const AssessmentPage = memo(function AssessmentPage() {
           type='secondary'
           className='!mt-2 !mb-0 text-xs leading-relaxed'
         >
-          {data?.scoreRuleHint || '每岗位每月达标只记一次配置分；未达标准不得分；超标不加分；未配置岗位本月不计分。'}
+          {data?.scoreRuleHint ||
+            '完成日不晚于任务截止日期的，得分记入截止日期所在月；超过截止日期仍未达标的，按原周期顺延，从该截止日期重新计数，此前的合格简历作废。'}
         </Typography.Paragraph>
       </Card>
 
@@ -415,7 +416,7 @@ const AssessmentPage = memo(function AssessmentPage() {
           {!loading && !(data?.owners ?? []).length ? (
             <Col span={24}>
               <Card size='small'>
-                <div className='py-6 text-center text-neutral-400'>本月暂无到期考核任务</div>
+                <div className='py-6 text-center text-neutral-400'>本月暂无考核任务</div>
               </Card>
             </Col>
           ) : null}

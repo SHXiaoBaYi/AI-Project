@@ -105,6 +105,7 @@ public class HrKpiAssessmentVO {
         @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
         private LocalDateTime publishedAt;
         @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+        @Schema(description = "任务截止日期；超过后按原周期顺延", example = "2026-12-04 00:00:00")
         private LocalDateTime dueAt;
         @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
         private LocalDateTime originDueAt;

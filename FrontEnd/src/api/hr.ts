@@ -302,6 +302,10 @@ export function getHrPanelDetailApi(data: HrPanelDetailQuery) {
   return request.post<unknown, HrPanelDetailResult>('/hr/panel/detail', data);
 }
 
+export function updateHrPanelDeadlineApi(data: { requisitionId: number; deadlineDate?: string | null }) {
+  return request.put('/hr/panel/deadline', data);
+}
+
 export function getHrDrillApi(data: HrBoardQuery) {
   return request.post<unknown, HrBoardDrill>('/hr/board/drill', data);
 }

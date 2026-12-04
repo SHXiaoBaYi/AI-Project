@@ -19,6 +19,7 @@ import {
   type HrCandidateListRow,
 } from '@/components/hr/candidateListColumns';
 import { demoRangeByGrain, type DemoBoardGrain } from '@/constants/demoData';
+import { usePermission } from '@/hooks/usePermission';
 import { useResizableColumns } from '@/hooks/useResizableColumns';
 import { downloadElementImage } from '@/utils/downloadElementImage';
 import {
@@ -27,6 +28,7 @@ import {
   getHrPanelApi,
   getHrPanelDetailApi,
   getHrUsersApi,
+  updateHrPanelDeadlineApi,
   type HrPanelJobRow,
   type HrPanelMetric,
   type HrPanelPersonRow,
@@ -61,6 +63,39 @@ function numId(value: unknown): number | undefined {
 function renderJobPriority(record: HrPanelJobRow) {
   if (record.jobPriorityCode === 'P1' && record.monthTaskLabel) return record.monthTaskLabel;
   return record.jobPriorityLabel || '—';
+}
+
+function DeadlineCell({
+  value,
+  editable,
+  saving,
+  onChange,
+}: {
+  value?: string | null;
+  editable: boolean;
+  saving: boolean;
+  onChange: (next: string | null) => void;
+}) {
+  if (!editable) return value || '—';
+  return (
+    <div
+      onClick={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.stopPropagation()}
+    >
+      <DatePicker
+        size='small'
+        className='w-[132px]'
+        allowClear
+        inputReadOnly
+        placeholder='选择日期'
+        format='YYYY-MM-DD'
+        value={value ? dayjs(value) : null}
+        disabled={saving}
+        getPopupContainer={() => document.body}
+        onChange={(next) => onChange(next ? next.format('YYYY-MM-DD') : null)}
+      />
+    </div>
+  );
 }
 
 type PanelCandidateRow = HrPanelPersonRow & HrCandidateListRow;
@@ -111,6 +146,15 @@ const HrPanelPage = memo(function HrPanelPage() {
   const [taskOpen, setTaskOpen] = useState(false);
   const [taskTarget, setTaskTarget] = useState<HrMonthTaskTarget | null>(null);
   const [logOpen, setLogOpen] = useState(false);
+  const { has } = usePermission();
+  const canEditDeadline = has('hr:requisition:edit');
+  const [deadlineSavingId, setDeadlineSavingId] = useState<number | null>(null);
+  const [deadlineDraft, setDeadlineDraft] = useState<Record<number, string | null>>({});
+  const saveDeadlineRef = useRef<(record: HrPanelJobRow, next: string | null) => Promise<void>>(async () => {});
+  const deadlineLockRef = useRef(false);
+
+  const deadlineOf = (record: HrPanelJobRow) =>
+    Object.prototype.hasOwnProperty.call(deadlineDraft, record.id) ? deadlineDraft[record.id] : record.deadlineDate;
 
   useEffect(() => {
     void getHrDepartmentsApi().then((tree) => setDepts(flattenDepts((tree ?? []) as unknown as Dept[])));
@@ -292,8 +336,15 @@ const HrPanelPage = memo(function HrPanelPage() {
         title: '任务截止日期',
         dataIndex: 'deadlineDate',
         search: false,
-        width: 130,
-        render: (_, record) => record.deadlineDate || '—',
+        width: 168,
+        render: (_, record) => (
+          <DeadlineCell
+            value={deadlineOf(record)}
+            editable={canEditDeadline}
+            saving={deadlineSavingId === record.id}
+            onChange={(next) => void saveDeadlineRef.current(record, next)}
+          />
+        ),
       },
       {
         title: '招聘天数',
@@ -311,7 +362,7 @@ const HrPanelPage = memo(function HrPanelPage() {
         render: (_, record) => record.progressSummary || '无',
       },
     ],
-    [addresses, depts, owners, priorities],
+    [addresses, canEditDeadline, deadlineDraft, deadlineSavingId, depts, owners, priorities],
   );
   const resizable = useResizableColumns('hr-panel-job-list-widths', columns);
 
@@ -352,11 +403,23 @@ const HrPanelPage = memo(function HrPanelPage() {
       },
       { title: '工作地点', dataIndex: 'workLocation', width: 120, render: (v) => v || '—' },
       { title: '接收日', dataIndex: 'receivedDate', width: 120, render: (v) => v || '—' },
-      { title: '任务截止日期', dataIndex: 'deadlineDate', width: 130, render: (v) => v || '—' },
+      {
+        title: '任务截止日期',
+        dataIndex: 'deadlineDate',
+        width: 168,
+        render: (_, record) => (
+          <DeadlineCell
+            value={deadlineOf(record)}
+            editable={canEditDeadline}
+            saving={deadlineSavingId === record.id}
+            onChange={(next) => void saveDeadlineRef.current(record, next)}
+          />
+        ),
+      },
       { title: '招聘天数', dataIndex: 'recruitingDays', width: 90, render: (v) => (v == null ? '—' : v) },
       { title: '区间进展', dataIndex: 'progressSummary', ellipsis: true, render: (v) => v || '无' },
     ],
-    [],
+    [canEditDeadline, deadlineDraft, deadlineSavingId],
   );
 
   const peopleColumns: ColumnsType<PanelCandidateRow> = useMemo(
@@ -389,6 +452,44 @@ const HrPanelPage = memo(function HrPanelPage() {
       setDrawerPage(page);
     } finally {
       setDrawerLoading(false);
+    }
+  };
+
+  saveDeadlineRef.current = async (record, next) => {
+    const current =
+      (Object.prototype.hasOwnProperty.call(deadlineDraft, record.id)
+        ? deadlineDraft[record.id]
+        : record.deadlineDate) || null;
+    const normalized = next || null;
+    if (current === normalized || deadlineLockRef.current) return;
+    deadlineLockRef.current = true;
+    setDeadlineDraft((prev) => ({ ...prev, [record.id]: normalized }));
+    setDeadlineSavingId(record.id);
+    let saved = false;
+    try {
+      await updateHrPanelDeadlineApi({ requisitionId: record.id, deadlineDate: normalized });
+      saved = true;
+      message.success(normalized ? '已更新任务截止日期' : '已清除任务截止日期');
+      setJobRows((rows) =>
+        rows.map((row) => (row.id === record.id ? { ...row, deadlineDate: normalized || undefined } : row)),
+      );
+      await actionRef.current?.reload();
+      setDeadlineDraft((prev) => {
+        const copy = { ...prev };
+        delete copy[record.id];
+        return copy;
+      });
+    } catch {
+      if (!saved) {
+        setDeadlineDraft((prev) => {
+          const copy = { ...prev };
+          delete copy[record.id];
+          return copy;
+        });
+      }
+    } finally {
+      deadlineLockRef.current = false;
+      setDeadlineSavingId(null);
     }
   };
 

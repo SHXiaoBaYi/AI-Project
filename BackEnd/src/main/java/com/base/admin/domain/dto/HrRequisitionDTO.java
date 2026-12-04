@@ -69,7 +69,7 @@ public class HrRequisitionDTO {
     @Schema(description = "需求接收日")
     private LocalDate receivedDate;
 
-    @Schema(description = "入职日期")
+    @Schema(description = "任务截止日期")
     private LocalDate onboardDate;
 
     @Schema(description = "负责人用户ID")

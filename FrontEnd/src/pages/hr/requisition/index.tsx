@@ -361,7 +361,7 @@ const RequisitionPage = memo(function RequisitionPage() {
         formItemProps: { rules: [{ required: true, message: '请选择接收日' }] },
       },
       {
-        title: '入职日',
+        title: '任务截止日期',
         dataIndex: 'onboardDate',
         valueType: 'date',
         width: 120,

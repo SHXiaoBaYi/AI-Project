@@ -735,7 +735,7 @@ public class HrRequisitionLogService {
         m.put("importanceLevel", "重要性");
         m.put("difficultyLevel", "难度");
         m.put("receivedDate", "接收日");
-        m.put("onboardDate", "入职日");
+        m.put("onboardDate", "任务截止日期");
         FIELD_LABELS = Map.copyOf(m);
     }
 

@@ -625,10 +625,33 @@ public class HrKpiTaskService {
         LocalDateTime from = monthStart.atStartOfDay();
         LocalDateTime to = monthStart.plusMonths(1).atStartOfDay();
         String settleMonthKey = settleYm.toString();
-        List<HrRequisitionMonthTaskService.ActiveAssessmentTask> activeTasks =
+        LocalDate today = LocalDate.now();
+        List<HrRequisitionMonthTaskService.ActiveAssessmentTask> monthConfigured =
                 monthTaskService.loadActiveAssessmentTasks(settleMonthKey);
-        // 入职/合格简历只认核算月窗口；纠正误标 DONE（如用了上月简历）。计分仍覆盖全部岗位，展示再按数据权限收窄。
-        reevaluateCompletionForSettleMonth(settleYm, activeTasks, from, to);
+        List<HrRequisitionMonthTaskService.ActiveAssessmentTask> allConfigured =
+                monthTaskService.loadAllActiveAssessmentTasks();
+        Map<Long, ReqClock> clocks = loadReqClocks(requisitionIdsOf(allConfigured, monthConfigured));
+
+        List<HrRequisitionMonthTaskService.ActiveAssessmentTask> legacy = new ArrayList<>();
+        for (HrRequisitionMonthTaskService.ActiveAssessmentTask item : monthConfigured) {
+            if (!hasTaskDeadline(clocks, item.rule().requisitionId())) {
+                legacy.add(item);
+            }
+        }
+        // 未填任务截止日期的岗位仍按自然月计分。填了截止日期的不在这里按自然月改完成态，避免把 11 月简历记进 11 月。
+        reevaluateCompletionForSettleMonth(settleYm, legacy, from, to);
+
+        Map<Long, MonthAttainment> attainmentByReq = new LinkedHashMap<>();
+        Map<Long, DeadlineScore> deadlineScores = new LinkedHashMap<>();
+        for (HrRequisitionMonthTaskService.ActiveAssessmentTask item : legacy) {
+            Long reqId = item.rule().requisitionId();
+            attainmentByReq.put(reqId, evaluateMonthAttainment(item.rule(), reqId, from, to));
+        }
+        List<HrRequisitionMonthTaskService.ActiveAssessmentTask> deadlineTasks =
+                deadlineTasksForMonth(allConfigured, clocks, settleYm, today, deadlineScores, attainmentByReq);
+
+        List<HrRequisitionMonthTaskService.ActiveAssessmentTask> activeTasks = new ArrayList<>(legacy);
+        activeTasks.addAll(deadlineTasks);
         activeTasks = visibleAssessmentTasks(activeTasks);
         Map<Long, MonthTaskRule> monthRules = new LinkedHashMap<>();
         for (HrRequisitionMonthTaskService.ActiveAssessmentTask item : activeTasks) {
@@ -640,14 +663,9 @@ public class HrKpiTaskService {
         List<Long> ownerIds = q.getOwnerUserIds() == null ? List.of()
                 : q.getOwnerUserIds().stream().filter(Objects::nonNull).distinct().toList();
 
-        Map<Long, MonthAttainment> attainmentByReq = new LinkedHashMap<>();
-        for (HrRequisitionMonthTaskService.ActiveAssessmentTask item : activeTasks) {
-            attainmentByReq.put(item.rule().requisitionId(),
-                    evaluateMonthAttainment(item.rule(), item.rule().requisitionId(), from, to));
-        }
-
         List<HrKpiAssessmentVO.TaskRow> allTasks = buildTasksFromMonthRequirements(
                 activeTasks, from, to, settleCurrentMonth, ownerIds, attainmentByReq);
+        applyDeadlineDates(allTasks, deadlineScores);
 
         Map<Long, HrKpiAssessmentVO.OwnerSummary> owners = new LinkedHashMap<>();
         for (HrKpiAssessmentVO.TaskRow t : allTasks) {
@@ -752,8 +770,9 @@ public class HrKpiTaskService {
         int configuredJobs = activeTasks.size();
         double configuredTotal = round2(activeTasks.stream().mapToInt(t -> t.rule().score()).sum());
         vo.setScoreRuleHint(String.format(
-                "%s 生效任务要求 %d 个岗位（配置总分 %.0f）：任务明细与计分均按当月生效的月度任务要求；"
-                        + "必须到岗按入职达标；灵活到岗入职或合格简历任一达标；每岗位每负责人一行；未达不得分。",
+                "%s 生效任务要求 %d 个岗位（配置总分 %.0f）：完成日不晚于任务截止日期的，得分记入截止日期所在月；"
+                        + "超过截止日期仍未达标的，按原周期顺延截止日期，从该截止日期重新计数，此前的合格简历作废，同一任务不重复计分。"
+                        + "必须到岗按入职达标；灵活到岗入职或合格简历任一达标；未达不得分。",
                 settleMonthKey, configuredJobs, configuredTotal));
         vo.setOwners(new ArrayList<>(owners.values()));
         vo.setTasks(tasks);
@@ -876,7 +895,7 @@ public class HrKpiTaskService {
                 """, rs -> rs.next() ? rs.getLong(1) : null, requisitionId, ownerUserId, monthFrom, monthTo);
     }
 
-    /** 核算月达标判定：入职、合格简历均只统计 [monthFrom, monthTo)。 */
+    /** 核算月达标判定：入职、合格简历均只统计 [monthFrom, monthTo)。未填任务截止日期时使用。 */
     private MonthAttainment evaluateMonthAttainment(
             MonthTaskRule rule, Long requisitionId, LocalDateTime monthFrom, LocalDateTime monthTo) {
         if (rule == null || requisitionId == null) {
@@ -938,7 +957,182 @@ public class HrKpiTaskService {
         return new HashSet<>(jdbc.query(sql.toString(), (rs, i) -> rs.getLong(1), args.toArray()));
     }
 
-    /** 任务明细「完成方式」下钻：与 evaluateMonthAttainment 同口径列出核算月内命中的候选人。 */
+    private record ReqClock(LocalDate received, LocalDate deadline) {
+    }
+
+    private record DeadlineScore(LocalDate windowStart, LocalDate effective, LocalDate original,
+                                 MonthTaskRule rule, MonthAttainment attainment) {
+    }
+
+    private static boolean hasTaskDeadline(Map<Long, ReqClock> clocks, Long requisitionId) {
+        ReqClock clock = clocks.get(requisitionId);
+        return clock != null && clock.deadline() != null;
+    }
+
+    private static List<Long> requisitionIdsOf(
+            List<HrRequisitionMonthTaskService.ActiveAssessmentTask> all,
+            List<HrRequisitionMonthTaskService.ActiveAssessmentTask> month) {
+        Set<Long> ids = new HashSet<>();
+        if (all != null) {
+            for (HrRequisitionMonthTaskService.ActiveAssessmentTask item : all) {
+                ids.add(item.rule().requisitionId());
+            }
+        }
+        if (month != null) {
+            for (HrRequisitionMonthTaskService.ActiveAssessmentTask item : month) {
+                ids.add(item.rule().requisitionId());
+            }
+        }
+        return new ArrayList<>(ids);
+    }
+
+    private Map<Long, ReqClock> loadReqClocks(List<Long> requisitionIds) {
+        Map<Long, ReqClock> map = new HashMap<>();
+        if (requisitionIds == null || requisitionIds.isEmpty()) {
+            return map;
+        }
+        String in = placeholders(requisitionIds.size());
+        jdbc.query("""
+                SELECT id, received_date, onboard_date
+                FROM hr_requisition
+                WHERE is_active = 1 AND id IN (""" + in + ")", (ResultSetExtractor<Void>) rs -> {
+            while (rs.next()) {
+                java.sql.Date received = rs.getDate("received_date");
+                java.sql.Date deadline = rs.getDate("onboard_date");
+                map.put(rs.getLong("id"), new ReqClock(
+                        received == null ? null : received.toLocalDate(),
+                        deadline == null ? null : deadline.toLocalDate()));
+            }
+            return null;
+        }, requisitionIds.toArray());
+        return map;
+    }
+
+    /**
+     * 填了任务截止日期的岗位：得分只出现在有效截止日期所在月。
+     * 超过原截止日期仍未达标的，顺延一个原周期，从该截止日期重新计数，此前份数作废。
+     */
+    private List<HrRequisitionMonthTaskService.ActiveAssessmentTask> deadlineTasksForMonth(
+            List<HrRequisitionMonthTaskService.ActiveAssessmentTask> allConfigured,
+            Map<Long, ReqClock> clocks,
+            YearMonth settleYm,
+            LocalDate today,
+            Map<Long, DeadlineScore> deadlineScores,
+            Map<Long, MonthAttainment> attainmentByReq) {
+        Map<Long, List<HrRequisitionMonthTaskService.ActiveAssessmentTask>> grouped = new LinkedHashMap<>();
+        for (HrRequisitionMonthTaskService.ActiveAssessmentTask item : allConfigured) {
+            Long reqId = item.rule().requisitionId();
+            if (!hasTaskDeadline(clocks, reqId)) {
+                continue;
+            }
+            grouped.computeIfAbsent(reqId, k -> new ArrayList<>()).add(item);
+        }
+        List<HrRequisitionMonthTaskService.ActiveAssessmentTask> rows = new ArrayList<>();
+        for (Map.Entry<Long, List<HrRequisitionMonthTaskService.ActiveAssessmentTask>> entry : grouped.entrySet()) {
+            Long reqId = entry.getKey();
+            ReqClock clock = clocks.get(reqId);
+            List<MonthTaskRule> rules = entry.getValue().stream()
+                    .map(HrRequisitionMonthTaskService.ActiveAssessmentTask::rule).toList();
+            DeadlineScore scored = scoreByDeadline(reqId, clock, rules, today);
+            if (scored == null || !settleYm.equals(YearMonth.from(scored.effective()))) {
+                continue;
+            }
+            deadlineScores.put(reqId, scored);
+            attainmentByReq.put(reqId, scored.attainment());
+            String jobName = entry.getValue().get(0).jobName();
+            rows.add(new HrRequisitionMonthTaskService.ActiveAssessmentTask(scored.rule(), jobName));
+        }
+        return rows;
+    }
+
+    private DeadlineScore scoreByDeadline(Long requisitionId, ReqClock clock, List<MonthTaskRule> rules, LocalDate today) {
+        if (clock == null || clock.deadline() == null || rules == null || rules.isEmpty()) {
+            return null;
+        }
+        List<OnboardHit> onboards = listOnboards(requisitionId);
+        List<LocalDateTime> resumes = listQualifiedAts(requisitionId);
+        List<LocalDateTime> onboardAts = new ArrayList<>();
+        for (OnboardHit hit : onboards) {
+            onboardAts.add(hit.at());
+        }
+        YearMonth originMonth = YearMonth.from(clock.deadline());
+        HrTaskDeadlineCycle.Decision decision = HrTaskDeadlineCycle.resolve(
+                clock.received(), clock.deadline(), today, onboardAts, resumes,
+                month -> {
+                    MonthTaskRule rule = ruleFor(rules, month, originMonth);
+                    if (rule == null) {
+                        return new int[] {0, 0};
+                    }
+                    return new int[] {rule.onboardTarget(), rule.resumeTarget()};
+                });
+        if (decision == null) {
+            return null;
+        }
+        MonthTaskRule rule = ruleFor(rules, YearMonth.from(decision.deadline()), originMonth);
+        if (rule == null) {
+            rule = rules.get(0);
+        }
+        MonthAttainment attainment = MonthAttainment.notDone();
+        if (decision.done()) {
+            Long applicationId = "ONBOARD".equals(decision.reason())
+                    ? onboardApplicationId(onboards, decision.doneAt()) : null;
+            attainment = new MonthAttainment(true, decision.reason(), decision.doneAt(), applicationId);
+        }
+        return new DeadlineScore(decision.windowStart(), decision.deadline(), clock.deadline(), rule, attainment);
+    }
+
+    private static Long onboardApplicationId(List<OnboardHit> onboards, LocalDateTime at) {
+        if (onboards == null || at == null) {
+            return null;
+        }
+        for (OnboardHit hit : onboards) {
+            if (at.equals(hit.at())) {
+                return hit.applicationId();
+            }
+        }
+        return onboards.isEmpty() ? null : onboards.get(0).applicationId();
+    }
+
+    private static MonthTaskRule ruleFor(List<MonthTaskRule> rules, YearMonth endMonth, YearMonth originMonth) {
+        MonthTaskRule origin = null;
+        MonthTaskRule latestNotAfter = null;
+        for (MonthTaskRule rule : rules) {
+            YearMonth ym = YearMonth.parse(HrRequisitionMonthTaskService.normalizeSettleMonthKey(rule.settleMonth()));
+            if (ym.equals(endMonth)) {
+                return rule;
+            }
+            if (originMonth != null && ym.equals(originMonth)) {
+                origin = rule;
+            }
+            if (!ym.isAfter(endMonth) && (latestNotAfter == null
+                    || ym.isAfter(YearMonth.parse(HrRequisitionMonthTaskService.normalizeSettleMonthKey(latestNotAfter.settleMonth()))))) {
+                latestNotAfter = rule;
+            }
+        }
+        if (origin != null) {
+            return origin;
+        }
+        return latestNotAfter != null ? latestNotAfter : rules.get(0);
+    }
+
+    private static void applyDeadlineDates(List<HrKpiAssessmentVO.TaskRow> tasks, Map<Long, DeadlineScore> scores) {
+        if (tasks == null) {
+            return;
+        }
+        Map<Long, DeadlineScore> known = scores == null ? Map.of() : scores;
+        for (HrKpiAssessmentVO.TaskRow row : tasks) {
+            DeadlineScore score = row.getRequisitionId() == null ? null : known.get(row.getRequisitionId());
+            if (score == null) {
+                row.setDueAt(null);
+                continue;
+            }
+            row.setPublishedAt(score.windowStart().atStartOfDay());
+            row.setDueAt(score.effective().atStartOfDay());
+            row.setOriginDueAt(score.original().atStartOfDay());
+        }
+    }
+
+    /** 任务明细「完成方式」下钻：与计分同一窗口列出命中的候选人。 */
     public HrKpiAssessmentCandidateVO assessmentCandidates(HrKpiAssessmentCandidateQueryDTO query) {
         if (query == null || query.getRequisitionId() == null) {
             throw new BusinessException("岗位不能为空");
@@ -951,6 +1145,25 @@ public class HrKpiTaskService {
         LocalDateTime from = monthStart.atStartOfDay();
         LocalDateTime to = monthStart.plusMonths(1).atStartOfDay();
         MonthTaskRule rule = monthTaskService.loadRule(reqId, settleMonthKey);
+
+        List<HrRequisitionMonthTaskService.ActiveAssessmentTask> configured =
+                monthTaskService.loadAllActiveAssessmentTasks().stream()
+                        .filter(item -> reqId.equals(item.rule().requisitionId()))
+                        .toList();
+        Map<Long, ReqClock> clocks = loadReqClocks(List.of(reqId));
+        if (hasTaskDeadline(clocks, reqId) && !configured.isEmpty()) {
+            List<MonthTaskRule> rules = configured.stream()
+                    .map(HrRequisitionMonthTaskService.ActiveAssessmentTask::rule).toList();
+            DeadlineScore scored = scoreByDeadline(reqId, clocks.get(reqId), rules, LocalDate.now());
+            if (scored != null) {
+                from = scored.windowStart().atStartOfDay();
+                to = scored.effective().plusDays(1).atStartOfDay();
+                rule = scored.rule();
+                if (!StringUtils.hasText(query.getDoneReason()) && scored.attainment().done()) {
+                    query.setDoneReason(scored.attainment().reason());
+                }
+            }
+        }
 
         String reason = StringUtils.hasText(query.getDoneReason())
                 ? query.getDoneReason().trim().toUpperCase(Locale.ROOT) : null;

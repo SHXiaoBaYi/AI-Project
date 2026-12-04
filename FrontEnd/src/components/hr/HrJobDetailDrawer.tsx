@@ -132,7 +132,9 @@ export function HrJobDetailDrawer({ open, requisitionId, fallback, onClose }: Pr
           <Descriptions.Item label='招聘起始'>
             {fmtDate(text('received_date') || fallback?.receivedDate)}
           </Descriptions.Item>
-          <Descriptions.Item label='入职日'>{fmtDate(text('onboard_date') || fallback?.onboardDate)}</Descriptions.Item>
+          <Descriptions.Item label='任务截止日期'>
+            {fmtDate(text('onboard_date') || fallback?.onboardDate)}
+          </Descriptions.Item>
           <Descriptions.Item label='学历要求'>
             {text('education_req') || fallback?.educationReq || '—'}
           </Descriptions.Item>

@@ -100,6 +100,32 @@ public class HrRequisitionMonthTaskService {
         return list;
     }
 
+    /** 全部生效的 P0/P1 月度任务（考核按任务截止日期归属月份，不能只取当前核算月）。 */
+    public List<ActiveAssessmentTask> loadAllActiveAssessmentTasks() {
+        List<ActiveAssessmentTask> list = new ArrayList<>();
+        jdbc.query("""
+                SELECT t.requisition_id, t.settle_month, t.priority_code, t.achieve_mode, t.target_count,
+                       t.resume_target, t.score, r.job_name
+                FROM hr_requisition_month_task t
+                INNER JOIN hr_requisition r ON r.id = t.requisition_id AND r.is_active = 1
+                INNER JOIN (
+                    SELECT requisition_id, LEFT(TRIM(settle_month), 7) AS month_key, MAX(id) AS pick_id
+                    FROM hr_requisition_month_task
+                    WHERE is_active = 1
+                    GROUP BY requisition_id, LEFT(TRIM(settle_month), 7)
+                ) dedup ON dedup.pick_id = t.id
+                WHERE t.is_active = 1
+                  AND UPPER(IFNULL(t.priority_code, '')) IN ('P0', 'P1')
+                ORDER BY t.requisition_id, t.settle_month
+                """, (ResultSetExtractor<Void>) rs -> {
+            while (rs.next()) {
+                list.add(new ActiveAssessmentTask(readRule(rs), rs.getString("job_name")));
+            }
+            return null;
+        });
+        return list;
+    }
+
     public record ActiveAssessmentTask(MonthTaskRule rule, String jobName) {
     }
 

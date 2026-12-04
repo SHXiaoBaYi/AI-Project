@@ -1,5 +1,6 @@
 package com.base.admin.service;
 
+import com.base.admin.domain.dto.HrPanelDeadlineDTO;
 import com.base.admin.domain.dto.HrPanelDetailQueryDTO;
 import com.base.admin.domain.dto.HrPanelQueryDTO;
 import com.base.admin.domain.vo.HrPanelDetailVO;
@@ -8,10 +9,12 @@ import com.base.admin.domain.vo.HrPanelPersonVO;
 import com.base.admin.domain.vo.HrPanelStatsVO;
 import com.base.admin.domain.vo.HrPanelVO;
 import com.base.admin.exception.BusinessException;
+import com.base.admin.util.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.sql.Date;
@@ -26,6 +29,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -53,6 +57,7 @@ public class HrPanelService {
 
     private final JdbcTemplate jdbc;
     private final HrDataScope dataScope;
+    private final HrRequisitionLogService requisitionLogService;
 
     public HrPanelVO panel(HrPanelQueryDTO query) {
         HrPanelQueryDTO q = query == null ? new HrPanelQueryDTO() : query;
@@ -259,6 +264,56 @@ public class HrPanelService {
         vo.setTotal(total);
         vo.setPeople(people);
         return vo;
+    }
+
+    /** 面板上改任务截止日期，写入需求的 onboard_date，并记招聘需求操作日志。 */
+    @Transactional
+    public void updateDeadline(HrPanelDeadlineDTO dto) {
+        Long id = dto.getRequisitionId();
+        assertVisible(id);
+        Map<String, Object> before = requisitionLogService.loadSnapshot(id);
+        if (before.isEmpty()) {
+            throw new BusinessException("需求不存在");
+        }
+        String next = dto.getDeadlineDate() == null ? null : dto.getDeadlineDate().toString();
+        if (Objects.equals(dateText(before.get("onboardDate")), next)) {
+            return;
+        }
+        String username = SecurityUtils.getCurrentUsername();
+        int updated = jdbc.update("""
+                UPDATE hr_requisition
+                SET onboard_date = ?, update_by = ?
+                WHERE id = ? AND is_active = 1
+                """, dto.getDeadlineDate(), username == null ? "" : username, id);
+        if (updated == 0) {
+            throw new BusinessException("需求不存在");
+        }
+        Map<String, Object> after = requisitionLogService.loadSnapshot(id);
+        String jobName = String.valueOf(after.getOrDefault("jobName", before.getOrDefault("jobName", "")));
+        requisitionLogService.write(id, jobName, HrRequisitionLogService.ACTION_UPDATE,
+                requisitionLogService.diffSummary(before, after), before, after, HrRequisitionLogService.ENTRY_PANEL);
+    }
+
+    private void assertVisible(Long id) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT COUNT(1) FROM hr_requisition r WHERE r.is_active = 1 AND r.id = ?");
+        List<Object> args = new ArrayList<>();
+        args.add(id);
+        dataScope.apply(sql, args, "r", null);
+        if (countLong(sql.toString(), args) == 0) {
+            throw new BusinessException("需求不存在或无权修改");
+        }
+    }
+
+    private static String dateText(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = String.valueOf(value).trim();
+        if (text.isEmpty() || "null".equals(text)) {
+            return null;
+        }
+        return text.length() >= 10 ? text.substring(0, 10) : text;
     }
 
     private List<HrPanelJobVO> queryJobs(FilterSql filter, LocalDate today, int pageNum, int pageSize,
