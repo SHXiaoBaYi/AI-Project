@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
+  getDebaoAppApi,
+  testDebaoConnectionApi,
+  type DebaoAppVO,
+  type DebaoEnv,
+  type DebaoTestVO,
+} from '@/api/debao';
+import {
   getLexiangCallerApi,
   getLexiangEntryContentApi,
   listMyLexiangKnowledgeApi,
@@ -94,6 +101,37 @@ export default function OnlineKfPage() {
   const [summary, setSummary] = useState('');
   const [tongyiSummary, setTongyiSummary] = useState('');
 
+  // 企业得宝(7debao) POP 连接测试案例
+  const [debaoEnv, setDebaoEnv] = useState<DebaoEnv>('test');
+  const [debaoClientId, setDebaoClientId] = useState('');
+  const [debaoSecret, setDebaoSecret] = useState('');
+  const [debaoPartnerId, setDebaoPartnerId] = useState('');
+  const [debaoMethod, setDebaoMethod] = useState('');
+  const [debaoBiz, setDebaoBiz] = useState('');
+  const [debaoBusy, setDebaoBusy] = useState(false);
+  const [debaoError, setDebaoError] = useState('');
+  const [debaoResult, setDebaoResult] = useState<DebaoTestVO | null>(null);
+  const [debaoSaved, setDebaoSaved] = useState<DebaoAppVO | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const savedConfig = await getDebaoAppApi();
+        if (!cancelled && savedConfig?.clientId) {
+          setDebaoSaved(savedConfig);
+          setDebaoClientId((prev) => prev || savedConfig.clientId);
+          setDebaoEnv(((savedConfig.gatewayEnv as DebaoEnv) || 'test'));
+        }
+      } catch {
+        // 没登录或没有配置时保持手动输入
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const href = window.location.href;
   const params = useMemo(() => Array.from(new URLSearchParams(location.search).entries()), [location.search]);
 
@@ -133,6 +171,52 @@ export default function OnlineKfPage() {
       setSummary('');
       setTongyiSummary('');
     });
+
+  const runDebaoTest = async () => {
+    const hasSaved = !!debaoSaved?.hasClientSecret;
+    if (!debaoClientId.trim() && !hasSaved) {
+      setDebaoError('请先填写 client_id 和 client_secret，或到「系统管理 → 企得宝开放平台」保存配置。凭证只在本次请求里用来签名，不会保存。');
+      return;
+    }
+    if (!debaoSecret.trim() && !hasSaved) {
+      setDebaoError('请填写 client_secret（未保存过配置，留空无法签名）。');
+      return;
+    }
+    setDebaoBusy(true);
+    setDebaoError('');
+    setDebaoResult(null);
+    try {
+      let biz: Record<string, unknown> | undefined;
+      const bizText = debaoBiz.trim();
+      if (bizText) {
+        try {
+          const parsed: unknown = JSON.parse(bizText);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('不是 JSON 对象');
+          }
+          biz = parsed as Record<string, unknown>;
+        } catch {
+          throw new Error('业务参数需要是 JSON 对象，例如 {"warehouseCode":"WH001"}');
+        }
+      }
+      const result = await testDebaoConnectionApi({
+        env: debaoEnv,
+        clientId: debaoClientId.trim() || undefined,
+        clientSecret: debaoSecret.trim() || undefined,
+        partnerId: debaoPartnerId.trim() || undefined,
+        method: debaoMethod.trim() || undefined,
+        bizParams: biz,
+      });
+      setDebaoResult(result ?? null);
+      if (result && !result.success) {
+        setDebaoError(result.error || '网关返回失败，请看下方原始响应。');
+      }
+    } catch (error) {
+      setDebaoError(errorText(error));
+    } finally {
+      setDebaoBusy(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -363,6 +447,121 @@ export default function OnlineKfPage() {
             <pre className='max-h-80 overflow-auto rounded bg-slate-50 p-2 text-xs whitespace-pre-wrap'>
               {tongyiSummary}
             </pre>
+          </div>
+        ) : null}
+      </section>
+
+      <section className='mb-3 rounded-lg bg-white p-3'>
+        <div className='mb-2 font-medium'>测试连接企业得宝（7debao POP）</div>
+        <p className='mb-3 text-slate-500'>
+          按开放平台「公共参数」说明发起一次真实调用：公共参数按字母序排列后首尾拼接 client_secret 做 MD5（小写 32 位）得到 sign，
+          公共参数拼在 URL 上、业务参数放 body，POST + application/json。默认调 foonsu.erp.warehouse.list 验证连通。
+          {debaoSaved?.hasClientSecret
+            ? '已读取「系统管理 → 企得宝开放平台」的保存配置，密钥留空即用已保存的。'
+            : '尚未保存企得宝配置，请现场填写凭证；也可以先到「系统管理 → 企得宝开放平台」保存。'}
+          凭证只用于本次签名，不保存、不写日志。
+        </p>
+        <div className='mb-3 grid gap-2 md:grid-cols-2'>
+          <label className='block'>
+            <span className='mb-1 block text-xs text-slate-500'>环境</span>
+            <select
+              className='w-full rounded border border-slate-200 bg-white px-2 py-1.5 text-xs'
+              value={debaoEnv}
+              disabled={debaoBusy}
+              onChange={(event) => setDebaoEnv(event.target.value as DebaoEnv)}
+            >
+              <option value='test'>测试环境 apitest.7debao.com</option>
+              <option value='prod'>正式环境 api.7debao.com</option>
+            </select>
+          </label>
+          <label className='block'>
+            <span className='mb-1 block text-xs text-slate-500'>client_id（必填）</span>
+            <input
+              className='w-full rounded border border-slate-200 px-2 py-1.5 text-xs'
+              value={debaoClientId}
+              disabled={debaoBusy}
+              placeholder='开放平台分配的 clientId'
+              onChange={(event) => setDebaoClientId(event.target.value)}
+            />
+          </label>
+          <label className='block'>
+            <span className='mb-1 block text-xs text-slate-500'>client_secret（留空用已保存配置）</span>
+            <input
+              type='password'
+              className='w-full rounded border border-slate-200 px-2 py-1.5 text-xs'
+              value={debaoSecret}
+              disabled={debaoBusy}
+              placeholder={debaoSaved?.hasClientSecret ? `留空用已保存的 ${debaoSaved.clientSecretMasked}` : '开放平台后台分配的 client secret'}
+              onChange={(event) => setDebaoSecret(event.target.value)}
+            />
+          </label>
+          <label className='block'>
+            <span className='mb-1 block text-xs text-slate-500'>partner_id（留空用默认值）</span>
+            <input
+              className='w-full rounded border border-slate-200 px-2 py-1.5 text-xs'
+              value={debaoPartnerId}
+              disabled={debaoBusy}
+              placeholder='foonsu-sdk-java-httpdns-20191113'
+              onChange={(event) => setDebaoPartnerId(event.target.value)}
+            />
+          </label>
+          <label className='block'>
+            <span className='mb-1 block text-xs text-slate-500'>method（留空用默认值）</span>
+            <input
+              className='w-full rounded border border-slate-200 px-2 py-1.5 text-xs'
+              value={debaoMethod}
+              disabled={debaoBusy}
+              placeholder='foonsu.erp.warehouse.list'
+              onChange={(event) => setDebaoMethod(event.target.value)}
+            />
+          </label>
+          <label className='block'>
+            <span className='mb-1 block text-xs text-slate-500'>业务参数 JSON（body，可留空）</span>
+            <input
+              className='w-full rounded border border-slate-200 px-2 py-1.5 text-xs'
+              value={debaoBiz}
+              disabled={debaoBusy}
+              placeholder='{"pageSize":10}'
+              onChange={(event) => setDebaoBiz(event.target.value)}
+            />
+          </label>
+        </div>
+        <div className='flex flex-wrap items-center gap-2'>
+          <button
+            type='button'
+            className='rounded bg-emerald-700 px-2 py-1 text-xs text-white disabled:opacity-50'
+            disabled={debaoBusy}
+            onClick={() => void runDebaoTest()}
+          >
+            {debaoBusy ? '正在请求企业得宝网关…' : '测试连接'}
+          </button>
+          {debaoResult ? (
+            <span className={debaoResult.success ? 'text-emerald-700' : 'text-red-600'}>
+              {debaoResult.success
+                ? `连通成功 · HTTP ${debaoResult.httpStatus} · ${debaoResult.elapsedMs ?? 0}ms`
+                : '连通失败'}
+            </span>
+          ) : null}
+        </div>
+        {debaoError ? <p className='mt-2 break-all text-red-600'>{debaoError}</p> : null}
+        {debaoResult ? (
+          <div className='mt-3 space-y-2'>
+            <div>
+              <div className='mb-1 text-xs text-slate-500'>实际请求 URL（含签名）</div>
+              <pre className='overflow-x-auto rounded bg-slate-50 p-2 text-xs break-all whitespace-pre-wrap'>
+                {debaoResult.requestUrl}
+              </pre>
+            </div>
+            <div className='flex flex-wrap gap-2 text-xs text-slate-500'>
+              <span>sign：{debaoResult.sign}</span>
+              {debaoResult.requestBody ? <span>body：{debaoResult.requestBody}</span> : null}
+            </div>
+            <div>
+              <div className='mb-1 text-xs text-slate-500'>网关原始响应</div>
+              <pre className='max-h-80 overflow-auto rounded bg-slate-50 p-2 text-xs whitespace-pre-wrap'>
+                {debaoResult.responseBody || '(空)'}
+              </pre>
+            </div>
           </div>
         ) : null}
       </section>

@@ -2,7 +2,7 @@
 
 ## 工程环境（本机）
 - 无系统 JDK/Maven，便携版在 `D:/AI-XBY/.tools/`：`jdk-21.0.13+9`、`apache-maven-3.9.11`。编译/启动命令须先 `export JAVA_HOME/PATH` 并 `unset SERVER__PORT`（否则环境自带 `SERVER__PORT=54943` 会覆盖 8080 撞宿主端口）。
-- 测试库经 SSH 隧道：`127.0.0.1:13306` → 测试 RDS（ECS `121.40.170.82` 转发）。密钥 `~/.ssh/xby-test-ecs`。
+- 测试库经 SSH 隧道：`127.0.0.1:13306` → 测试 RDS，脚本 `deploy/tunnel-test-rds.ps1`（ECS `47.117.132.161`，密钥 `~/.ssh/xby-test-ecs`）。⚠️ 2026-12-07 实测：47.117.132.161 密钥被拒（Permission denied），121.40.170.82:22 连接拒绝，RDS 外网 3306 不通——隧道不可用时无法本地起后端。
 - 前端 `VITE_API_PROXY_TARGET=http://127.0.0.1:8080 npm run dev`（:3000）；Vite 重建依赖缓存若被 safe-delete 拦，先 `rm -rf node_modules/.vite`。
 
 ## Playwright 选择器铁律（已踩坑，勿再犯）
