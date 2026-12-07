@@ -1,7 +1,11 @@
 package com.base.admin.service;
 
 import com.base.admin.domain.dto.OnlineKfDebaoTestDTO;
+import com.base.admin.domain.dto.OnlineKfDebaoTraceDTO;
 import com.base.admin.domain.vo.OnlineKfDebaoTestVO;
+import com.base.admin.domain.vo.OnlineKfDebaoTraceVO;
+import com.base.admin.service.DebaoAppService.Stored;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -17,12 +21,14 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * 企业得宝(7debao) POP 网关连接测试客户端。
+ * 企业得宝(7debao) POP 网关客户端。
  *
  * <p>按开放平台「公共参数」说明实现：
  * <ul>
@@ -31,7 +37,7 @@ import java.util.TreeMap;
  *   <li>签名：secret + 按序拼接(参数名+参数值) + secret，MD5 小写 32 位（secret 首尾各拼一次）</li>
  *   <li>请求：公共参数拼在 URL 上，业务参数放 body，POST，Content-Type=application/json</li>
  * </ul>
- * 只做连通性测试，凭证仅在本方法内使用，不落库、不打日志。
+ * 凭证只在本方法内使用，不落库、不打日志。
  */
 @Service
 @RequiredArgsConstructor
@@ -42,9 +48,24 @@ public class DebaoPopClient {
     public static final String GATEWAY_TEST = "https://apitest.7debao.com/router/api";
     public static final String DEFAULT_PARTNER_ID = "foonsu-sdk-java-httpdns-20191113";
     public static final String DEFAULT_METHOD = "foonsu.erp.warehouse.list";
+    public static final String METHOD_ORDERS_LIST = "foonsu.erp.orders.list";
+    public static final String METHOD_ROUTE_LIST = "foonsu.erp.routeRecord.list";
+
+    private static final DateTimeFormatter GATEWAY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    /** 订单查询单页大小（文档上限 500） */
+    private static final int ORDER_PAGE_SIZE = 200;
+    /** 订单查询最多翻页数，防止拉全量（5 × 200 = 1000） */
+    private static final int MAX_ORDER_PAGES = 5;
+    /** 最多查询轨迹的运单号数量 */
+    private static final int MAX_WAYBILLS = 20;
 
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
+
+    /** 一次网关调用的原始结果 */
+    private record CallResult(int httpStatus, String body, JsonNode json, String sign,
+                              String requestUrl, String requestBody, long elapsedMs, String error) {
+    }
 
     public OnlineKfDebaoTestVO testConnection(OnlineKfDebaoTestDTO dto) {
         boolean prod = "prod".equalsIgnoreCase(StringUtils.hasText(dto.getEnv()) ? dto.getEnv() : "test");
@@ -61,6 +82,226 @@ public class DebaoPopClient {
         vo.setGateway(gateway);
         vo.setMethod(method);
 
+        String bodyJson;
+        try {
+            bodyJson = objectMapper.writeValueAsString(dto.getBizParams() == null ? Map.of() : dto.getBizParams());
+        } catch (Exception e) {
+            vo.setSuccess(false);
+            vo.setError("业务参数不是合法的 JSON 对象：" + e.getMessage());
+            return vo;
+        }
+
+        CallResult call = call(gateway, clientId, secret, partnerId, method, dto.getBizParams());
+        vo.setSign(call.sign());
+        vo.setRequestUrl(call.requestUrl());
+        vo.setRequestBody(bodyJson);
+        vo.setElapsedMs(call.elapsedMs());
+        vo.setHttpStatus(call.httpStatus());
+        vo.setResponseBody(call.body());
+        if (call.error() != null) {
+            vo.setSuccess(false);
+            vo.setError(call.error());
+            return vo;
+        }
+        boolean ok = call.httpStatus() >= 200 && call.httpStatus() < 300;
+        vo.setSuccess(ok);
+        if (!ok) {
+            vo.setError("网关返回 HTTP " + call.httpStatus() + "，请检查凭证与签名参数");
+        }
+        return vo;
+    }
+
+    /**
+     * 按手机号查订单物流轨迹：
+     * 1. foonsu.erp.orders.list 在时间窗内分页拉订单（上限 1000 条）；
+     * 2. 按 receiverMobile / receiverPhone 匹配手机号（网关回脱敏号时按通配匹配）；
+     * 3. 对命中订单的运单号（上限 20）调 foonsu.erp.routeRecord.list 拿轨迹。
+     */
+    public OnlineKfDebaoTraceVO traceByMobile(OnlineKfDebaoTraceDTO dto, Stored stored) {
+        OnlineKfDebaoTraceVO vo = new OnlineKfDebaoTraceVO();
+        long start = System.currentTimeMillis();
+        String mobile = dto.getMobile().trim();
+        vo.setMobile(mobile);
+
+        String timeType = StringUtils.hasText(dto.getTimeType()) ? dto.getTimeType().trim() : "1";
+        vo.setTimeType(timeType);
+        String endDate = StringUtils.hasText(dto.getEndDate()) ? dto.getEndDate().trim()
+                : LocalDateTime.now().format(GATEWAY_TIME);
+        String beginDate = StringUtils.hasText(dto.getBeginDate()) ? dto.getBeginDate().trim()
+                : LocalDateTime.now().minusDays(7).format(GATEWAY_TIME);
+        vo.setEndDate(endDate);
+        vo.setBeginDate(beginDate);
+
+        String clientId = stored.clientId().trim();
+        String secret = stored.clientSecret().trim();
+        String partnerId = DEFAULT_PARTNER_ID;
+        String gateway = "prod".equalsIgnoreCase(stored.gatewayEnv()) ? GATEWAY_PROD : GATEWAY_TEST;
+
+        // 1. 时间窗校验：订单查询要求间隔不超过 31 天
+        try {
+            LocalDateTime b = LocalDateTime.parse(beginDate, GATEWAY_TIME);
+            LocalDateTime e = LocalDateTime.parse(endDate, GATEWAY_TIME);
+            if (!b.isBefore(e)) {
+                vo.setError("起始时间必须早于结束时间");
+                vo.setElapsedMs(System.currentTimeMillis() - start);
+                return vo;
+            }
+            if (java.time.Duration.between(b, e).toDays() > 31) {
+                vo.setError("时间间隔不能超过 31 天（订单接口限制）");
+                vo.setElapsedMs(System.currentTimeMillis() - start);
+                return vo;
+            }
+        } catch (Exception e) {
+            vo.setError("时间格式应为 yyyy-MM-dd HH:mm:ss：" + e.getMessage());
+            vo.setElapsedMs(System.currentTimeMillis() - start);
+            return vo;
+        }
+
+        // 2. 分页拉订单并按手机号过滤
+        int scanned = 0;
+        java.util.List<JsonNode> matched = new java.util.ArrayList<>();
+        for (int page = 1; page <= MAX_ORDER_PAGES; page++) {
+            Map<String, Object> biz = new LinkedHashMap<>();
+            biz.put("pageIndex", page);
+            biz.put("pageSize", ORDER_PAGE_SIZE);
+            biz.put("beginDate", beginDate);
+            biz.put("endDate", endDate);
+            biz.put("timeType", timeType);
+            if (dto.getShopId() != null) {
+                biz.put("shopId", dto.getShopId());
+            }
+            CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ORDERS_LIST, biz);
+            if (call.error() != null) {
+                vo.setError("订单查询失败：" + call.error());
+                vo.setElapsedMs(System.currentTimeMillis() - start);
+                return vo;
+            }
+            JsonNode root = call.json();
+            if (root == null || !root.path("success").asBoolean(false)) {
+                vo.setError("订单查询被网关拒绝：" + root.path("msg").asText(root.path("errorCode").asText("未知错误")));
+                vo.setElapsedMs(System.currentTimeMillis() - start);
+                return vo;
+            }
+            JsonNode list = root.path("data").path("data");
+            if (!list.isArray() || list.isEmpty()) {
+                break;
+            }
+            for (JsonNode order : list) {
+                scanned++;
+                if (phoneMatches(mobile,
+                        order.path("receiverMobile").asText(""), order.path("receiverPhone").asText(""))) {
+                    matched.add(order);
+                }
+            }
+            int total = root.path("data").path("total").asInt(scanned);
+            if (scanned >= total || list.size() < ORDER_PAGE_SIZE) {
+                break;
+            }
+        }
+        vo.setScannedOrders(scanned);
+        vo.setMatchedOrders(matched.size());
+
+        // 3. 逐运单号查轨迹（有上限，避免刷爆路由接口）
+        int traced = 0;
+        for (JsonNode order : matched) {
+            if (traced >= MAX_WAYBILLS) {
+                break;
+            }
+            String logisticsNo = order.path("logisticsNo").asText("");
+            String companyCode = order.path("systemLogisticsCompanyCode").asText("");
+            if (!StringUtils.hasText(logisticsNo)) {
+                if (Boolean.FALSE.equals(dto.getOnlyDelivered())) {
+                    vo.getOrders().add(toOrderTrace(order, null, null));
+                }
+                continue;
+            }
+            traced++;
+            Map<String, Object> biz = new LinkedHashMap<>();
+            biz.put("logisticsNo", logisticsNo);
+            biz.put("systemLogisticsCompanyCode", companyCode);
+            CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ROUTE_LIST, biz);
+            OnlineKfDebaoTraceVO.OrderTrace trace = toOrderTrace(order, logisticsNo, companyCode);
+            if (call.error() != null) {
+                trace.setError("路由查询失败：" + call.error());
+            } else {
+                JsonNode root = call.json();
+                if (root == null || !root.path("success").asBoolean(false)) {
+                    trace.setError("路由查询被网关拒绝：" + root.path("msg").asText(root.path("errorCode").asText("未知错误")));
+                } else {
+                    JsonNode routes = root.path("data").path("data");
+                    if (routes.isArray()) {
+                        for (JsonNode node : routes) {
+                            OnlineKfDebaoTraceVO.RouteNode route = new OnlineKfDebaoTraceVO.RouteNode();
+                            route.setAcceptTime(node.path("acceptTime").asText(""));
+                            route.setAcceptAddress(node.path("acceptAddress").asText(""));
+                            route.setRemark(node.path("remark").asText(""));
+                            route.setParcelType(node.path("parcelType").asText(""));
+                            trace.getTraces().add(route);
+                        }
+                        trace.setParcelType(routes.isEmpty() ? "" : routes.get(0).path("parcelType").asText(""));
+                        trace.setExceptionType(routes.isEmpty() ? "" : routes.get(0).path("exceptionType").asText(""));
+                    }
+                }
+            }
+            vo.getOrders().add(trace);
+        }
+        vo.setTracedWaybills(traced);
+        vo.setElapsedMs(System.currentTimeMillis() - start);
+        return vo;
+    }
+
+    private OnlineKfDebaoTraceVO.OrderTrace toOrderTrace(JsonNode order, String logisticsNo, String companyCode) {
+        OnlineKfDebaoTraceVO.OrderTrace trace = new OnlineKfDebaoTraceVO.OrderTrace();
+        trace.setOrderNo(order.path("orderNo").asText(""));
+        trace.setTradeNo(order.path("tradeNo").asText(""));
+        trace.setOrderStatus(order.path("orderStatus").asText(""));
+        trace.setDeliveryDate(order.path("deliveryDate").asText(""));
+        trace.setReceiverName(order.path("receiverName").asText(""));
+        trace.setReceiverMobile(order.path("receiverMobile").asText(""));
+        String region = String.join(" ",
+                order.path("receiverProvince").asText(""),
+                order.path("receiverCity").asText(""),
+                order.path("receiverDistrict").asText("")).trim();
+        trace.setReceiverRegion(region);
+        trace.setWarehouseName(order.path("warehouseName").asText(""));
+        trace.setLogisticsNo(StringUtils.hasText(logisticsNo) ? logisticsNo : order.path("logisticsNo").asText(""));
+        trace.setSystemLogisticsCompanyCode(StringUtils.hasText(companyCode)
+                ? companyCode : order.path("systemLogisticsCompanyCode").asText(""));
+        return trace;
+    }
+
+    /**
+     * 手机号匹配：查询值是纯数字；网关侧手机号可能是脱敏值（138****1234），
+     * 把响应里的非数字字符当通配符逐位比对（长度不同直接不匹配）。
+     */
+    static boolean phoneMatches(String mobile, String... receivers) {
+        for (String receiver : receivers) {
+            if (!StringUtils.hasText(receiver)) {
+                continue;
+            }
+            String value = receiver.trim();
+            if (value.length() != mobile.length()) {
+                continue;
+            }
+            boolean matched = true;
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (Character.isDigit(c) && c != mobile.charAt(i)) {
+                    matched = false;
+                    break;
+                }
+                // 非数字（*、-、空格等）视为通配
+            }
+            if (matched) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 组装公共参数、签名并 POST 业务参数，返回原始结果。 */
+    private CallResult call(String gateway, String clientId, String secret, String partnerId,
+                            String method, Map<String, Object> bizParams) {
         // 公共参数按字母序排列（TreeMap 天然有序），与签名用的顺序保持一致
         Map<String, String> common = new TreeMap<>();
         common.put("client_id", clientId);
@@ -71,9 +312,6 @@ public class DebaoPopClient {
         common.put("v", "1.0");
 
         String sign = sign(common, secret);
-        vo.setSign(sign);
-        vo.getCommonParams().putAll(common);
-
         StringBuilder url = new StringBuilder(gateway).append('?');
         for (Map.Entry<String, String> entry : common.entrySet()) {
             url.append(entry.getKey()).append('=')
@@ -81,49 +319,38 @@ public class DebaoPopClient {
                     .append('&');
         }
         url.append("sign=").append(sign);
-        vo.setRequestUrl(url.toString());
 
-        String body = "{}";
+        String body;
         try {
-            if (dto.getBizParams() != null && !dto.getBizParams().isEmpty()) {
-                body = objectMapper.writeValueAsString(dto.getBizParams());
-            }
+            body = objectMapper.writeValueAsString(bizParams == null ? Map.of() : bizParams);
         } catch (Exception e) {
-            vo.setSuccess(false);
-            vo.setError("业务参数不是合法的 JSON 对象：" + e.getMessage());
-            return vo;
+            return new CallResult(0, "", null, sign, url.toString(), "", 0, "业务参数序列化失败：" + e.getMessage());
         }
-        vo.setRequestBody(body);
 
         long start = System.currentTimeMillis();
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url.toString()))
-                    .timeout(Duration.ofSeconds(15))
+                    .timeout(Duration.ofSeconds(20))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                     .build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             long elapsed = System.currentTimeMillis() - start;
-            vo.setElapsedMs(elapsed);
-            vo.setHttpStatus(response.statusCode());
-            vo.setResponseBody(response.body());
-            boolean ok = response.statusCode() >= 200 && response.statusCode() < 300;
-            vo.setSuccess(ok);
-            if (!ok) {
-                vo.setError("网关返回 HTTP " + response.statusCode() + "，请检查凭证与签名参数");
+            JsonNode json;
+            try {
+                json = objectMapper.readTree(response.body());
+            } catch (Exception e) {
+                json = null;
             }
-            return vo;
+            return new CallResult(response.statusCode(), response.body(), json, sign, url.toString(), body, elapsed, null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            vo.setSuccess(false);
-            vo.setError("请求被中断");
-            return vo;
+            return new CallResult(0, "", null, sign, url.toString(), body,
+                    System.currentTimeMillis() - start, "请求被中断");
         } catch (Exception e) {
-            vo.setElapsedMs(System.currentTimeMillis() - start);
-            vo.setSuccess(false);
-            vo.setError("无法连接网关：" + e.getMessage());
-            return vo;
+            return new CallResult(0, "", null, sign, url.toString(), body,
+                    System.currentTimeMillis() - start, "无法连接网关：" + e.getMessage());
         }
     }
 

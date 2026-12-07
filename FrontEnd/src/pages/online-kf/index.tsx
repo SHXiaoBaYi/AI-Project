@@ -3,9 +3,11 @@ import { useLocation } from 'react-router-dom';
 import {
   getDebaoAppApi,
   testDebaoConnectionApi,
+  traceDebaoByMobileApi,
   type DebaoAppVO,
   type DebaoEnv,
   type DebaoTestVO,
+  type DebaoTraceVO,
 } from '@/api/debao';
 import {
   getLexiangCallerApi,
@@ -77,6 +79,25 @@ const FILE_LABEL: Record<string, string> = {
   md: 'Markdown',
 };
 
+const PARCEL_TYPE: Record<string, string> = {
+  '1': '已发货未揽件',
+  '2': '已发货未中转',
+  '3': '已中转未派送',
+  '4': '已派送未签收',
+  '5': '已派送已签收',
+  '6': '异常单',
+};
+
+const EXCEPTION_TYPE: Record<string, string> = {
+  '0': '正常',
+  '1': '揽件超时',
+  '2': '中转超时',
+  '3': '派送超时',
+  '4': '虚假签收',
+  '5': '问题件',
+  '6': '退件',
+};
+
 function callerLabel(caller: LexiangCaller | null) {
   if (!caller) return '';
   const name = caller.nickname || caller.username || '';
@@ -112,6 +133,15 @@ export default function OnlineKfPage() {
   const [debaoError, setDebaoError] = useState('');
   const [debaoResult, setDebaoResult] = useState<DebaoTestVO | null>(null);
   const [debaoSaved, setDebaoSaved] = useState<DebaoAppVO | null>(null);
+
+  // 按手机号查订单物流轨迹
+  const [traceMobile, setTraceMobile] = useState('');
+  const [traceBegin, setTraceBegin] = useState('');
+  const [traceEnd, setTraceEnd] = useState('');
+  const [traceShopId, setTraceShopId] = useState('');
+  const [traceBusy, setTraceBusy] = useState(false);
+  const [traceError, setTraceError] = useState('');
+  const [traceResult, setTraceResult] = useState<DebaoTraceVO | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -215,6 +245,40 @@ export default function OnlineKfPage() {
       setDebaoError(errorText(error));
     } finally {
       setDebaoBusy(false);
+    }
+  };
+
+  // datetime-local 的 "2026-12-01T10:00" 转成网关要的 "2026-12-01 10:00:00"
+  const toGatewayTime = (value: string) => {
+    const text = value.trim();
+    if (!text) return undefined;
+    return `${text.replace('T', ' ')}${text.length <= 16 ? ':00' : ''}`;
+  };
+
+  const runTrace = async () => {
+    const mobile = traceMobile.replace(/\D/g, '');
+    if (!mobile) {
+      setTraceError('请先填写要查询的手机号。');
+      return;
+    }
+    setTraceBusy(true);
+    setTraceError('');
+    setTraceResult(null);
+    try {
+      const result = await traceDebaoByMobileApi({
+        mobile,
+        beginDate: toGatewayTime(traceBegin),
+        endDate: toGatewayTime(traceEnd),
+        shopId: traceShopId.trim() ? Number(traceShopId.trim()) : undefined,
+      });
+      setTraceResult(result ?? null);
+      if (result?.error) {
+        setTraceError(result.error);
+      }
+    } catch (error) {
+      setTraceError(errorText(error));
+    } finally {
+      setTraceBusy(false);
     }
   };
 
@@ -564,6 +628,129 @@ export default function OnlineKfPage() {
             </div>
           </div>
         ) : null}
+      </section>
+
+      <section className='mb-3 rounded-lg bg-white p-3'>
+        <div className='mb-2 font-medium'>按手机号查订单物流轨迹</div>
+        <p className='mb-3 text-slate-500'>
+          企得宝没有直接按手机号查轨迹的接口，这里组合两步：先调 foonsu.erp.orders.list
+          在时间窗内分页拉订单（最多扫 1000 条，时间间隔不能超过 31 天），按收件人手机过滤（支持脱敏号通配匹配），
+          再对命中订单的运单号（最多 20 个）调 foonsu.erp.routeRecord.list 查路由轨迹。
+          时间留空默认查最近 7 天。使用「系统管理 → 企得宝开放平台」保存的凭证。
+        </p>
+        <div className='mb-3 grid gap-2 md:grid-cols-2'>
+          <label className='block'>
+            <span className='mb-1 block text-xs text-slate-500'>收件人手机号（必填）</span>
+            <input
+              className='w-full rounded border border-slate-200 px-2 py-1.5 text-xs'
+              value={traceMobile}
+              disabled={traceBusy}
+              placeholder='如 13812345678'
+              onChange={(event) => setTraceMobile(event.target.value)}
+            />
+          </label>
+          <label className='block'>
+            <span className='mb-1 block text-xs text-slate-500'>店铺ID（可选）</span>
+            <input
+              className='w-full rounded border border-slate-200 px-2 py-1.5 text-xs'
+              value={traceShopId}
+              disabled={traceBusy}
+              placeholder='留空查全部店铺'
+              onChange={(event) => setTraceShopId(event.target.value)}
+            />
+          </label>
+          <label className='block'>
+            <span className='mb-1 block text-xs text-slate-500'>开始时间（留空默认 7 天前）</span>
+            <input
+              type='datetime-local'
+              className='w-full rounded border border-slate-200 px-2 py-1.5 text-xs'
+              value={traceBegin}
+              disabled={traceBusy}
+              onChange={(event) => setTraceBegin(event.target.value)}
+            />
+          </label>
+          <label className='block'>
+            <span className='mb-1 block text-xs text-slate-500'>结束时间（留空默认现在）</span>
+            <input
+              type='datetime-local'
+              className='w-full rounded border border-slate-200 px-2 py-1.5 text-xs'
+              value={traceEnd}
+              disabled={traceBusy}
+              onChange={(event) => setTraceEnd(event.target.value)}
+            />
+          </label>
+        </div>
+        <div className='flex flex-wrap items-center gap-2'>
+          <button
+            type='button'
+            className='rounded bg-indigo-700 px-2 py-1 text-xs text-white disabled:opacity-50'
+            disabled={traceBusy}
+            onClick={() => void runTrace()}
+          >
+            {traceBusy ? '正在查询订单与轨迹…' : '查物流轨迹'}
+          </button>
+          {traceResult ? (
+            <span className='text-xs text-slate-500'>
+              扫描订单 {traceResult.scannedOrders ?? 0} · 命中 {traceResult.matchedOrders ?? 0} ·
+              查轨迹运单 {traceResult.tracedWaybills ?? 0} · {traceResult.elapsedMs ?? 0}ms
+            </span>
+          ) : null}
+        </div>
+        {traceError ? <p className='mt-2 break-all text-red-600'>{traceError}</p> : null}
+        {traceResult && traceResult.orders.length === 0 && !traceError ? (
+          <p className='mt-2 text-slate-500'>
+            时间窗内没有命中该手机号的订单。可以放大时间范围（最长 31 天）试试。
+          </p>
+        ) : null}
+        {traceResult?.orders.map((order) => (
+          <div
+            key={order.orderNo || order.tradeNo || order.logisticsNo}
+            className='mt-3 rounded border border-slate-200 p-2'
+          >
+            <div className='mb-1 flex flex-wrap items-center gap-2 text-xs'>
+              <span className='font-medium'>{order.orderNo || '未知订单'}</span>
+              {order.parcelType ? (
+                <span className='rounded bg-slate-100 px-1.5 py-0.5 text-slate-600'>
+                  {PARCEL_TYPE[order.parcelType] || `包裹状态${order.parcelType}`}
+                </span>
+              ) : null}
+              {order.exceptionType && order.exceptionType !== '0' ? (
+                <span className='rounded bg-red-50 px-1.5 py-0.5 text-red-600'>
+                  {EXCEPTION_TYPE[order.exceptionType] || `异常${order.exceptionType}`}
+                </span>
+              ) : null}
+            </div>
+            <div className='mb-1 text-xs text-slate-500'>
+              {order.tradeNo ? `交易单号 ${order.tradeNo} · ` : ''}
+              {order.deliveryDate ? `发货 ${order.deliveryDate} · ` : ''}
+              {order.warehouseName ? `${order.warehouseName} · ` : ''}
+              {order.receiverRegion ? `${order.receiverRegion} · ` : ''}
+              {order.receiverName || '未名收件人'}
+              {order.receiverMobile ? `（${order.receiverMobile}）` : ''}
+            </div>
+            <div className='mb-2 text-xs text-slate-600'>
+              运单号 <span className='font-mono'>{order.logisticsNo || '(无运单号)'}</span>
+              {order.systemLogisticsCompanyCode ? ` · 物流公司编码 ${order.systemLogisticsCompanyCode}` : ''}
+            </div>
+            {order.error ? <p className='mb-1 text-xs text-red-600'>{order.error}</p> : null}
+            {order.traces.length > 0 ? (
+              <ul className='space-y-1 border-l-2 border-slate-100 pl-3'>
+                {order.traces.map((node, index) => (
+                  <li
+                    key={`${node.acceptTime}-${index}`}
+                    className='text-xs'
+                  >
+                    <span className='text-slate-400'>{node.acceptTime}</span>
+                    <span className='ml-1 text-slate-600'>{node.acceptAddress}</span>
+                    <span className='ml-1'>{node.remark}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : !order.error ? (
+              <p className='text-xs text-slate-400'>网关没有返回路由记录。</p>
+            ) : null}
+          </div>
+        ))}
       </section>
 
       <section className='mb-3 rounded-lg bg-white p-3'>

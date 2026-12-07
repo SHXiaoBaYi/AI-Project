@@ -3,6 +3,7 @@ package com.base.admin.service;
 import com.base.admin.domain.dto.DebaoAppDTO;
 import com.base.admin.domain.dto.OnlineKfDebaoTestDTO;
 import com.base.admin.domain.vo.DebaoAppVO;
+import com.base.admin.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -87,6 +88,17 @@ public class DebaoAppService {
                 dto.setEnv(DEFAULT_GATEWAY_ENV);
             }
         }
+    }
+
+    /**
+     * 取已保存的企得宝凭证；未保存或缺少凭证时报业务异常。
+     */
+    public Stored requireStored() {
+        Stored stored = loadStored();
+        if (stored == null || !StringUtils.hasText(stored.clientId()) || !StringUtils.hasText(stored.clientSecret())) {
+            throw new BusinessException("企得宝配置未保存或缺少凭证，请先到「系统管理 → 企得宝开放平台」保存 client_id / client_secret");
+        }
+        return stored;
     }
 
     private Stored loadStored() {

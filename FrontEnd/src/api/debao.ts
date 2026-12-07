@@ -65,3 +65,57 @@ export function testDebaoAppApi(data: DebaoTestDTO) {
     timeout: 30000,
   });
 }
+
+export type DebaoTraceDTO = {
+  mobile: string;
+  beginDate?: string;
+  endDate?: string;
+  timeType?: string;
+  shopId?: number;
+  onlyDelivered?: boolean;
+};
+
+export type DebaoTraceRouteNode = {
+  acceptTime?: string;
+  acceptAddress?: string;
+  remark?: string;
+  parcelType?: string;
+};
+
+export type DebaoTraceOrder = {
+  orderNo?: string;
+  tradeNo?: string;
+  orderStatus?: string;
+  deliveryDate?: string;
+  receiverName?: string;
+  receiverMobile?: string;
+  receiverRegion?: string;
+  warehouseName?: string;
+  logisticsNo?: string;
+  systemLogisticsCompanyCode?: string;
+  parcelType?: string;
+  exceptionType?: string;
+  traces: DebaoTraceRouteNode[];
+  error?: string;
+};
+
+export type DebaoTraceVO = {
+  mobile?: string;
+  beginDate?: string;
+  endDate?: string;
+  timeType?: string;
+  scannedOrders?: number;
+  matchedOrders?: number;
+  tracedWaybills?: number;
+  orders: DebaoTraceOrder[];
+  error?: string;
+  elapsedMs?: number;
+};
+
+/** 按手机号查订单物流轨迹（订单过滤 + 路由轨迹组合查询，耗时较长） */
+export function traceDebaoByMobileApi(data: DebaoTraceDTO) {
+  return request.post<unknown, DebaoTraceVO>('/online-kf/debao/trace', data, {
+    silent: true,
+    timeout: 120000,
+  });
+}
