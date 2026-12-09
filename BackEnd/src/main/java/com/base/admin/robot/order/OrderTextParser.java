@@ -1,0 +1,196 @@
+package com.base.admin.robot.order;
+
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 小批量标准文本解析（发件人/收件人N/地址/产品/款已付/积分/营业员）。
+ */
+@Component
+public class OrderTextParser {
+
+    private static final Pattern RECEIVER_HEAD = Pattern.compile(
+            "^收件人\\s*(\\d*)\\s*[:：]\\s*(.+)$");
+    private static final Pattern SENDER_HEAD = Pattern.compile(
+            "^发件人\\s*[:：]\\s*(.+)$");
+    private static final Pattern ADDRESS_LINE = Pattern.compile(
+            "^地址\\s*[:：]\\s*(.+)$");
+    private static final Pattern PRODUCT_LINE = Pattern.compile(
+            "^产品\\s*[:：]?\\s*$");
+    private static final Pattern QTY = Pattern.compile(
+            "^(.+?)\\s*(\\d+(?:\\.\\d+)?)\\s*件\\s*$");
+    private static final Pattern PAY = Pattern.compile(
+            "款已付\\s*[:：]?\\s*(.+)");
+    private static final Pattern MEMBER = Pattern.compile(
+            "积分到\\s*[:：]?\\s*(.+)");
+    private static final Pattern SALES = Pattern.compile(
+            "营业员\\s*[:：]?\\s*(.+)");
+
+    public boolean looksLikeOrderText(String text) {
+        if (!StringUtils.hasText(text)) {
+            return false;
+        }
+        String t = text.replace("\r\n", "\n");
+        boolean hasReceiver = t.contains("收件人");
+        boolean hasAddress = t.contains("地址");
+        boolean hasProduct = t.contains("产品") || t.contains("件");
+        return hasReceiver && hasAddress && hasProduct;
+    }
+
+    public OrderBatch parse(String text) {
+        OrderBatch batch = new OrderBatch();
+        if (!StringUtils.hasText(text)) {
+            return batch;
+        }
+        String[] lines = text.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        String senderName = "";
+        String senderMobile = "";
+        ReceiverDraft draft = null;
+        boolean inProducts = false;
+        List<ReceiverDraft> drafts = new ArrayList<>();
+
+        for (String raw : lines) {
+            String line = raw == null ? "" : raw.trim();
+            if (!StringUtils.hasText(line)) {
+                continue;
+            }
+            Matcher pay = PAY.matcher(line);
+            if (pay.find()) {
+                flush(drafts, draft);
+                draft = null;
+                inProducts = false;
+                batch.setPayTime(pay.group(1).trim());
+                continue;
+            }
+            Matcher member = MEMBER.matcher(line);
+            if (member.find()) {
+                flush(drafts, draft);
+                draft = null;
+                inProducts = false;
+                String[] nm = OrderAddressEngine.splitNameMobile(member.group(1).trim());
+                if (StringUtils.hasText(nm[0])) {
+                    batch.setMemberName(nm[0]);
+                }
+                if (StringUtils.hasText(nm[1])) {
+                    batch.setMemberMobile(nm[1]);
+                } else {
+                    batch.setMemberMobile(member.group(1).trim());
+                }
+                continue;
+            }
+            Matcher sales = SALES.matcher(line);
+            if (sales.find()) {
+                flush(drafts, draft);
+                draft = null;
+                inProducts = false;
+                batch.setSalesperson(sales.group(1).trim());
+                continue;
+            }
+            Matcher sender = SENDER_HEAD.matcher(line);
+            if (sender.find()) {
+                flush(drafts, draft);
+                draft = null;
+                inProducts = false;
+                String[] nm = OrderAddressEngine.splitNameMobile(sender.group(1).trim());
+                senderName = nm[0];
+                senderMobile = nm[1];
+                continue;
+            }
+            Matcher receiver = RECEIVER_HEAD.matcher(line);
+            if (receiver.find()) {
+                flush(drafts, draft);
+                draft = new ReceiverDraft();
+                String[] nm = OrderAddressEngine.splitNameMobile(receiver.group(2).trim());
+                draft.receiverName = nm[0];
+                draft.receiverMobile = nm[1];
+                draft.senderName = senderName;
+                draft.senderMobile = senderMobile;
+                inProducts = false;
+                continue;
+            }
+            Matcher addr = ADDRESS_LINE.matcher(line);
+            if (addr.find() && draft != null) {
+                draft.address = addr.group(1).trim();
+                inProducts = false;
+                continue;
+            }
+            if (PRODUCT_LINE.matcher(line).matches()) {
+                inProducts = true;
+                continue;
+            }
+            if (draft != null && (inProducts || QTY.matcher(line).matches())) {
+                Matcher q = QTY.matcher(line);
+                if (q.matches()) {
+                    draft.products.add(new ProductDraft(q.group(1).trim(), new BigDecimal(q.group(2))));
+                    inProducts = true;
+                } else if (inProducts && !line.contains("：") && !line.contains(":")) {
+                    draft.products.add(new ProductDraft(line, BigDecimal.ONE));
+                }
+            }
+        }
+        flush(drafts, draft);
+
+        int seq = 0;
+        for (ReceiverDraft d : drafts) {
+            if (d.products.isEmpty()) {
+                OrderLine line = baseLine(++seq, d);
+                line.setProductName("");
+                line.setQuantity(BigDecimal.ONE);
+                batch.getLines().add(line);
+                continue;
+            }
+            boolean first = true;
+            for (ProductDraft p : d.products) {
+                OrderLine line = baseLine(first ? ++seq : seq, d);
+                if (!first) {
+                    // 同收件人多品：序号只标首行视觉上，这里仍递增内部行但 seq 同号便于发货单合并展示
+                    line.setSeq(seq);
+                }
+                first = false;
+                line.setProductName(p.name);
+                line.setQuantity(p.qty);
+                batch.getLines().add(line);
+            }
+        }
+        if (!StringUtils.hasText(batch.getMemberMobile()) && StringUtils.hasText(senderMobile)) {
+            batch.setMemberMobile(senderMobile);
+            batch.setMemberName(senderName);
+        }
+        return batch;
+    }
+
+    private static OrderLine baseLine(int seq, ReceiverDraft d) {
+        OrderLine line = new OrderLine();
+        line.setSeq(seq);
+        line.setSenderName(d.senderName);
+        line.setSenderMobile(d.senderMobile);
+        line.setReceiverName(d.receiverName);
+        line.setReceiverMobile(d.receiverMobile);
+        line.setRawAddress(d.address);
+        return line;
+    }
+
+    private static void flush(List<ReceiverDraft> drafts, ReceiverDraft draft) {
+        if (draft != null) {
+            drafts.add(draft);
+        }
+    }
+
+    private static final class ReceiverDraft {
+        String senderName = "";
+        String senderMobile = "";
+        String receiverName = "";
+        String receiverMobile = "";
+        String address = "";
+        List<ProductDraft> products = new ArrayList<>();
+    }
+
+    private record ProductDraft(String name, BigDecimal qty) {
+    }
+}

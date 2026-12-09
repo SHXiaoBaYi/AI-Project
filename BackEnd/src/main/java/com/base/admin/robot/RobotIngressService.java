@@ -1,5 +1,6 @@
 package com.base.admin.robot;
 
+import com.base.admin.robot.order.OrderImportRobotHandler;
 import com.base.admin.service.DingTalkRobotAssistantService;
 import com.dingtalk.open.app.api.models.bot.ChatbotMessage;
 import lombok.RequiredArgsConstructor;
@@ -26,6 +27,7 @@ public class RobotIngressService {
     private final RobotIntentRouter intentRouter;
     private final RobotMessageLogService messageLogService;
     private final LinkMonitorRobotHandler linkMonitorRobotHandler;
+    private final OrderImportRobotHandler orderImportRobotHandler;
     private final JdbcTemplate jdbc;
     private final ObjectProvider<DingTalkRobotAssistantService> dingTalkRobotAssistantService;
 
@@ -79,17 +81,18 @@ public class RobotIngressService {
         DingTalkRobotAssistantService assistant = dingTalkRobotAssistantService.getObject();
         if (!StringUtils.hasText(text)) {
             assistant.replyPlain(webhook,
-                    "请发文字。可说：查某人闲忙 / 帮我监控一个链接 / 有几个在监控的链接 / 监控哪些有异常 / 删除监控 / 帮助");
+                    "请发文字。可说：导单 / 查某人闲忙 / 帮我监控一个链接 / 有几个在监控的链接 / 监控哪些有异常 / 删除监控 / 帮助");
             return;
         }
 
         messageLogService.logIn(staffId, conversationId, conversationType, "", text);
         String finalType = conversationType;
         String finalText = text.trim();
+        String finalWebhook = webhook;
         worker.execute(() -> {
             DingTalkRobotAssistantService asst = dingTalkRobotAssistantService.getObject();
             try {
-                RobotReply reply = process(finalType, conversationId, staffId, finalText);
+                RobotReply reply = process(finalType, conversationId, staffId, finalText, finalWebhook);
                 asst.replyRobot(webhook, reply);
                 messageLogService.logOut(staffId, conversationId, finalType, "",
                         reply.markdown(), true, "");
@@ -102,7 +105,8 @@ public class RobotIngressService {
         });
     }
 
-    private RobotReply process(String conversationType, String conversationId, String staffId, String text) {
+    private RobotReply process(String conversationType, String conversationId, String staffId, String text,
+                               String sessionWebhook) {
         DingTalkRobotAssistantService assistant = dingTalkRobotAssistantService.getObject();
         RobotReply del = linkMonitorRobotHandler.handleDeleteCommand(text, staffId);
         if (del != null) {
@@ -129,6 +133,9 @@ public class RobotIngressService {
             } else {
                 reply = helpReply();
             }
+        } else if (RobotProductRules.INTENT_ORDER_IMPORT.equals(intent)) {
+            reply = orderImportRobotHandler.handle(session, text, route.utteranceType(),
+                    conversationType, conversationId, staffId, sessionWebhook);
         } else if (RobotProductRules.INTENT_LINK_ADD.equals(intent)) {
             reply = linkMonitorRobotHandler.handleAdd(session, text, route.utteranceType(), staffId, userId);
         } else if (RobotProductRules.INTENT_LINK_LIST.equals(intent)) {

@@ -44,6 +44,12 @@ public class RobotIntentRouter {
                 }
                 return new RouteResult(RobotProductRules.INTENT_LINK_ADD, 0.8, "confirm_more_unclear");
             }
+            if (RobotProductRules.STATE_WAIT_ORDER.equals(session.state())) {
+                if (isCancel(t)) {
+                    return new RouteResult(RobotProductRules.INTENT_ORDER_IMPORT, 1.0, "cancel");
+                }
+                return new RouteResult(RobotProductRules.INTENT_ORDER_IMPORT, 1.0, "provide_text");
+            }
         }
         if (isCancel(t)) {
             return new RouteResult(RobotProductRules.INTENT_HELP, 0.5, "cancel");
@@ -51,6 +57,10 @@ public class RobotIntentRouter {
         String lower = t.toLowerCase(Locale.ROOT);
         if (isHelp(lower)) {
             return new RouteResult(RobotProductRules.INTENT_HELP, 0.95, "start");
+        }
+        if (isOrderImport(t)) {
+            return enabledOrFallback(RobotProductRules.INTENT_ORDER_IMPORT, 0.96,
+                    isOrderTriggerOnly(t) ? "prompt" : "provide_text");
         }
         if (isDeleteMonitor(lower)) {
             return enabledOrFallback(RobotProductRules.INTENT_LINK_DELETE, 0.92, "start");
@@ -211,5 +221,24 @@ public class RobotIntentRouter {
     private static boolean isCancel(String t) {
         String s = t.trim();
         return s.equals("取消") || s.equals("算了") || s.equals("退出");
+    }
+
+    private static boolean isOrderImport(String t) {
+        if (!StringUtils.hasText(t)) {
+            return false;
+        }
+        String s = t.trim();
+        if (isOrderTriggerOnly(s)) {
+            return true;
+        }
+        // 标准导单正文：收件人 + 地址 + 产品/件
+        return s.contains("收件人") && s.contains("地址")
+                && (s.contains("产品") || s.contains("件"));
+    }
+
+    private static boolean isOrderTriggerOnly(String t) {
+        String s = t.replaceAll("\\s+", "");
+        return s.equals("导单") || s.equals("导入订单") || s.equals("生成导入表")
+                || s.equals("重新生成") || s.equals("订单导入") || s.equals("导单帮我");
     }
 }
