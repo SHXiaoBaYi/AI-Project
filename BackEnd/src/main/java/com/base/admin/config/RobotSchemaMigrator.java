@@ -188,6 +188,93 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                   ADD COLUMN last_cookie_alert_at DATETIME NULL COMMENT 'Cookie 失效告警最近一次（按日去重）'
                   AFTER remark
                 """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_import_config (
+                  id                    TINYINT       NOT NULL DEFAULT 1,
+                  enabled               TINYINT       NOT NULL DEFAULT 1 COMMENT '兼容旧字段',
+                  group_title_keyword   VARCHAR(64)   NOT NULL DEFAULT '下单' COMMENT '兼容旧字段，规则表为准',
+                  daily_collect_time    VARCHAR(8)    NOT NULL DEFAULT '16:00' COMMENT '兼容旧字段，规则表为准',
+                  unify_change_enabled  TINYINT       NOT NULL DEFAULT 1 COMMENT '兼容旧字段',
+                  result_hint           VARCHAR(1000) NOT NULL DEFAULT '' COMMENT '导单结果里展示的提示文案',
+                  last_run_at           DATETIME      NULL,
+                  last_run_msg          VARCHAR(500)  DEFAULT '',
+                  update_by             VARCHAR(50)   DEFAULT '',
+                  update_time           DATETIME      DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                  is_active             TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='小灵通导单全局配置'
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_import_rule (
+                  id                    BIGINT        NOT NULL AUTO_INCREMENT,
+                  rule_name             VARCHAR(100)  NOT NULL DEFAULT '',
+                  group_title_keyword   VARCHAR(64)   NOT NULL DEFAULT '下单' COMMENT '群名包含关键字',
+                  collect_time          VARCHAR(8)    NOT NULL DEFAULT '16:00' COMMENT '每日汇总时刻 HH:mm',
+                  enabled               TINYINT       NOT NULL DEFAULT 1,
+                  unify_change_enabled  TINYINT       NOT NULL DEFAULT 1,
+                  sort_order            INT           NOT NULL DEFAULT 0,
+                  last_run_at           DATETIME      NULL,
+                  last_run_msg          VARCHAR(500)  DEFAULT '',
+                  last_run_day          VARCHAR(10)   DEFAULT '' COMMENT 'yyyy-MM-dd 防同日重复触发',
+                  create_by             VARCHAR(50)   DEFAULT '',
+                  create_time           DATETIME      DEFAULT CURRENT_TIMESTAMP,
+                  update_by             VARCHAR(50)   DEFAULT '',
+                  update_time           DATETIME      DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                  is_active             TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  KEY idx_robot_order_rule_time (enabled, collect_time, is_active)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单汇总规则（可多条）'
+                """);
+        seedOrderImportConfig();
+    }
+
+    private void seedOrderImportConfig() {
+        Integer cnt = jdbc.queryForObject(
+                "SELECT COUNT(1) FROM robot_order_import_config WHERE id = 1", Integer.class);
+        if (cnt == null || cnt == 0) {
+            jdbc.update("""
+                    INSERT INTO robot_order_import_config
+                      (id, enabled, group_title_keyword, daily_collect_time, unify_change_enabled, result_hint, update_by, is_active)
+                    VALUES (1, 1, '下单', '16:00', 1, ?, 'system', 1)
+                    """, OrderImportConfigDefaults.RESULT_HINT);
+        }
+        Integer ruleCnt = jdbc.queryForObject(
+                "SELECT COUNT(1) FROM robot_order_import_rule WHERE is_active = 1", Integer.class);
+        if (ruleCnt != null && ruleCnt > 0) {
+            return;
+        }
+        String keyword = OrderImportConfigDefaults.GROUP_KEYWORD;
+        String time = OrderImportConfigDefaults.DAILY_COLLECT_TIME;
+        int enabled = 1;
+        int unify = 1;
+        try {
+            var row = jdbc.queryForMap("""
+                    SELECT group_title_keyword, daily_collect_time, enabled, unify_change_enabled
+                      FROM robot_order_import_config WHERE id = 1
+                    """);
+            if (row.get("group_title_keyword") != null
+                    && String.valueOf(row.get("group_title_keyword")).trim().length() > 0) {
+                keyword = String.valueOf(row.get("group_title_keyword")).trim();
+            }
+            if (row.get("daily_collect_time") != null
+                    && String.valueOf(row.get("daily_collect_time")).trim().matches("^([01]\\d|2[0-3]):[0-5]\\d$")) {
+                time = String.valueOf(row.get("daily_collect_time")).trim();
+            }
+            if (row.get("enabled") instanceof Number n) {
+                enabled = n.intValue() == 1 ? 1 : 0;
+            }
+            if (row.get("unify_change_enabled") instanceof Number n) {
+                unify = n.intValue() == 1 ? 1 : 0;
+            }
+        } catch (Exception ignored) {
+            // keep defaults
+        }
+        jdbc.update("""
+                INSERT INTO robot_order_import_rule
+                  (rule_name, group_title_keyword, collect_time, enabled, unify_change_enabled,
+                   sort_order, create_by, update_by, is_active)
+                VALUES (?, ?, ?, ?, ?, 10, 'system', 'system', 1)
+                """, OrderImportConfigDefaults.DEFAULT_RULE_NAME, keyword, time, enabled, unify);
     }
 
     private void ensureColumn(String table, String column, String ddl) {
@@ -231,7 +318,7 @@ public class RobotSchemaMigrator implements ApplicationRunner {
 
     private void ensureMenus() {
         SysMenuSeedSupport.assertIdsInRange(SysMenuIdRanges.Owner.ROBOT,
-                250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260);
+                250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 290, 291);
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 250, "机器人", 0, 45, "/robot", "", "M",
                 "", "RobotOutlined", "多意图机器人后台");
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 251, "意图管理", 250, 1, "intent",
@@ -254,9 +341,15 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 "robot:link-monitor:delete", "#", "");
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 260, "立即探测", 256, 4, "", "", "F",
                 "robot:link-monitor:probe", "#", "");
+        SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 290, "导单配置", 250, 5, "order-config",
+                "robot/order-config/index", "C", "robot:order-config:list", "FileExcelOutlined",
+                "下单群每日统一变更与结果提示");
+        SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 291, "导单配置保存", 290, 1, "", "", "F",
+                "robot:order-config:edit", "#", "");
         jdbc.update("""
                 INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
-                SELECT 1, menu_id, 1 FROM sys_menu WHERE menu_id BETWEEN 250 AND 260
+                SELECT 1, menu_id, 1 FROM sys_menu
+                WHERE menu_id BETWEEN 250 AND 260 OR menu_id IN (290, 291)
                 """);
     }
 }

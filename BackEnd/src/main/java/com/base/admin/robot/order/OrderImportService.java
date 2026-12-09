@@ -15,6 +15,7 @@ public class OrderImportService {
     private final OrderShipSheetParser shipSheetParser;
     private final OrderAddressEngine addressEngine;
     private final OrderExcelWriter excelWriter;
+    private final OrderImportConfigService orderImportConfigService;
 
     public record GeneratedFiles(
             OrderBatch batch,
@@ -97,7 +98,11 @@ public class OrderImportService {
                 sb.append(f).append("\n");
             }
         }
-        sb.append("\n说明：商品编码/单价若原文没有则留空，请按旧习惯人工补全后再导入企得宝。本期不自动写入 ERP。");
+        sb.append("\n说明：商品编码/单价若原文没有则留空，请按旧习惯人工补全后再导入企得宝。本期不自动写入 ERP。\n");
+        String hint = orderImportConfigService.resolveResultHint();
+        if (StringUtils.hasText(hint)) {
+            sb.append("\n").append(hint).append("\n");
+        }
         return sb.toString();
     }
 

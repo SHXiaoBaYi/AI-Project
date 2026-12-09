@@ -4,13 +4,19 @@ import com.base.admin.annotation.Log;
 import com.base.admin.annotation.RequiresPermission;
 import com.base.admin.common.PageResult;
 import com.base.admin.common.Result;
+import com.base.admin.domain.dto.RobotOrderImportHintDTO;
+import com.base.admin.domain.dto.RobotOrderImportRuleDTO;
+import com.base.admin.domain.vo.RobotOrderImportRuleVO;
+import com.base.admin.domain.vo.RobotOrderImportSettingsVO;
 import com.base.admin.robot.LinkMonitorService;
 import com.base.admin.robot.RobotProductRules;
 import com.base.admin.robot.RobotSessionService;
+import com.base.admin.robot.order.OrderImportConfigService;
 import com.base.admin.util.SecurityUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -30,6 +36,7 @@ public class RobotAdminController {
     private final JdbcTemplate jdbc;
     private final LinkMonitorService linkMonitorService;
     private final RobotSessionService robotSessionService;
+    private final OrderImportConfigService orderImportConfigService;
 
     @Operation(summary = "意图列表")
     @GetMapping("/intents")
@@ -322,6 +329,56 @@ public class RobotAdminController {
         private Integer timeoutMs;
         @Schema(description = "状态")
         private String status;
+    }
+
+    @Operation(summary = "导单配置总览（提示文案 + 多条汇总规则）")
+    @GetMapping("/order-import-config")
+    @RequiresPermission("robot:order-config:list")
+    public Result<RobotOrderImportSettingsVO> getOrderImportConfig() {
+        return Result.ok(orderImportConfigService.getSettings());
+    }
+
+    @Operation(summary = "保存导单结果提示文案")
+    @PutMapping("/order-import-config/hint")
+    @RequiresPermission("robot:order-config:edit")
+    @Log(title = "导单提示文案", businessType = 2)
+    public Result<Void> saveOrderImportHint(@Valid @RequestBody RobotOrderImportHintDTO dto) {
+        orderImportConfigService.saveHint(dto);
+        return Result.ok();
+    }
+
+    @Operation(summary = "导单汇总规则列表")
+    @GetMapping("/order-import-rules")
+    @RequiresPermission("robot:order-config:list")
+    public Result<List<RobotOrderImportRuleVO>> listOrderImportRules() {
+        return Result.ok(orderImportConfigService.listRules());
+    }
+
+    @Operation(summary = "新增导单汇总规则")
+    @PostMapping("/order-import-rules")
+    @RequiresPermission("robot:order-config:edit")
+    @Log(title = "导单汇总规则", businessType = 1)
+    public Result<Map<String, Object>> createOrderImportRule(@Valid @RequestBody RobotOrderImportRuleDTO dto) {
+        Long id = orderImportConfigService.createRule(dto);
+        return Result.ok(Map.of("id", id == null ? 0 : id));
+    }
+
+    @Operation(summary = "更新导单汇总规则")
+    @PutMapping("/order-import-rules/{id}")
+    @RequiresPermission("robot:order-config:edit")
+    @Log(title = "导单汇总规则", businessType = 2)
+    public Result<Void> updateOrderImportRule(@PathVariable Long id, @Valid @RequestBody RobotOrderImportRuleDTO dto) {
+        orderImportConfigService.updateRule(id, dto);
+        return Result.ok();
+    }
+
+    @Operation(summary = "删除导单汇总规则")
+    @DeleteMapping("/order-import-rules/{id}")
+    @RequiresPermission("robot:order-config:edit")
+    @Log(title = "导单汇总规则", businessType = 3)
+    public Result<Void> deleteOrderImportRule(@PathVariable Long id) {
+        orderImportConfigService.deleteRule(id);
+        return Result.ok();
     }
 
     @Data

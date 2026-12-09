@@ -113,10 +113,17 @@ class OrderImportP0Test {
     }
 
     private static OrderImportService newService() {
+        OrderImportConfigService config = new OrderImportConfigService(null) {
+            @Override
+            public String resolveResultHint() {
+                return "提示：群名含「下单」的下单群，每天 16:00 会统一复查";
+            }
+        };
         return new OrderImportService(
                 new OrderTextParser(),
                 new OrderShipSheetParser(),
                 new OrderAddressEngine(),
-                new OrderExcelWriter());
+                new OrderExcelWriter(),
+                config);
     }
 }

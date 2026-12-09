@@ -167,3 +167,53 @@ export function submitLinkMonitorFillApi(data: {
 }) {
   return request.post<unknown, LinkMonitorFillSubmitResult>('/robot/link-monitor/fill/submit', data);
 }
+
+export type RobotOrderImportRule = {
+  id: number;
+  ruleName?: string;
+  groupTitleKeyword?: string;
+  collectTime?: string;
+  enabled?: number;
+  unifyChangeEnabled?: number;
+  sortOrder?: number;
+  lastRunAt?: string;
+  lastRunMsg?: string;
+};
+
+export type RobotOrderImportSettings = {
+  resultHint?: string;
+  rules?: RobotOrderImportRule[];
+};
+
+export type RobotOrderImportRuleSave = {
+  ruleName?: string;
+  groupTitleKeyword: string;
+  collectTime: string;
+  enabled: number;
+  unifyChangeEnabled: number;
+  sortOrder?: number;
+};
+
+export function getRobotOrderImportConfigApi() {
+  return request.get<unknown, RobotOrderImportSettings>('/robot/order-import-config');
+}
+
+export function saveRobotOrderImportHintApi(resultHint: string) {
+  return request.put('/robot/order-import-config/hint', { resultHint });
+}
+
+export function listRobotOrderImportRulesApi() {
+  return request.get<unknown, RobotOrderImportRule[]>('/robot/order-import-rules');
+}
+
+export function createRobotOrderImportRuleApi(data: RobotOrderImportRuleSave) {
+  return request.post<unknown, { id: number }>('/robot/order-import-rules', data);
+}
+
+export function updateRobotOrderImportRuleApi(id: number, data: RobotOrderImportRuleSave) {
+  return request.put(`/robot/order-import-rules/${id}`, data);
+}
+
+export function deleteRobotOrderImportRuleApi(id: number) {
+  return request.delete(`/robot/order-import-rules/${id}`);
+}
