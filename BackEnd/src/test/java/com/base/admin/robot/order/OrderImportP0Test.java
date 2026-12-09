@@ -3,6 +3,7 @@ package com.base.admin.robot.order;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -90,6 +91,34 @@ class OrderImportP0Test {
         assertEquals(OrderAddressStatus.FIXED, fixedByLandmark.getAddressStatus());
         assertEquals("东湖区", fixedByLandmark.getDistrict());
         assertTrue(fixedByLandmark.getAddressNote().contains("地标"));
+
+        OrderLine shanghaiRoad = new OrderLine();
+        shanghaiRoad.setRawAddress("上海拱极路3335弄");
+        engine.enrich(shanghaiRoad);
+        assertEquals(OrderAddressStatus.FIXED, shanghaiRoad.getAddressStatus());
+        assertEquals("上海市", shanghaiRoad.getProvince());
+        assertEquals("上海市", shanghaiRoad.getCity());
+        assertEquals("浦东新区", shanghaiRoad.getDistrict());
+        assertTrue(shanghaiRoad.getDetailAddress().contains("拱极路3335弄"));
+    }
+
+    @Test
+    void addressAiJsonFillDistrictWithoutInventingDoor() {
+        Optional<OrderAddressAiAssist.AdminFill> ok = OrderAddressAiAssist.parseResponse(
+                "{\"ok\":true,\"province\":\"上海市\",\"city\":\"上海市\",\"district\":\"浦东新区\",\"reason\":\"拱极路在浦东\"}",
+                "上海市", "上海市", "", "拱极路3335弄");
+        assertTrue(ok.isPresent());
+        assertEquals("浦东新区", ok.get().district());
+
+        Optional<OrderAddressAiAssist.AdminFill> reject = OrderAddressAiAssist.parseResponse(
+                "{\"ok\":true,\"province\":\"上海市\",\"city\":\"上海市\",\"district\":\"浦东新区\",\"detail\":\"拱极路9999弄\",\"reason\":\"x\"}",
+                "上海市", "上海市", "", "拱极路3335弄");
+        assertTrue(reject.isEmpty());
+
+        Optional<OrderAddressAiAssist.AdminFill> unsure = OrderAddressAiAssist.parseResponse(
+                "{\"ok\":false,\"reason\":\"无法唯一确定\"}",
+                "上海市", "上海市", "", "某某路");
+        assertTrue(unsure.isEmpty());
     }
 
     @Test

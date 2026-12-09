@@ -1,16 +1,18 @@
 package com.base.admin.robot.order;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * 地址补全 + OK/FIXED/BLOCK 分级。
- * 禁止编造门牌；缺区/县仅在「市 + 已知地标」能唯一映射时补全（FIXED）。
+ * 规则优先（省市区解析 / 市→省 / 少量地标快路径）；缺区县时回退系统 AI 补行政区，禁止编造门牌。
  */
 @Component
 public class OrderAddressEngine {
@@ -27,8 +29,23 @@ public class OrderAddressEngine {
             "[0-9０-９]+\\s*号|号楼|栋|幢|单元|室|层|弄|村|组|小区|大厦|广场|花园|院|巷|道\\d|路\\d");
 
     private final Map<String, String> cityToProvince = buildCityToProvince();
-    /** key = 规范化市名 + '|' + 地标关键词（出现在详细地址中）→ 区/县 */
+    /** 少量高频地标快路径；主补全区县能力走 AI */
     private final Map<String, String> landmarkToDistrict = buildLandmarkToDistrict();
+    private final OrderAddressAiAssist aiAssist;
+
+    public OrderAddressEngine(ObjectProvider<OrderAddressAiAssist> aiAssistProvider) {
+        this.aiAssist = aiAssistProvider == null ? null : aiAssistProvider.getIfAvailable();
+    }
+
+    /** 单测用：无 AI */
+    OrderAddressEngine() {
+        this.aiAssist = null;
+    }
+
+    /** 单测用：注入 AI 助手 */
+    OrderAddressEngine(OrderAddressAiAssist aiAssist) {
+        this.aiAssist = aiAssist;
+    }
 
     public void enrich(OrderLine line) {
         String raw = normalize(line.getRawAddress());
@@ -70,6 +87,30 @@ public class OrderAddressEngine {
             }
         }
 
+        // 规则无法补区/县（或仍缺省市）时，请 AI 只补行政区
+        if (needsAdminAi(p) && aiAssist != null && aiAssist.available()) {
+            Optional<OrderAddressAiAssist.AdminFill> fill = aiAssist.completeAdmin(
+                    raw, p.province, p.city, p.district, detail);
+            if (fill.isPresent()) {
+                OrderAddressAiAssist.AdminFill f = fill.get();
+                if (!StringUtils.hasText(p.province) && StringUtils.hasText(f.province())) {
+                    p.province = f.province();
+                    fixed = true;
+                    fixedNote.append("AI已补省份「").append(f.province()).append("」；");
+                }
+                if (!StringUtils.hasText(p.city) && StringUtils.hasText(f.city())) {
+                    p.city = f.city();
+                    fixed = true;
+                    fixedNote.append("AI已补城市「").append(f.city()).append("」；");
+                }
+                if (!StringUtils.hasText(p.district) && StringUtils.hasText(f.district())) {
+                    p.district = f.district();
+                    fixed = true;
+                    fixedNote.append("AI已补区/县「").append(f.district()).append("」；");
+                }
+            }
+        }
+
         String full = joinAddress(p.province, p.city, p.district, detail);
         line.setProvince(p.province);
         line.setCity(p.city);
@@ -85,7 +126,10 @@ public class OrderAddressEngine {
         }
         if (!StringUtils.hasText(p.district)) {
             line.setAddressStatus(OrderAddressStatus.BLOCK);
-            line.setAddressNote("缺少区/县且无法根据地标唯一补全，ERP 导入需要区县级地址，请补全");
+            String aiHint = (aiAssist == null || !aiAssist.available())
+                    ? "（系统 AI 未启用或调用失败）"
+                    : "（AI 也无法唯一确定）";
+            line.setAddressNote("缺少区/县且无法自动补全" + aiHint + "，ERP 导入需要区县级地址，请补全");
             return;
         }
         if (!StringUtils.hasText(detail) || detail.length() < 4) {
@@ -115,6 +159,12 @@ public class OrderAddressEngine {
         for (OrderLine line : batch.getLines()) {
             enrich(line);
         }
+    }
+
+    private static boolean needsAdminAi(Parsed p) {
+        return !StringUtils.hasText(p.province)
+                || !StringUtils.hasText(p.city)
+                || !StringUtils.hasText(p.district);
     }
 
     static String normalize(String address) {
@@ -225,7 +275,6 @@ public class OrderAddressEngine {
             if (!detail.contains(landmark)) {
                 continue;
             }
-            // 多地标命中且区不一致 → 不补，避免误填
             if (hit != null && !hit.equals(e.getValue())) {
                 return "";
             }
@@ -237,14 +286,11 @@ public class OrderAddressEngine {
         return hit == null ? "" : hit;
     }
 
-    /**
-     * 已知「市 + 小区/地标」→ 区/县。仅收录可唯一确定的条目；不确定的不要加。
-     * key 格式：规范化市名|地标关键词
-     */
+    /** 少量快路径；新地址主要靠 AI，不必继续穷举。 */
     private static Map<String, String> buildLandmarkToDistrict() {
         Map<String, String> m = new LinkedHashMap<>();
-        // 南昌：紫金城（与样例「东湖区紫金城」一致）
         m.put("南昌市|紫金城", "东湖区");
+        m.put("上海市|拱极路", "浦东新区");
         return m;
     }
 
