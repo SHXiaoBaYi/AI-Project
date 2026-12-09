@@ -1,19 +1,14 @@
 package com.base.admin.robot.order;
 
-import com.base.admin.service.DebaoPopClient.SysGoods;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * P0：杨继军双地址样例 + 地址引擎 OK/FIXED/BLOCK。
+ * P0：杨继军双地址样例 + 地址引擎 OK/FIXED/BLOCK；仅拆字段出表，不调企得宝商品接口。
  */
 class OrderImportP0Test {
 
@@ -100,6 +95,7 @@ class OrderImportP0Test {
         assertTrue(files.reviewSheet().length > 100);
         assertTrue(files.erpSheet().length > 100);
         assertTrue(files.summaryMarkdown().contains("可导入"));
+        assertTrue(files.summaryMarkdown().contains("留空"));
     }
 
     @Test
@@ -109,7 +105,6 @@ class OrderImportP0Test {
         assertTrue(cleaned.contains("\n"), "must keep newlines");
         assertTrue(!cleaned.contains("@小灵通"));
 
-        // 旧逻辑会把全文压成一行 → 0 行；修复后应仍能解析
         String collapsed = withAt.replaceAll("@[\\w\\u4e00-\\u9fa5\\-]+", " ").replaceAll("\\s+", " ").trim();
         OrderTextParser parser = new OrderTextParser();
         assertEquals(0, parser.parse(collapsed).getLines().size());
@@ -117,37 +112,11 @@ class OrderImportP0Test {
         assertEquals(2, newService().generateFromText(cleaned).batch().getLines().size());
     }
 
-    @Test
-    void matchByNameFillsCodeAndPriceFromCatalog() {
-        List<SysGoods> catalog = List.of(
-                new SysGoods(1L, "Y001", "冰碴驹俐全羊", "全羊", "", new BigDecimal("268")),
-                new SysGoods(2L, "Y002", "乳羔羊半羊", "半羊", "", new BigDecimal("168")));
-        var hit = OrderDebaoGoodsResolver.matchByName("冰碴驹俐全羊", catalog);
-        assertNotNull(hit);
-        assertFalse(hit.ambiguous());
-        assertEquals("Y001", hit.goods().goodsCode());
-        assertEquals(0, new BigDecimal("268").compareTo(hit.goods().salePrice()));
-
-        var fuzzy = OrderDebaoGoodsResolver.matchByName("驹俐全羊", catalog);
-        assertNotNull(fuzzy);
-        assertEquals("Y001", fuzzy.goods().goodsCode());
-
-        assertNull(OrderDebaoGoodsResolver.matchByName("不存在的商品XYZ", catalog));
-    }
-
     private static OrderImportService newService() {
-        // 单测不连企得宝：用空实现，只跑解析/地址/出表
-        OrderDebaoGoodsResolver noop = new OrderDebaoGoodsResolver(null, null) {
-            @Override
-            public void enrich(OrderBatch batch) {
-                // skip remote
-            }
-        };
         return new OrderImportService(
                 new OrderTextParser(),
                 new OrderShipSheetParser(),
                 new OrderAddressEngine(),
-                noop,
                 new OrderExcelWriter());
     }
 }

@@ -14,7 +14,6 @@ public class OrderImportService {
     private final OrderTextParser textParser;
     private final OrderShipSheetParser shipSheetParser;
     private final OrderAddressEngine addressEngine;
-    private final OrderDebaoGoodsResolver debaoGoodsResolver;
     private final OrderExcelWriter excelWriter;
 
     public record GeneratedFiles(
@@ -42,7 +41,7 @@ public class OrderImportService {
 
     private GeneratedFiles finish(OrderBatch batch) throws Exception {
         addressEngine.enrichAll(batch);
-        debaoGoodsResolver.enrich(batch);
+        // 本期只拆字段 + 出表；不调企得宝商品接口回填编码/单价（与旧人工导单一致）
         byte[] ship = excelWriter.writeShipSheet(batch);
         byte[] review = excelWriter.writeReviewSheet(batch);
         byte[] erp = excelWriter.writeErpSheet(batch, "XLT");
@@ -98,21 +97,7 @@ public class OrderImportService {
                 sb.append(f).append("\n");
             }
         }
-        if (StringUtils.hasText(batch.getGoodsLookupNote())) {
-            sb.append("\n**商品编码/单价（企得宝）：** ").append(batch.getGoodsLookupNote()).append("\n");
-        }
-        List<String> goodsNotes = new ArrayList<>();
-        for (OrderLine line : batch.getLines()) {
-            if (StringUtils.hasText(line.getGoodsMatchNote())) {
-                goodsNotes.add("- 【" + nullToEmpty(line.getProductName()) + "】" + line.getGoodsMatchNote());
-            }
-        }
-        if (!goodsNotes.isEmpty()) {
-            for (String g : goodsNotes) {
-                sb.append(g).append("\n");
-            }
-        }
-        sb.append("\n说明：缺编码/单价时会调企得宝系统商品查询回填；未匹配或多候选请人工改表。本期不自动写入 ERP。");
+        sb.append("\n说明：商品编码/单价若原文没有则留空，请按旧习惯人工补全后再导入企得宝。本期不自动写入 ERP。");
         return sb.toString();
     }
 
