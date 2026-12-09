@@ -33,7 +33,7 @@ public class OrderExcelWriter {
             Row title = sheet.createRow(0);
             title.createCell(0).setCellValue("发货单-小灵通导单");
             Row header = sheet.createRow(1);
-            String[] cols = {"序号", "发件人", "电话", "收件人", "电话", "邮寄地址", "产品名称", "数量", "单价", "金额", "备注", "地址状态"};
+            String[] cols = {"序号", "发件人", "电话", "收件人", "电话", "邮寄地址", "产品名称", "商品编码", "数量", "单价", "金额", "备注", "地址状态"};
             for (int i = 0; i < cols.length; i++) {
                 header.createCell(i).setCellValue(cols[i]);
             }
@@ -55,29 +55,34 @@ public class OrderExcelWriter {
                 row.createCell(5).setCellValue(StringUtils.hasText(line.getFullAddress())
                         ? line.getFullAddress() : line.getRawAddress());
                 row.createCell(6).setCellValue(line.getProductName());
+                row.createCell(7).setCellValue(line.getGoodsCode());
                 if (line.getQuantity() != null) {
-                    row.createCell(7).setCellValue(line.getQuantity().doubleValue());
+                    row.createCell(8).setCellValue(line.getQuantity().doubleValue());
                     qtySum = qtySum.add(line.getQuantity());
                 }
                 if (line.getUnitPrice() != null) {
-                    row.createCell(8).setCellValue(line.getUnitPrice().doubleValue());
+                    row.createCell(9).setCellValue(line.getUnitPrice().doubleValue());
                 }
                 BigDecimal amt = line.getAmount();
                 if (amt == null && line.getUnitPrice() != null && line.getQuantity() != null) {
                     amt = line.getUnitPrice().multiply(line.getQuantity());
                 }
                 if (amt != null) {
-                    row.createCell(9).setCellValue(amt.doubleValue());
+                    row.createCell(10).setCellValue(amt.doubleValue());
                     amtSum = amtSum.add(amt);
                 }
-                row.createCell(10).setCellValue(line.getRemark());
-                row.createCell(11).setCellValue(line.getAddressStatus().name()
+                String remark = line.getRemark();
+                if (StringUtils.hasText(line.getGoodsMatchNote())) {
+                    remark = (StringUtils.hasText(remark) ? remark + "；" : "") + line.getGoodsMatchNote();
+                }
+                row.createCell(11).setCellValue(remark);
+                row.createCell(12).setCellValue(line.getAddressStatus().name()
                         + (StringUtils.hasText(line.getAddressNote()) ? (" " + line.getAddressNote()) : ""));
             }
             Row sum = sheet.createRow(r++);
             sum.createCell(6).setCellValue("合计");
-            sum.createCell(7).setCellValue(qtySum.doubleValue());
-            sum.createCell(9).setCellValue(amtSum.doubleValue());
+            sum.createCell(8).setCellValue(qtySum.doubleValue());
+            sum.createCell(10).setCellValue(amtSum.doubleValue());
             Row foot = sheet.createRow(r);
             foot.createCell(0).setCellValue("付款时间：" + nullToEmpty(batch.getPayTime())
                     + "\n积分：" + nullToEmpty(batch.getMemberName()) + nullToEmpty(batch.getMemberMobile())
@@ -91,7 +96,7 @@ public class OrderExcelWriter {
         try (Workbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Sheet sheet = wb.createSheet("核对汇总");
             Row h = sheet.createRow(0);
-            String[] cols = {"序号", "收件人", "手机", "地址", "产品", "数量", "单价", "金额", "地址状态", "说明", "可导入"};
+            String[] cols = {"序号", "收件人", "手机", "地址", "产品", "商品编码", "数量", "单价", "金额", "地址状态", "说明", "商品匹配", "可导入"};
             for (int i = 0; i < cols.length; i++) {
                 h.createCell(i).setCellValue(cols[i]);
             }
@@ -104,18 +109,24 @@ public class OrderExcelWriter {
                 row.createCell(3).setCellValue(StringUtils.hasText(line.getFullAddress())
                         ? line.getFullAddress() : line.getRawAddress());
                 row.createCell(4).setCellValue(line.getProductName());
+                row.createCell(5).setCellValue(line.getGoodsCode());
                 if (line.getQuantity() != null) {
-                    row.createCell(5).setCellValue(line.getQuantity().doubleValue());
+                    row.createCell(6).setCellValue(line.getQuantity().doubleValue());
                 }
                 if (line.getUnitPrice() != null) {
-                    row.createCell(6).setCellValue(line.getUnitPrice().doubleValue());
+                    row.createCell(7).setCellValue(line.getUnitPrice().doubleValue());
                 }
-                if (line.getAmount() != null) {
-                    row.createCell(7).setCellValue(line.getAmount().doubleValue());
+                BigDecimal amt = line.getAmount();
+                if (amt == null && line.getUnitPrice() != null && line.getQuantity() != null) {
+                    amt = line.getUnitPrice().multiply(line.getQuantity());
                 }
-                row.createCell(8).setCellValue(line.getAddressStatus().name());
-                row.createCell(9).setCellValue(line.getAddressNote());
-                row.createCell(10).setCellValue(line.importable() ? "是" : "否");
+                if (amt != null) {
+                    row.createCell(8).setCellValue(amt.doubleValue());
+                }
+                row.createCell(9).setCellValue(line.getAddressStatus().name());
+                row.createCell(10).setCellValue(line.getAddressNote());
+                row.createCell(11).setCellValue(line.getGoodsMatchNote());
+                row.createCell(12).setCellValue(line.importable() ? "是" : "否");
             }
             Sheet sku = wb.createSheet("货品汇总");
             Row sh = sku.createRow(0);
@@ -177,7 +188,7 @@ public class OrderExcelWriter {
                 row.createCell(7).setCellValue(firstNonBlank(line.getSenderMobile(), "4000005181"));
                 row.createCell(8).setCellValue(line.getGoodsCode());
                 row.createCell(9).setCellValue(line.getProductName());
-                row.createCell(10).setCellValue("");
+                row.createCell(10).setCellValue(nullToEmpty(line.getGoodsSpec()));
                 if (line.getQuantity() != null) {
                     row.createCell(11).setCellValue(line.getQuantity().doubleValue());
                 }

@@ -24,6 +24,9 @@ public class OrderLine {
     private BigDecimal amount;
     private String remark = "";
     private String goodsCode = "";
+    private String goodsSpec = "";
+    /** 企得宝商品匹配说明：已匹配 / 未匹配 / 多候选等 */
+    private String goodsMatchNote = "";
     private OrderAddressStatus addressStatus = OrderAddressStatus.OK;
     private String addressNote = "";
 
@@ -161,6 +164,22 @@ public class OrderLine {
 
     public void setGoodsCode(String goodsCode) {
         this.goodsCode = goodsCode == null ? "" : goodsCode;
+    }
+
+    public String getGoodsSpec() {
+        return goodsSpec;
+    }
+
+    public void setGoodsSpec(String goodsSpec) {
+        this.goodsSpec = goodsSpec == null ? "" : goodsSpec;
+    }
+
+    public String getGoodsMatchNote() {
+        return goodsMatchNote;
+    }
+
+    public void setGoodsMatchNote(String goodsMatchNote) {
+        this.goodsMatchNote = goodsMatchNote == null ? "" : goodsMatchNote;
     }
 
     public OrderAddressStatus getAddressStatus() {

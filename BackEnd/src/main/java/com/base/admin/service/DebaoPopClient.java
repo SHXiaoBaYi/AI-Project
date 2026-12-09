@@ -23,7 +23,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -50,6 +52,8 @@ public class DebaoPopClient {
     public static final String DEFAULT_METHOD = "foonsu.erp.warehouse.list";
     public static final String METHOD_ORDERS_LIST = "foonsu.erp.orders.list";
     public static final String METHOD_ROUTE_LIST = "foonsu.erp.routeRecord.list";
+    /** 系统商品查询（商品信息/组合商品）；文档 pageSize 最大 50，无品名检索条件 */
+    public static final String METHOD_SYS_GOODS_LIST = "foonsu.erp.sysGoods.list";
 
     private static final DateTimeFormatter GATEWAY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     /** 订单查询单页大小（文档上限 500） */
@@ -58,6 +62,10 @@ public class DebaoPopClient {
     private static final int MAX_ORDER_PAGES = 5;
     /** 最多查询轨迹的运单号数量 */
     private static final int MAX_WAYBILLS = 20;
+    /** 系统商品单页（文档上限 50） */
+    private static final int SYS_GOODS_PAGE_SIZE = 50;
+    /** 系统商品最多翻页（50 × 100 = 5000） */
+    private static final int MAX_SYS_GOODS_PAGES = 100;
 
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
@@ -248,6 +256,77 @@ public class DebaoPopClient {
         vo.setTracedWaybills(traced);
         vo.setElapsedMs(System.currentTimeMillis() - start);
         return vo;
+    }
+
+    /**
+     * 分页拉取启用中的系统商品（含编码、名称、规格、标准售价）。
+     * 接口不支持按自由品名搜索，调用方需本地做品名匹配。
+     */
+    public List<SysGoods> listEnabledSysGoods(Stored stored) {
+        if (stored == null || !StringUtils.hasText(stored.clientId()) || !StringUtils.hasText(stored.clientSecret())) {
+            throw new IllegalArgumentException("企得宝凭证缺失");
+        }
+        String gateway = "prod".equalsIgnoreCase(stored.gatewayEnv()) ? GATEWAY_PROD : GATEWAY_TEST;
+        String clientId = stored.clientId().trim();
+        String secret = stored.clientSecret().trim();
+        List<SysGoods> all = new ArrayList<>();
+        for (int page = 1; page <= MAX_SYS_GOODS_PAGES; page++) {
+            Map<String, Object> biz = new LinkedHashMap<>();
+            biz.put("pageIndex", page);
+            biz.put("pageSize", SYS_GOODS_PAGE_SIZE);
+            biz.put("status", 1);
+            CallResult call = call(gateway, clientId, secret, DEFAULT_PARTNER_ID, METHOD_SYS_GOODS_LIST, biz);
+            if (call.error() != null) {
+                throw new IllegalStateException("系统商品查询失败：" + call.error());
+            }
+            JsonNode root = call.json();
+            if (root == null || !root.path("success").asBoolean(false)) {
+                String msg = root == null ? "空响应"
+                        : root.path("msg").asText(root.path("errorCode").asText("未知错误"));
+                throw new IllegalStateException("系统商品查询被网关拒绝：" + msg);
+            }
+            JsonNode list = root.path("data").path("data");
+            if (!list.isArray() || list.isEmpty()) {
+                break;
+            }
+            for (JsonNode node : list) {
+                all.add(SysGoods.from(node));
+            }
+            int total = root.path("data").path("total").asInt(all.size());
+            if (all.size() >= total || list.size() < SYS_GOODS_PAGE_SIZE) {
+                break;
+            }
+        }
+        return all;
+    }
+
+    /** 系统商品摘要（导单匹配用）。 */
+    public record SysGoods(
+            Long goodsId,
+            String goodsCode,
+            String goodsName,
+            String shortGoodsName,
+            String specs,
+            java.math.BigDecimal salePrice
+    ) {
+        static SysGoods from(JsonNode node) {
+            java.math.BigDecimal price = null;
+            if (node.has("salePrice") && !node.path("salePrice").isNull()) {
+                try {
+                    price = new java.math.BigDecimal(node.path("salePrice").asText());
+                } catch (Exception ignored) {
+                    price = null;
+                }
+            }
+            return new SysGoods(
+                    node.path("goodsId").isMissingNode() || node.path("goodsId").isNull()
+                            ? null : node.path("goodsId").asLong(),
+                    node.path("goodsCode").asText(""),
+                    node.path("goodsName").asText(""),
+                    node.path("shortGoodsName").asText(""),
+                    node.path("specs").asText(""),
+                    price);
+        }
     }
 
     private OnlineKfDebaoTraceVO.OrderTrace toOrderTrace(JsonNode order, String logisticsNo, String companyCode) {

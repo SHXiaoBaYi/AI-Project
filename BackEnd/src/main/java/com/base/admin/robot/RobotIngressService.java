@@ -251,11 +251,25 @@ public class RobotIngressService {
         }
     }
 
-    private static String stripAtMentions(String text) {
+    /**
+     * 去掉 @某人，但必须保留换行：导单等多行正文依赖按行解析，
+     * 若把 \\s+ 压成单空格会把整单揉成一行导致 0 行出表。
+     */
+    public static String stripAtMentions(String text) {
         if (!StringUtils.hasText(text)) {
             return "";
         }
-        return text.replaceAll("@[\\w\\u4e00-\\u9fa5\\-]+", " ").replaceAll("\\s+", " ").trim();
+        String cleaned = text.replaceAll("@[\\w\\u4e00-\\u9fa5\\-]+", " ");
+        String[] lines = cleaned.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) {
+                sb.append('\n');
+            }
+            sb.append(lines[i].replaceAll("[ \\t\\u00A0]+", " ").trim());
+        }
+        // 去掉首尾空行，中间空行保留（收件人块分隔）
+        return sb.toString().replaceAll("^\n+", "").replaceAll("\n+$", "");
     }
 
     private static String readString(Object target, String... getters) {
