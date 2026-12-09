@@ -9,7 +9,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 地址补全 + OK/FIXED/BLOCK 分级。禁止编造门牌。
+ * 地址补全 + OK/FIXED/BLOCK 分级。
+ * 禁止编造门牌；缺区/县仅在「市 + 已知地标」能唯一映射时补全（FIXED）。
  */
 @Component
 public class OrderAddressEngine {
@@ -26,6 +27,8 @@ public class OrderAddressEngine {
             "[0-9０-９]+\\s*号|号楼|栋|幢|单元|室|层|弄|村|组|小区|大厦|广场|花园|院|巷|道\\d|路\\d");
 
     private final Map<String, String> cityToProvince = buildCityToProvince();
+    /** key = 规范化市名 + '|' + 地标关键词（出现在详细地址中）→ 区/县 */
+    private final Map<String, String> landmarkToDistrict = buildLandmarkToDistrict();
 
     public void enrich(OrderLine line) {
         String raw = normalize(line.getRawAddress());
@@ -58,6 +61,15 @@ public class OrderAddressEngine {
         }
 
         String detail = p.detail == null ? "" : p.detail.trim();
+        if (!StringUtils.hasText(p.district) && StringUtils.hasText(p.city) && StringUtils.hasText(detail)) {
+            String district = resolveDistrictByLandmark(p.city, detail);
+            if (StringUtils.hasText(district)) {
+                p.district = district;
+                fixed = true;
+                fixedNote.append("已按地标补全区/县「").append(district).append("」；");
+            }
+        }
+
         String full = joinAddress(p.province, p.city, p.district, detail);
         line.setProvince(p.province);
         line.setCity(p.city);
@@ -73,7 +85,7 @@ public class OrderAddressEngine {
         }
         if (!StringUtils.hasText(p.district)) {
             line.setAddressStatus(OrderAddressStatus.BLOCK);
-            line.setAddressNote("缺少区/县，ERP 导入需要区县级地址，请补全");
+            line.setAddressNote("缺少区/县且无法根据地标唯一补全，ERP 导入需要区县级地址，请补全");
             return;
         }
         if (!StringUtils.hasText(detail) || detail.length() < 4) {
@@ -193,6 +205,47 @@ public class OrderAddressEngine {
             return new String[]{name, mobile};
         }
         return new String[]{s, ""};
+    }
+
+    private String resolveDistrictByLandmark(String city, String detail) {
+        String cityKey = normalizeCityKey(city);
+        String hit = null;
+        String hitLandmark = null;
+        for (Map.Entry<String, String> e : landmarkToDistrict.entrySet()) {
+            String key = e.getKey();
+            int sep = key.indexOf('|');
+            if (sep <= 0) {
+                continue;
+            }
+            String c = key.substring(0, sep);
+            String landmark = key.substring(sep + 1);
+            if (!cityKey.equals(c) || !StringUtils.hasText(landmark)) {
+                continue;
+            }
+            if (!detail.contains(landmark)) {
+                continue;
+            }
+            // 多地标命中且区不一致 → 不补，避免误填
+            if (hit != null && !hit.equals(e.getValue())) {
+                return "";
+            }
+            if (hit == null || landmark.length() > hitLandmark.length()) {
+                hit = e.getValue();
+                hitLandmark = landmark;
+            }
+        }
+        return hit == null ? "" : hit;
+    }
+
+    /**
+     * 已知「市 + 小区/地标」→ 区/县。仅收录可唯一确定的条目；不确定的不要加。
+     * key 格式：规范化市名|地标关键词
+     */
+    private static Map<String, String> buildLandmarkToDistrict() {
+        Map<String, String> m = new LinkedHashMap<>();
+        // 南昌：紫金城（与样例「东湖区紫金城」一致）
+        m.put("南昌市|紫金城", "东湖区");
+        return m;
     }
 
     private static Map<String, String> buildCityToProvince() {

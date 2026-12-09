@@ -82,6 +82,14 @@ class OrderImportP0Test {
         blockNoDistrict.setRawAddress("浙江省杭州市党山路182号");
         engine.enrich(blockNoDistrict);
         assertEquals(OrderAddressStatus.BLOCK, blockNoDistrict.getAddressStatus());
+
+        // 缺区但市+已知地标可唯一补全 → FIXED
+        OrderLine fixedByLandmark = new OrderLine();
+        fixedByLandmark.setRawAddress("江西省-南昌市紫金城9幢1单元903室");
+        engine.enrich(fixedByLandmark);
+        assertEquals(OrderAddressStatus.FIXED, fixedByLandmark.getAddressStatus());
+        assertEquals("东湖区", fixedByLandmark.getDistrict());
+        assertTrue(fixedByLandmark.getAddressNote().contains("地标"));
     }
 
     @Test
