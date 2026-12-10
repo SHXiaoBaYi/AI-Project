@@ -234,15 +234,26 @@ public class OrderErpImportService {
             body.put("salesperson", batch.getSalesperson());
         }
 
-        Map<String, Object> detail = new LinkedHashMap<>();
+        Map<String, Object> goods = new LinkedHashMap<>();
         String code = nullToEmpty(line.getGoodsCode());
-        detail.put("platformGoodsCode", code);
-        detail.put("outerId", code);
-        detail.put("title", nullToEmpty(line.getProductName()));
-        detail.put("num", qty);
-        detail.put("price", price);
-        detail.put("payment", payAmount);
-        body.put("orderDetails", List.of(detail));
+        String goodsName = StringUtils.hasText(line.getProductName()) ? line.getProductName().trim() : code;
+        goods.put("platformGoodsCode", code);
+        goods.put("platformGoodsName", goodsName);
+        goods.put("goodsPlatformCode", code);
+        goods.put("quantity", qty);
+        goods.put("price", price);
+        goods.put("realPrice", price);
+        if (StringUtils.hasText(line.getGoodsSpec())) {
+            goods.put("platformGoodsSpecs", line.getGoodsSpec());
+        }
+        goods.put("payAmount", payAmount);
+        goods.put("platformRefundStatus", "0");
+        body.put("ordersGoods", List.of(goods));
+        body.put("payDate", payTime);
+        Map<String, Object> pay = new LinkedHashMap<>();
+        pay.put("payTypeCode", "3");
+        pay.put("payTime", payTime);
+        body.put("ordersPay", List.of(pay));
         return body;
     }
 
