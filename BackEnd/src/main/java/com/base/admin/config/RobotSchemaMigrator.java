@@ -253,6 +253,23 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='群内订单文本收录（待导单汇总）'
                 """);
         jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_group_msg (
+                  id                   BIGINT        NOT NULL AUTO_INCREMENT,
+                  open_conversation_id VARCHAR(128)  NOT NULL,
+                  msg_id               VARCHAR(128)  NOT NULL DEFAULT '',
+                  staff_id             VARCHAR(64)   NOT NULL DEFAULT '',
+                  sender_nick          VARCHAR(128)  NOT NULL DEFAULT '',
+                  sender_type          VARCHAR(32)   NOT NULL DEFAULT 'user',
+                  content              MEDIUMTEXT    NOT NULL,
+                  create_at            BIGINT        NOT NULL DEFAULT 0,
+                  create_time          DATETIME      DEFAULT CURRENT_TIMESTAMP,
+                  is_active            TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  UNIQUE KEY uk_robot_order_group_msg (open_conversation_id, msg_id),
+                  KEY idx_robot_order_group_msg_cid (open_conversation_id, create_time)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='机器人回调收到的群消息（钉钉 Stream /v1.0/im/bot/messages/get）'
+                """);
+        jdbc.execute("""
                 CREATE TABLE IF NOT EXISTS robot_order_group_state (
                   open_conversation_id VARCHAR(128)  NOT NULL,
                   last_success_at      DATETIME      NULL COMMENT '本日上次导单成功时间',

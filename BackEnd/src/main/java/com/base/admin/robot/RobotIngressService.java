@@ -1,6 +1,7 @@
 package com.base.admin.robot;
 
 import com.base.admin.robot.order.OrderErpImportRobotHandler;
+import com.base.admin.robot.order.OrderGroupMessageStore;
 import com.base.admin.robot.order.OrderImportRobotHandler;
 import com.base.admin.robot.order.OrderImportService;
 import com.base.admin.robot.order.OrderInboxService;
@@ -34,6 +35,7 @@ public class RobotIngressService {
     private final OrderErpImportRobotHandler orderErpImportRobotHandler;
     private final OrderImportService orderImportService;
     private final OrderInboxService orderInboxService;
+    private final OrderGroupMessageStore orderGroupMessageStore;
     private final JdbcTemplate jdbc;
     private final ObjectProvider<DingTalkRobotAssistantService> dingTalkRobotAssistantService;
 
@@ -58,12 +60,22 @@ public class RobotIngressService {
         text = stripAtMentions(text);
 
         boolean mentioned = isMentioned(message, text);
+        if ("2".equals(conversationType) && StringUtils.hasText(text) && StringUtils.hasText(conversationId)) {
+            String nick = blank(message.getSenderNick());
+            String senderType = (nick.contains("小灵通") || nick.contains("机器人")) ? "bot" : "user";
+            orderGroupMessageStore.remember(conversationId, message.getMsgId(), staffId, nick,
+                    senderType, text, message.getCreateAt());
+        }
         if ("2".equals(conversationType)) {
             boolean multiTurn = RobotProductRules.GROUP_MULTI_TURN_SKIP_AT
                     && sessionService.hasActiveMultiTurn(conversationType, conversationId, staffId);
             if (!mentioned && !multiTurn) {
-                log.info("robot ignore group message without @ (no active multi-turn) conversationId={}",
-                        conversationId);
+                // 群消息回调若投递了未 @ 的消息，先收录订单文本，供「生成发货单」汇总
+                if (StringUtils.hasText(text) && StringUtils.hasText(conversationId)) {
+                    orderInboxService.collect(conversationId, staffId, text);
+                    messageLogService.logIn(staffId, conversationId, conversationType, "", text);
+                }
+                log.info("robot store group message without @ conversationId={}", conversationId);
                 return;
             }
             if (!mentioned && multiTurn) {

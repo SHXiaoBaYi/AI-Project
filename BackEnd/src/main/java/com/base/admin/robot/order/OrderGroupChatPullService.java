@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * 主动读取群聊天记录（不依赖 @）。
  * <p>钉钉 Stream 只推送 @ 机器人的消息；普通粘贴订单不会进回调。
- * 通过本机已登录的 {@code dws chat message list} 按时间窗拉取群消息。
+ * 通过钉钉开放接口（应用 accessToken + 群 openConversationId）按时间窗拉取群消息。
  * <p>只保留正常员工消息；机器人/系统消息丢弃；同一客户以最后一条订单消息为准。
  */
 @Slf4j
@@ -44,6 +44,9 @@ public class OrderGroupChatPullService {
     private final OrderImportProperties properties;
     private final OrderTextParser textParser;
     private final ObjectMapper objectMapper;
+    private final OrderDwsInstaller dwsInstaller;
+    private final OrderDingTalkChatClient dingTalkChatClient;
+    private final OrderGroupMessageStore groupMessageStore;
 
     public record PullResult(List<String> orderTexts, String note, boolean ok) {
     }
@@ -67,68 +70,52 @@ public class OrderGroupChatPullService {
             return new PullResult(List.of(), "缺少群 ID 或窗口起点", false);
         }
 
-        String resolved = resolveDwsExecutable();
-        if (!StringUtils.hasText(resolved)) {
-            return new PullResult(List.of(),
-                    "未找到 dws 可执行文件。请安装钉钉 DWS CLI，或配置 robot.order-import.chat-pull-command"
-                            + "（本机常见：%USERPROFILE%\\.qwenworkcn\\bin\\ext\\dws-core-windows-amd64.exe；"
-                            + "ECS 建议：/opt/xby-admin/bin/dws）。", false);
-        }
-
-        List<String> args = new ArrayList<>();
-        args.add(resolved);
-        if (StringUtils.hasText(properties.getChatPullProfile())) {
-            args.add("--profile");
-            args.add(properties.getChatPullProfile().trim());
-        }
-        args.add("chat");
-        args.add("message");
-        args.add("list");
-        args.add("--group");
-        args.add(openConversationId.trim());
-        args.add("--time");
-        args.add(windowStart.format(DWS_TIME));
-        args.add("--direction");
-        args.add("newer");
-        args.add("--page-all");
-        args.add("--page-limit");
-        args.add(String.valueOf(Math.max(1, properties.getChatPullPageLimit())));
-        args.add("--format");
-        args.add("json");
-
         try {
-            ProcessBuilder pb = new ProcessBuilder(args);
-            pb.redirectErrorStream(true);
-            enrichEnvironment(pb);
-            log.info("pull group chat via {} cid={} start={}", resolved, openConversationId, windowStart);
-            Process p = pb.start();
-            String output;
-            try (InputStream in = p.getInputStream()) {
-                output = readFully(in);
+            log.info("pull group chat via dingtalk api cid={} start={}", openConversationId, windowStart);
+            List<String> texts = new ArrayList<>();
+            String apiError = "";
+            boolean apiOk = false;
+            if (dingTalkChatClient != null) {
+                OrderDingTalkChatClient.ListResult listed = dingTalkChatClient.listGroupMessages(
+                        openConversationId.trim(), windowStart);
+                apiOk = listed.ok();
+                if (listed.ok()) {
+                    texts.addAll(extractOrderTexts(listed.json()));
+                } else {
+                    apiError = listed.error() == null ? "" : listed.error();
+                    log.warn("dingtalk list group messages cid={}: {}", openConversationId, apiError);
+                }
             }
-            int timeout = Math.max(15, properties.getChatPullTimeoutSeconds());
-            boolean finished = p.waitFor(timeout, TimeUnit.SECONDS);
-            if (!finished) {
-                p.destroyForcibly();
-                return new PullResult(List.of(), "拉群消息超时（" + timeout + "s）", false);
+            if (groupMessageStore != null) {
+                texts.addAll(extractOrderTexts(groupMessageStore.loadWindowJson(
+                        openConversationId.trim(), windowStart)));
             }
-            int code = p.exitValue();
-            if (code != 0) {
-                String hint = truncate(output, 400);
-                log.warn("dws chat message list exit={} cid={} cmd={} out={}",
-                        code, openConversationId, resolved, hint);
-                return new PullResult(List.of(), "拉群消息失败(exit=" + code + ")：" + hint
-                        + "。请确认 dws 已登录（dws auth status），且该账号在目标群内。命令=" + resolved, false);
+            texts = keepLastTextPerCustomer(texts);
+            if (!apiOk && texts.isEmpty() && StringUtils.hasText(apiError) && groupMessageStore == null) {
+                return new PullResult(List.of(), apiError, false);
             }
-            List<String> texts = extractOrderTexts(output);
+            if (!apiOk && texts.isEmpty() && StringUtils.hasText(apiError)) {
+                return new PullResult(List.of(), apiError, false);
+            }
             return new PullResult(texts,
-                    "已从群聊拉取员工订单 " + texts.size() + " 段（仅正常员工；同客户取最后一条；via "
-                            + shortName(resolved) + "）", true);
+                    "已通过钉钉接口读取员工订单 " + texts.size() + " 段（仅正常员工；同客户取最后一条）", true);
         } catch (Exception ex) {
-            log.warn("pull group chat failed cid={} cmd={}: {}", openConversationId, resolved, ex.getMessage());
-            return new PullResult(List.of(), "拉群消息异常：" + ex.getMessage()
-                    + "。命令=" + resolved, false);
+            log.warn("pull group chat failed cid={}: {}", openConversationId, ex.getMessage());
+            return new PullResult(List.of(), "钉钉拉取群消息异常：" + ex.getMessage(), false);
         }
+    }
+
+    private static List<String> keepLastTextPerCustomer(List<String> texts) {
+        if (texts == null || texts.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> last = new LinkedHashMap<>();
+        for (String text : texts) {
+            if (StringUtils.hasText(text)) {
+                last.put(customerKey(text), text);
+            }
+        }
+        return new ArrayList<>(last.values());
     }
 
     /** 解析 dws 可执行文件：配置项 → 自动探测常见路径 → PATH 中的 dws。 */
@@ -156,11 +143,23 @@ public class OrderGroupChatPullService {
             }
         }
 
+        if (dwsInstaller != null) {
+            String installed = dwsInstaller.ensureInstalled();
+            if (StringUtils.hasText(installed)) {
+                return installed;
+            }
+        }
+
         if (!StringUtils.hasText(configured) || "dws".equalsIgnoreCase(configured.trim())
                 || "auto".equalsIgnoreCase(configured.trim())) {
             return "dws";
         }
-        return configured.trim();
+        // 配置路径不存在时不要把缺失路径交给 ProcessBuilder，否则会报 No such file or directory
+        return "";
+    }
+
+    private static boolean looksLikePath(String value) {
+        return value.contains("/") || value.contains("\\") || value.endsWith(".exe");
     }
 
     private List<Path> candidatePaths() {

@@ -1,0 +1,97 @@
+package com.base.admin.robot.order;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * 保存钉钉机器人回调投递到本应用的群消息，供「生成发货单」按时间窗读取。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class OrderGroupMessageStore {
+
+    private final JdbcTemplate jdbc;
+    private final ObjectMapper objectMapper;
+
+    public void remember(String openConversationId, String msgId, String staffId, String senderNick,
+                         String senderType, String content, Long createAt) {
+        if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
+            return;
+        }
+        String body = content.trim();
+        if (body.length() > 8000) {
+            body = body.substring(0, 8000);
+        }
+        String id = StringUtils.hasText(msgId) ? msgId.trim() : UUID.randomUUID().toString().replace("-", "");
+        if (id.length() > 128) {
+            id = id.substring(0, 128);
+        }
+        String nick = senderNick == null ? "" : senderNick.trim();
+        if (nick.length() > 128) {
+            nick = nick.substring(0, 128);
+        }
+        try {
+            jdbc.update("""
+                    INSERT INTO robot_order_group_msg
+                      (open_conversation_id, msg_id, staff_id, sender_nick, sender_type, content, create_at, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                    ON DUPLICATE KEY UPDATE content = VALUES(content), is_active = 1
+                    """,
+                    openConversationId.trim(),
+                    id,
+                    staffId == null ? "" : staffId.trim(),
+                    nick,
+                    StringUtils.hasText(senderType) ? senderType.trim() : "user",
+                    body,
+                    createAt == null ? 0L : createAt);
+        } catch (Exception ex) {
+            log.warn("store group message failed cid={}: {}", openConversationId, ex.getMessage());
+        }
+    }
+
+    /** 时间窗内机器人已收到的群消息，转成与拉群解析一致的 JSON。 */
+    public String loadWindowJson(String openConversationId, LocalDateTime windowStart) {
+        if (!StringUtils.hasText(openConversationId) || windowStart == null) {
+            return "{\"messages\":[]}";
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT staff_id, sender_nick, sender_type, content, create_at, create_time
+                  FROM robot_order_group_msg
+                 WHERE open_conversation_id = ? AND is_active = 1
+                   AND create_time >= ?
+                 ORDER BY id ASC
+                """, openConversationId.trim(), Timestamp.valueOf(windowStart));
+        ObjectNode root = objectMapper.createObjectNode();
+        ArrayNode messages = root.putArray("messages");
+        for (Map<String, Object> row : rows) {
+            ObjectNode msg = messages.addObject();
+            msg.put("text", String.valueOf(row.getOrDefault("content", "")));
+            msg.put("senderStaffId", String.valueOf(row.getOrDefault("staff_id", "")));
+            msg.put("senderNick", String.valueOf(row.getOrDefault("sender_nick", "")));
+            msg.put("senderType", String.valueOf(row.getOrDefault("sender_type", "user")));
+            Object createAt = row.get("create_at");
+            long ms = 0L;
+            if (createAt instanceof Number n) {
+                ms = n.longValue();
+            }
+            if (ms <= 0 && row.get("create_time") instanceof Timestamp ts) {
+                ms = ts.getTime();
+            }
+            msg.put("createTime", ms);
+        }
+        return root.toString();
+    }
+}
