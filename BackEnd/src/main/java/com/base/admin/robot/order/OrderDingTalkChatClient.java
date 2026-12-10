@@ -45,6 +45,11 @@ public class OrderDingTalkChatClient {
     }
 
     public ListResult listGroupMessages(String openConversationId, LocalDateTime windowStart) {
+        // 钉钉没有按群拉取历史消息的开放接口。群消息来自机器人回调落库，文件来自群文件空间。
+        return new ListResult("{\"messages\":[]}", true, "");
+    }
+
+    ListResult listGroupMessagesUnused(String openConversationId, LocalDateTime windowStart) {
         DingTalkAppService.Credential cred = credential();
         if (cred == null) {
             return new ListResult("", false, "钉钉应用未配置，无法用机器人凭证拉取群消息");

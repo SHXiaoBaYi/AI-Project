@@ -107,7 +107,9 @@ public class OrderGroupChatPullService {
                 }
             }
             texts = keepLastTextPerCustomer(texts);
-            if (!apiOk && texts.isEmpty() && StringUtils.hasText(apiError) && !StringUtils.hasText(fileNote)) {
+            boolean missingApi = apiError.toLowerCase().contains("api is not found")
+                    || apiError.toLowerCase().contains("not found");
+            if (!apiOk && !missingApi && texts.isEmpty() && StringUtils.hasText(apiError) && !StringUtils.hasText(fileNote)) {
                 return new PullResult(List.of(), apiError, false);
             }
             if (texts.isEmpty() && !fileOk && StringUtils.hasText(fileNote)
