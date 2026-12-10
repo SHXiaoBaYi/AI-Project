@@ -32,16 +32,61 @@ public class OrderErpImportService {
     private final DebaoPopClient debaoPopClient;
     private final OrderImportProperties properties;
     private final OrderProductClassifier productClassifier;
+    private final OrderErpFileStore erpFileStore;
+    private final OrderErpSheetParser erpSheetParser;
+    private final OrderGroupFilePullService groupFilePullService;
+    private final OrderAddressEngine addressEngine;
 
-    public record Preview(OrderBatch batch, int importable, int missingCode, Long shopId, String summary) {
+    public record Preview(OrderBatch batch, int importable, int missingCode, Long shopId, String summary,
+                          boolean alreadyImported) {
+    }
+
+    private record LoadedErp(OrderBatch batch, String error, boolean alreadyImported) {
+    }
+
+    /** 按本群最近一次生成的 ERP 精品表、冷鲜顺丰表取导入数据；群文件里若有更新后的同名表则优先用群文件。 */
+    LoadedErp loadCheckedErpFiles(String openConversationId) throws Exception {
+        OrderErpFileStore.StoredErpFiles stored = erpFileStore.load(openConversationId);
+        if (stored == null || ((stored.boutique() == null || stored.boutique().length == 0)
+                && (stored.cold() == null || stored.cold().length == 0))) {
+            return new LoadedErp(new OrderBatch(),
+                    "还没有可导入的 ERP 表。请先 @我 发送「生成发货单」，核对发货单后，再 @我 发送「已核对发货单」。",
+                    false);
+        }
+        if (stored.imported()) {
+            return new LoadedErp(new OrderBatch(),
+                    "这一批发货单对应的 ERP 表已经写入企得宝。如需重新导入，请先重新生成发货单。",
+                    true);
+        }
+        byte[] boutique = stored.boutique();
+        byte[] cold = stored.cold();
+        if (groupFilePullService != null) {
+            OrderGroupFilePullService.LatestErpFiles latest =
+                    groupFilePullService.latestErpFiles(openConversationId, stored.generatedAt());
+            if (latest != null && latest.boutique() != null && latest.boutique().length > 0) {
+                boutique = latest.boutique();
+            }
+            if (latest != null && latest.cold() != null && latest.cold().length > 0) {
+                cold = latest.cold();
+            }
+        }
+        OrderErpSheetParser.ParsedErp parsed = erpSheetParser.parse(boutique, cold);
+        OrderBatch batch = parsed.batch();
+        if (addressEngine != null) {
+            addressEngine.enrichAll(batch);
+        }
+        return new LoadedErp(batch, null, false);
     }
 
     public record ImportResult(int success, int failed, List<String> details, String summary) {
     }
 
     public Preview previewForGroup(String openConversationId) throws Exception {
-        OrderImportService.GeneratedFiles files = orderImportService.generateForGroupWindow(openConversationId);
-        OrderBatch batch = files.batch();
+        LoadedErp loaded = loadCheckedErpFiles(openConversationId);
+        if (loaded.error() != null) {
+            return new Preview(new OrderBatch(), 0, 0, resolveShopId(), loaded.error(), loaded.alreadyImported());
+        }
+        OrderBatch batch = loaded.batch();
         int importable = 0;
         int missingCode = 0;
         for (OrderLine line : batch.getLines()) {
@@ -56,19 +101,32 @@ public class OrderErpImportService {
         Long shopId = resolveShopId();
         StringBuilder sb = new StringBuilder();
         sb.append("### 导入 ERP 预览\n\n");
-        sb.append("- 窗口内总行：").append(batch.getLines().size()).append("\n");
+        sb.append("- 来源：ERP-精品门店订单导入表格.xls、ERP-冷鲜顺丰导入表格.xls\n");
+        sb.append("- 表内总行：").append(batch.getLines().size()).append("\n");
         sb.append("- 可导入行（地址 OK/FIXED）：").append(importable).append("\n");
         sb.append("- 缺商品编码：").append(missingCode).append("\n");
         sb.append("- 店铺 shopId：").append(shopId == null ? "未配置" : shopId).append("\n");
-        sb.append("\n将按「确认好的发货单」口径：仅上传可导入行到企得宝（自建店）。\n");
+        sb.append("\n将按上述 ERP 表中的数据写入企得宝。\n");
         if (shopId == null) {
             sb.append("\n**请先配置 shopId**：`robot.order-import.debao-shop-id` 或 `sys_debao_app.shop_id`。\n");
         }
         if (missingCode > 0) {
             sb.append("\n**有行缺少商品编码**，企得宝可能拒单；请先在发货单/ERP 表补编码后再导入。\n");
         }
-        sb.append("\n确认无误请回复：**确认导入ERP**\n取消请回复：取消\n");
-        return new Preview(batch, importable, missingCode, shopId, sb.toString());
+        sb.append("\n发货单已核对、可以写入时，请 @我 发送：**已核对发货单**\n取消请回复：取消\n");
+        return new Preview(batch, importable, missingCode, shopId, sb.toString(), false);
+    }
+
+    public ImportResult importCheckedFiles(String openConversationId) throws Exception {
+        LoadedErp loaded = loadCheckedErpFiles(openConversationId);
+        if (loaded.error() != null) {
+            return new ImportResult(0, 0, List.of(), loaded.error());
+        }
+        ImportResult result = importBatch(loaded.batch());
+        if (result.failed() == 0 && result.success() > 0) {
+            erpFileStore.markImported(openConversationId);
+        }
+        return result;
     }
 
     public ImportResult importBatch(OrderBatch batch) {
@@ -91,7 +149,10 @@ public class OrderErpImportService {
                 continue;
             }
             String prefix = productClassifier.isColdFresh(line) ? "XLTSF" : "XLTB";
-            String tradeNo = prefix + day + String.format("%04d", seq++);
+            String tradeNo = StringUtils.hasText(line.getTradeNo())
+                    ? line.getTradeNo().trim()
+                    : prefix + day + String.format("%04d", seq++);
+            seq++;
             try {
                 Map<String, Object> body = buildOrderBody(shopId, tradeNo, batch, line, payTime);
                 DebaoPopClient.OrderSaveResult r = debaoPopClient.saveOrder(stored, body);

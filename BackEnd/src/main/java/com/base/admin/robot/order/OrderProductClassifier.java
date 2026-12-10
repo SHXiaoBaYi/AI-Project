@@ -13,6 +13,9 @@ public class OrderProductClassifier {
         if (line == null) {
             return false;
         }
+        if (line.getColdFresh() != null) {
+            return line.getColdFresh();
+        }
         String blob = (nullToEmpty(line.getProductName()) + " "
                 + nullToEmpty(line.getRemark()) + " "
                 + nullToEmpty(line.getGoodsMatchNote())).toLowerCase();

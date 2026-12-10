@@ -270,6 +270,17 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='机器人回调收到的群消息（钉钉 Stream /v1.0/im/bot/messages/get）'
                 """);
         jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_erp_file (
+                  open_conversation_id VARCHAR(128)  NOT NULL,
+                  boutique_erp         LONGBLOB      NULL COMMENT '最近一次 ERP 精品门店订单导入表',
+                  cold_erp             LONGBLOB      NULL COMMENT '最近一次 ERP 冷鲜顺丰导入表',
+                  generated_at         DATETIME      DEFAULT CURRENT_TIMESTAMP,
+                  imported             TINYINT       NOT NULL DEFAULT 0 COMMENT '0未写入企得宝 1已写入',
+                  is_active            TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (open_conversation_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='本群最近一次生成的 ERP 导入表'
+                """);
+        jdbc.execute("""
                 CREATE TABLE IF NOT EXISTS robot_order_group_state (
                   open_conversation_id VARCHAR(128)  NOT NULL,
                   last_success_at      DATETIME      NULL COMMENT '本日上次导单成功时间',
@@ -279,6 +290,25 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单群状态（汇总窗口起点）'
                 """);
         seedOrderImportConfig();
+        refreshOrderHintWording();
+    }
+
+    private void refreshOrderHintWording() {
+        try {
+            jdbc.update("""
+                    UPDATE robot_order_import_config
+                       SET result_hint = REPLACE(result_hint, '群内粘贴订单无需 @', '群内粘贴订单请 @机器人')
+                     WHERE id = 1 AND result_hint LIKE '%群内粘贴订单无需 @%'
+                    """);
+            jdbc.update("""
+                    UPDATE robot_order_import_config
+                       SET result_hint = REPLACE(result_hint, '核对后 @「导入ERP」',
+                           '核对发货单后 @「已核对发货单」，按 ERP 精品表和冷鲜顺丰表写入企得宝')
+                     WHERE id = 1 AND result_hint LIKE '%核对后 @「导入ERP」%'
+                    """);
+        } catch (Exception ex) {
+            log.debug("refresh order hint wording skipped: {}", ex.getMessage());
+        }
     }
 
     private void seedOrderImportConfig() {

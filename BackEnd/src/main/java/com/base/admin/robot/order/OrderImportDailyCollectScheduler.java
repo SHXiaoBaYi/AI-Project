@@ -87,7 +87,7 @@ public class OrderImportDailyCollectScheduler {
                     // 文件已在 export 内发送；再补一条简讯
                     client.sendRobotGroupMarkdown(cid, "发货单汇总",
                             "### 每日发货单汇总（" + time + "）\n\n已按模板发出最新发货单 / ERP 导入表，请以本轮附件为准。"
-                                    + "核对后可 @我 发送「导入ERP」。");
+                                    + "核对发货单后可 @我 发送「已核对发货单」。");
                 }
             }
         }

@@ -194,8 +194,7 @@ public class RobotIngressService {
             orderInboxService.collect(conversationId, staffId, text);
             intent = RobotProductRules.INTENT_ORDER_IMPORT;
             sessionService.appendTurn(session.sessionKey(), "user", text, intent);
-            RobotReply collected = RobotReply.text("已记下本条。日常粘贴订单无需 @；"
-                    + "需要出表时请 @我 发送「生成发货单」（会主动拉取上次成功至今的群消息）。");
+            RobotReply collected = RobotReply.text("已记下本条。粘贴订单请 @我；出表请 @我 发送「生成发货单」。");
             sessionService.appendTurn(session.sessionKey(), "assistant",
                     collected.markdown() == null ? "" : collected.markdown(), intent);
             return collected;
@@ -253,7 +252,7 @@ public class RobotIngressService {
         for (String line : lines) {
             sb.append(line).append("\n");
         }
-        sb.append("\n下单群：粘贴订单无需 @；@我 发「生成发货单」出表，核对后发「导入ERP」写入企得宝。")
+        sb.append("\n下单群：粘贴订单请 @我；@我 发「生成发货单」出表，核对后 @我 发「已核对发货单」，按 ERP 表写入企得宝。")
                 .append("\n其它能力请 @ 我发起；添加链接监控后请点卡片填写。")
                 .append("群内添加的监控，告警会推回该群。每天 09:30 探测。");
         return RobotReply.text(sb.toString());
@@ -269,10 +268,11 @@ public class RobotIngressService {
                    示例：@我 生成发货单
 
                 2）导入ERP
-                   把确认好的发货单对应订单，经企得宝开放接口写入企得宝（需先核对发货单）。
-                   示例：@我 导入ERP → 再回复 确认导入ERP
+                   先核对发货单。核对无误后 @我 发送「已核对发货单」。
+                   机器人按 ERP-精品门店订单导入表格.xls、ERP-冷鲜顺丰导入表格.xls 里的数据写入企得宝。
+                   示例：@我 已核对发货单
 
-                群里直接粘贴订单即可，不必每次 @。""";
+                粘贴订单请 @我，未 @ 的消息机器人收不到。""";
     }
 
     private static String firstSample(String samples) {

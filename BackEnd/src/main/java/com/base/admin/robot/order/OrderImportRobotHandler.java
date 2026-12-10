@@ -28,6 +28,7 @@ public class OrderImportRobotHandler {
     private final OrderInboxService orderInboxService;
     private final RobotSessionService sessionService;
     private final ObjectProvider<DingTalkCalendarClient> dingTalkCalendarClient;
+    private final OrderErpFileStore erpFileStore;
 
     public RobotReply handle(RobotSessionService.Session session, String text, String utteranceType,
                              String conversationType, String conversationId, String staffId,
@@ -45,17 +46,16 @@ public class OrderImportRobotHandler {
             if (StringUtils.hasText(conversationId)) {
                 orderInboxService.collect(conversationId, staffId, t);
             }
-            return RobotReply.text("已记下本条。出表请 @我 发送「生成发货单」；日常粘贴订单无需 @，"
-                    + "生成发货单时会主动拉取「上次成功→现在」（无成功则从进群时间起）的群消息。");
+            return RobotReply.text("已记下本条。请 @我 发送订单；出表请 @我 发送「生成发货单」。");
         }
 
         if (!"export".equals(utteranceType) && !isTriggerOnly(t) && !"prompt".equals(utteranceType)) {
             if (orderImportService.looksLikeOrderText(t) && StringUtils.hasText(conversationId)) {
                 orderInboxService.collect(conversationId, staffId, t);
                 sessionService.clear(session.sessionKey());
-                return RobotReply.text("已记下本条。出表请 @我 发送「生成发货单」（会主动拉群消息汇总）。");
+                return RobotReply.text("已记下本条。出表请 @我 发送「生成发货单」。");
             }
-            return RobotReply.text("出表请 @我 发送「生成发货单」。群里粘贴订单无需 @；核对后可发「导入ERP」。");
+            return RobotReply.text("粘贴订单请 @我。出表请 @我 发送「生成发货单」。核对发货单后，请 @我 发送「已核对发货单」。");
         }
 
         if (!StringUtils.hasText(conversationId)) {
@@ -80,16 +80,12 @@ public class OrderImportRobotHandler {
                         + (StringUtils.hasText(detail) ? "\n" + detail : ""));
             }
 
-            String summary = deliverFiles(generated, conversationType, conversationId);
+            String summary = withCheckHint(deliverFiles(generated, conversationType, conversationId), generated);
             orderInboxService.markSuccess(conversationId,
                     "lines=" + generated.batch().getLines().size()
                             + ",ok=" + generated.batch().importableCount());
             sessionService.clear(session.sessionKey());
-            // 无问题则不发结果消息体（文件已单独投递）；有问题只回问题摘要
-            if (!StringUtils.hasText(summary)) {
-                return RobotReply.text("");
-            }
-            return RobotReply.text(summary);
+            return RobotReply.text(summary == null ? "" : summary);
         } catch (Exception ex) {
             log.warn("order import failed: {}", ex.getMessage(), ex);
             return RobotReply.text("生成发货单失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
@@ -104,6 +100,7 @@ public class OrderImportRobotHandler {
                 return "窗口内无订单";
             }
             String summary = deliverFiles(generated, "2", openConversationId);
+            summary = withCheckHint(summary, generated);
             orderInboxService.markSuccess(openConversationId,
                     "daily lines=" + generated.batch().getLines().size());
             return summary;
@@ -117,7 +114,7 @@ public class OrderImportRobotHandler {
                                            String conversationType, String conversationId) {
         try {
             OrderImportService.GeneratedFiles generated = orderImportService.generateFromShipSheet(bytes);
-            String summary = deliverFiles(generated, conversationType, conversationId);
+            String summary = withCheckHint(deliverFiles(generated, conversationType, conversationId), generated);
             if (StringUtils.hasText(conversationId) && !generated.batch().getLines().isEmpty()) {
                 orderInboxService.markSuccess(conversationId, "ship-sheet upload");
             }
@@ -129,8 +126,27 @@ public class OrderImportRobotHandler {
         }
     }
 
+    private static String withCheckHint(String summary, OrderImportService.GeneratedFiles generated) {
+        if (generated == null || generated.batch() == null || generated.batch().getLines().isEmpty()) {
+            return summary == null ? "" : summary;
+        }
+        String hint = "发货单核对无误后，请 @我 发送「已核对发货单」。"
+                + "将按 ERP-精品门店订单导入表格.xls"
+                + (generated.hasCold() ? " 和 ERP-冷鲜顺丰导入表格.xls" : "")
+                + " 里的数据写入企得宝。";
+        if (!StringUtils.hasText(summary)) {
+            return hint;
+        }
+        return summary.trim() + "\n\n" + hint;
+    }
+
     private String deliverFiles(OrderImportService.GeneratedFiles generated,
                                 String conversationType, String conversationId) throws Exception {
+        if (erpFileStore != null && StringUtils.hasText(conversationId)) {
+            erpFileStore.save(conversationId,
+                    generated.hasBoutique() ? generated.boutiqueErp() : null,
+                    generated.hasCold() ? generated.coldErp() : null);
+        }
         String stamp = LocalDateTime.now().format(FILE_TS);
         Path dir = Files.createTempDirectory("robot-order-");
         List<Path> paths = new ArrayList<>();

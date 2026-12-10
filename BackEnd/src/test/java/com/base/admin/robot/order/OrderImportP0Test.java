@@ -172,6 +172,26 @@ class OrderImportP0Test {
     }
 
     @Test
+    void erpSheetsParseBackToImportRows() throws Exception {
+        OrderImportService service = newService();
+        OrderImportService.GeneratedFiles boutique = service.generateFromText(YANG_SAMPLE);
+        OrderErpSheetParser.ParsedErp parsed = new OrderErpSheetParser().parse(boutique.boutiqueErp(), boutique.coldErp());
+        assertEquals(2, parsed.boutiqueRows());
+        assertEquals(0, parsed.coldRows());
+        assertEquals(2, parsed.batch().getLines().size());
+        assertEquals("金福军", parsed.batch().getLines().get(0).getReceiverName());
+        assertEquals("13757595010", parsed.batch().getLines().get(0).getReceiverMobile());
+        assertTrue(parsed.batch().getLines().get(0).getTradeNo().startsWith("XLTB"));
+        assertEquals(Boolean.FALSE, parsed.batch().getLines().get(0).getColdFresh());
+
+        OrderImportService.GeneratedFiles cold = service.generateFromText(COLD_SAMPLE);
+        OrderErpSheetParser.ParsedErp coldParsed = new OrderErpSheetParser().parse(cold.boutiqueErp(), cold.coldErp());
+        assertEquals(1, coldParsed.coldRows());
+        assertEquals(Boolean.TRUE, coldParsed.batch().getLines().get(0).getColdFresh());
+        assertTrue(coldParsed.batch().getLines().get(0).getTradeNo().startsWith("XLTSF"));
+    }
+
+    @Test
     void coldFreshExportsThirdFile() throws Exception {
         OrderImportService service = newService();
         OrderImportService.GeneratedFiles files = service.generateFromText(COLD_SAMPLE);

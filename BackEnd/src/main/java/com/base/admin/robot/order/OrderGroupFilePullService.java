@@ -59,6 +59,107 @@ public class OrderGroupFilePullService {
     public record FilePull(List<String> orderTexts, String note, boolean ok) {
     }
 
+    public record LatestErpFiles(byte[] boutique, byte[] cold) {
+    }
+
+    /**
+     * 读取群文件里最新的 ERP 精品 / 冷鲜导入表，便于核对后改过的表格按修改内容导入。
+     * 没有权限或没有这类文件时返回空内容，调用方改用生成时保存的表格。
+     */
+    public LatestErpFiles latestErpFiles(String openConversationId, LocalDateTime generatedAt) {
+        if (!StringUtils.hasText(openConversationId)) {
+            return new LatestErpFiles(null, null);
+        }
+        DingTalkAppService.Credential cred = credential();
+        if (cred == null) {
+            return new LatestErpFiles(null, null);
+        }
+        try {
+            String token = accessToken(cred);
+            LocalDateTime start = generatedAt == null ? LocalDateTime.now().minusDays(2) : generatedAt.minusMinutes(1);
+            List<String> operators = operatorUnionIds(token, openConversationId, start);
+            String spaceId = "";
+            String unionId = "";
+            for (String candidate : operators) {
+                SpaceQuery space = querySpace(token, candidate, openConversationId.trim());
+                if (space.missingPermission()) {
+                    return new LatestErpFiles(null, null);
+                }
+                if (space.ok()) {
+                    spaceId = space.spaceId();
+                    unionId = candidate;
+                    break;
+                }
+            }
+            if (!StringUtils.hasText(spaceId)) {
+                return new LatestErpFiles(null, null);
+            }
+            GroupFile boutique = null;
+            GroupFile cold = null;
+            Instant since = start.atZone(SHANGHAI).toInstant();
+            String next = "";
+            for (int page = 0; page < Math.max(1, properties.getChatPullPageLimit()); page++) {
+                ObjectNode body = objectMapper.createObjectNode();
+                ObjectNode option = body.putObject("option");
+                option.put("maxResults", 50);
+                option.put("order", "DESC");
+                if (StringUtils.hasText(next)) {
+                    option.put("nextToken", next);
+                }
+                JsonNode json = post(token,
+                        "https://api.dingtalk.com/v1.0/storage/spaces/" + enc(spaceId)
+                                + "/dentries/listAll?unionId=" + enc(unionId),
+                        body);
+                JsonNode dentries = json.path("dentries");
+                if (dentries.isArray()) {
+                    for (JsonNode item : dentries) {
+                        if (!"FILE".equalsIgnoreCase(item.path("type").asText())) {
+                            continue;
+                        }
+                        String name = item.path("name").asText("");
+                        Instant modified = parseTime(item.path("modifiedTime").asText(item.path("createTime").asText("")));
+                        if (modified != null && modified.isBefore(since)) {
+                            continue;
+                        }
+                        GroupFile file = new GroupFile(item.path("id").asText(""), name,
+                                item.path("modifiedTime").asText(""), item.path("size").asLong(0));
+                        if (isBoutiqueErpName(name) && boutique == null) {
+                            boutique = file;
+                        } else if (isColdErpName(name) && cold == null) {
+                            cold = file;
+                        }
+                    }
+                }
+                next = json.path("nextToken").asText("");
+                if (!StringUtils.hasText(next) || (boutique != null && cold != null)) {
+                    break;
+                }
+            }
+            byte[] boutiqueBytes = boutique == null ? null : download(token, spaceId, unionId, boutique);
+            byte[] coldBytes = cold == null ? null : download(token, spaceId, unionId, cold);
+            return new LatestErpFiles(boutiqueBytes, coldBytes);
+        } catch (Exception ex) {
+            log.info("latest erp files skipped cid={}: {}", openConversationId, ex.getMessage());
+            return new LatestErpFiles(null, null);
+        }
+    }
+
+    static boolean isBoutiqueErpName(String name) {
+        if (!StringUtils.hasText(name)) {
+            return false;
+        }
+        String n = name.trim();
+        return n.startsWith("ERP精品导入-") || n.contains("精品门店订单导入");
+    }
+
+    static boolean isColdErpName(String name) {
+        if (!StringUtils.hasText(name)) {
+            return false;
+        }
+        String n = name.trim();
+        return n.startsWith("ERP冷鲜顺丰导入-") || n.contains("冷鲜顺丰导入");
+    }
+
     public FilePull pullWindowFiles(String openConversationId, LocalDateTime windowStart) {
         if (!StringUtils.hasText(openConversationId) || windowStart == null) {
             return new FilePull(List.of(), "", true);

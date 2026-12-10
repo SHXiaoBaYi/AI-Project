@@ -48,7 +48,7 @@ public class RobotIntentRouter {
                 if (isCancel(t)) {
                     return new RouteResult(RobotProductRules.INTENT_ORDER_ERP, 1.0, "cancel");
                 }
-                if (isErpConfirm(t) || isErpImportTrigger(t)) {
+                if (isErpConfirm(t) || isErpChecked(t) || isErpImportTrigger(t)) {
                     return new RouteResult(RobotProductRules.INTENT_ORDER_ERP, 1.0, "confirm");
                 }
                 return new RouteResult(RobotProductRules.INTENT_ORDER_ERP, 0.8, "unclear");
@@ -257,12 +257,18 @@ public class RobotIntentRouter {
         String s = t.replaceAll("\\s+", "");
         return s.equals("导入ERP") || s.equals("导入erp") || s.equals("导入企得宝")
                 || s.equals("ERP导入") || s.equals("erp导入") || s.equals("写入ERP")
-                || s.equals("确认导入ERP");
+                || s.equals("确认导入ERP") || isErpChecked(t);
+    }
+
+    private static boolean isErpChecked(String t) {
+        String s = t.replaceAll("\\s+", "");
+        return s.equals("已核对发货单") || s.equals("发货单已核对") || s.equals("核对好了")
+                || s.equals("已核对");
     }
 
     private static boolean isErpConfirm(String t) {
         String s = t.replaceAll("\\s+", "");
         return s.equals("确认导入ERP") || s.equals("确认导入") || s.equals("确认")
-                || s.equals("是") || s.equals("好的");
+                || s.equals("是") || s.equals("好的") || isErpChecked(t);
     }
 }
