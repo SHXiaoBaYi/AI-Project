@@ -93,7 +93,6 @@ public class OrderGroupChatPullService {
         args.add("--page-all");
         args.add("--page-limit");
         args.add(String.valueOf(Math.max(1, properties.getChatPullPageLimit())));
-        args.add("--no-reactions");
         args.add("--format");
         args.add("json");
 
@@ -278,7 +277,7 @@ public class OrderGroupChatPullService {
             return;
         }
         JsonNode messages = firstArray(node, "messages", "items", "list", "data", "result");
-        if (messages != null) {
+        if (messages != null && messages.size() > 0) {
             for (JsonNode msg : messages) {
                 ChatMsg parsed = toChatMsg(msg);
                 if (parsed != null) {
@@ -308,6 +307,9 @@ public class OrderGroupChatPullService {
             return null;
         }
         String cleaned = text.replace('\u00A0', ' ').trim();
+        if (!cleaned.contains("\n") && cleaned.contains("\\n")) {
+            cleaned = cleaned.replace("\\n", "\n");
+        }
         String senderId = firstText(msg, "senderId", "senderStaffId", "staffId", "openDingTalkId", "senderOpenId");
         String senderNick = firstText(msg, "senderNick", "senderName", "nick", "name", "creatorNick");
         String senderType = firstText(msg, "senderType", "sender_type", "userType", "msgUserType", "type");
@@ -354,11 +356,8 @@ public class OrderGroupChatPullService {
         if (type.contains("bot") || type.contains("robot") || type.contains("system")) {
             return false;
         }
-        // 明确员工类型
-        if (type.contains("staff") || type.contains("user") || type.contains("employee") || type.isEmpty()) {
-            return true;
-        }
-        return StringUtils.hasText(msg.senderId()) || StringUtils.hasText(msg.senderNick());
+        // dws 的 type 经常是消息类型（text/markdown），不是发送者身份；非机器人即视为员工消息
+        return true;
     }
 
     /**
@@ -430,7 +429,7 @@ public class OrderGroupChatPullService {
         return null;
     }
 
-    private static String messageText(JsonNode msg) {
+    private String messageText(JsonNode msg) {
         if (msg == null || !msg.isObject()) {
             return "";
         }
@@ -441,17 +440,75 @@ public class OrderGroupChatPullService {
                 continue;
             }
             if (n.isTextual() && StringUtils.hasText(n.asText())) {
-                return n.asText();
+                String rawText = n.asText().trim();
+                if (rawText.startsWith("{") || rawText.startsWith("[")) {
+                    String nested = nestedText(rawText);
+                    if (StringUtils.hasText(nested)) {
+                        return nested;
+                    }
+                }
+                return rawText;
             }
             if (n.isObject()) {
-                JsonNode c = n.get("content");
-                if (c != null && c.isTextual()) {
-                    return c.asText();
+                String nested = nestedFromObject(n);
+                if (StringUtils.hasText(nested)) {
+                    return nested;
                 }
-                JsonNode t = n.get("text");
-                if (t != null && t.isTextual()) {
-                    return t.asText();
+            }
+            if (n.isArray()) {
+                StringBuilder sb = new StringBuilder();
+                for (JsonNode part : n) {
+                    if (part.isTextual()) {
+                        sb.append(part.asText());
+                    } else if (part.isObject()) {
+                        String nested = nestedFromObject(part);
+                        if (StringUtils.hasText(nested)) {
+                            sb.append(nested);
+                        }
+                    }
                 }
+                if (!sb.isEmpty()) {
+                    return sb.toString();
+                }
+            }
+        }
+        return "";
+    }
+
+    private String nestedText(String rawJson) {
+        try {
+            JsonNode node = objectMapper.readTree(rawJson);
+            if (node.isObject()) {
+                return nestedFromObject(node);
+            }
+            if (node.isArray()) {
+                StringBuilder sb = new StringBuilder();
+                for (JsonNode part : node) {
+                    if (part.isTextual()) {
+                        sb.append(part.asText());
+                    } else if (part.isObject()) {
+                        String nested = nestedFromObject(part);
+                        if (StringUtils.hasText(nested)) {
+                            sb.append(nested);
+                        }
+                    }
+                }
+                return sb.toString();
+            }
+        } catch (Exception ignored) {
+            return "";
+        }
+        return "";
+    }
+
+    private static String nestedFromObject(JsonNode n) {
+        if (n == null || !n.isObject()) {
+            return "";
+        }
+        for (String key : new String[]{"content", "text", "markdown", "body"}) {
+            JsonNode c = n.get(key);
+            if (c != null && c.isTextual() && StringUtils.hasText(c.asText())) {
+                return c.asText();
             }
         }
         return "";

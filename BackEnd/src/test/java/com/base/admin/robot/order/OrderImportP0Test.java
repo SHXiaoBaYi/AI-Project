@@ -283,6 +283,20 @@ class OrderImportP0Test {
     }
 
     @Test
+    void groupChatPullKeepsStaffMessageWhenTypeIsText() {
+        OrderGroupChatPullService pull = new OrderGroupChatPullService(
+                new OrderImportProperties(), new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper());
+        String json = """
+                {"messages":[
+                  {"text":"发件人：甲13900000000\\n收件人1：乙13800000000\\n地址：浙江省杭州市萧山区瓜沥镇党山路182号\\n产品：\\n全羊 1件","type":"text","createTime":2000}
+                ],"result":[]}
+                """;
+        List<String> texts = pull.extractOrderTexts(json);
+        assertEquals(1, texts.size());
+        assertTrue(texts.get(0).contains("收件人"));
+    }
+
+    @Test
     void groupChatPullSkipsBotAndKeepsLastCustomerMessage() {
         OrderGroupChatPullService pull = new OrderGroupChatPullService(
                 new OrderImportProperties(), new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper());

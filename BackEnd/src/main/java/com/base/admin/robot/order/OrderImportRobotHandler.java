@@ -71,8 +71,13 @@ public class OrderImportRobotHandler {
             OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupWindow(conversationId);
             if (generated.batch().getLines().isEmpty()) {
                 sessionService.clear(session.sessionKey());
+                String detail = generated.summaryMarkdown();
+                if (StringUtils.hasText(detail) && (detail.contains("拉取") || detail.contains("dws")
+                        || detail.contains("失败") || detail.contains("异常") || detail.contains("超时"))) {
+                    return RobotReply.text("汇总窗口内未识别到订单。\n" + detail);
+                }
                 return RobotReply.text("汇总窗口内未识别到订单（上次生成发货单成功 → 现在；从未成功则从机器人进群时间起）。"
-                        + "请确认群内已有标准订单文本，且服务器 dws 已登录并能读取该群。");
+                        + (StringUtils.hasText(detail) ? "\n" + detail : ""));
             }
 
             String summary = deliverFiles(generated, conversationType, conversationId);

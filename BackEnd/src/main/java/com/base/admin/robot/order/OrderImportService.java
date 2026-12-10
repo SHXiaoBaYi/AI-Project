@@ -92,13 +92,17 @@ public class OrderImportService {
     public GeneratedFiles generateForGroupWindow(String openConversationId) throws Exception {
         OrderInboxService.WindowLoad loaded = orderInboxService.loadWindowTexts(openConversationId);
         GeneratedFiles files = generateFromTexts(loaded.texts(), true);
-        // 仅在拉群失败时附加问题说明；成功/统计类信息不塞进结果消息
+        // 拉群失败时把原因带到结果里，避免被「未识别到订单」盖住
         if (!loaded.pullOk() && StringUtils.hasText(loaded.pullNote())) {
             String base = files.summaryMarkdown() == null ? "" : files.summaryMarkdown();
             String problem = (StringUtils.hasText(base) ? base + "\n" : "")
                     + "**群消息拉取异常：** " + loaded.pullNote();
             return new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
                     files.hasBoutique(), files.hasCold(), problem.trim());
+        }
+        if (files.batch().getLines().isEmpty() && StringUtils.hasText(loaded.pullNote())) {
+            return new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
+                    files.hasBoutique(), files.hasCold(), loaded.pullNote());
         }
         return files;
     }
