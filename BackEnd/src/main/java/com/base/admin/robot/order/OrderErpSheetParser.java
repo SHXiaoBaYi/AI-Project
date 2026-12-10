@@ -64,10 +64,13 @@ public class OrderErpSheetParser {
                 OrderLine line = new OrderLine();
                 line.setTradeNo(tradeNo);
                 line.setColdFresh(cold);
+                line.setMemberName(text(row.getCell(1)));
                 line.setSenderName(text(row.getCell(1)));
-                line.setSenderMobile(text(row.getCell(2)));
+                line.setBuyerNick(text(row.getCell(2)));
                 line.setReceiverName(receiver);
-                line.setReceiverMobile(first(text(row.getCell(4)), text(row.getCell(5))));
+                line.setReceiverPhone(text(row.getCell(4)));
+                line.setReceiverMobile(first(text(row.getCell(5)), text(row.getCell(4))));
+                line.setSenderMobile(text(row.getCell(7)));
                 String address = text(row.getCell(6));
                 line.setRawAddress(address);
                 line.setFullAddress(address);
@@ -76,20 +79,31 @@ public class OrderErpSheetParser {
                 line.setGoodsSpec(text(row.getCell(10)));
                 line.setQuantity(decimal(row.getCell(11), BigDecimal.ONE));
                 line.setUnitPrice(decimal(row.getCell(12), null));
+                line.setFreight(decimal(row.getCell(13), null));
+                line.setPayTime(text(row.getCell(14)));
                 line.setAmount(decimal(row.getCell(15), null));
+                line.setPayMethod(text(row.getCell(16)));
                 line.setRemark(text(row.getCell(17)));
+                line.setSystemRemark(text(row.getCell(18)));
+                line.setInvoiceType(text(row.getCell(19)));
+                line.setInvoiceKind(text(row.getCell(20)));
+                line.setInvoiceTitleType(text(row.getCell(21)));
+                line.setInvoiceTitle(text(row.getCell(22)));
+                line.setTaxpayerNumber(text(row.getCell(23)));
+                line.setInvoiceAmount(decimal(row.getCell(24), null));
+                line.setSalesperson(text(row.getCell(25)));
                 line.setAddressStatus(OrderAddressStatus.OK);
-                if (!StringUtils.hasText(batch.getMemberName()) && StringUtils.hasText(line.getSenderName())) {
-                    batch.setMemberName(line.getSenderName());
+                if (!StringUtils.hasText(batch.getMemberName()) && StringUtils.hasText(line.getMemberName())) {
+                    batch.setMemberName(line.getMemberName());
                 }
-                if (!StringUtils.hasText(batch.getMemberMobile()) && StringUtils.hasText(line.getSenderMobile())) {
-                    batch.setMemberMobile(line.getSenderMobile());
+                if (!StringUtils.hasText(batch.getMemberMobile()) && StringUtils.hasText(line.getBuyerNick())) {
+                    batch.setMemberMobile(line.getBuyerNick());
                 }
-                if (!StringUtils.hasText(batch.getPayTime())) {
-                    batch.setPayTime(text(row.getCell(14)));
+                if (!StringUtils.hasText(batch.getPayTime()) && StringUtils.hasText(line.getPayTime())) {
+                    batch.setPayTime(line.getPayTime());
                 }
-                if (!StringUtils.hasText(batch.getSalesperson())) {
-                    batch.setSalesperson(text(row.getCell(25)));
+                if (!StringUtils.hasText(batch.getSalesperson()) && StringUtils.hasText(line.getSalesperson())) {
+                    batch.setSalesperson(line.getSalesperson());
                 }
                 batch.getLines().add(line);
                 count++;

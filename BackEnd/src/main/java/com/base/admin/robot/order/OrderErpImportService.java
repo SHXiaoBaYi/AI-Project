@@ -138,14 +138,12 @@ public class OrderErpImportService {
             return new ImportResult(0, 0, List.of(),
                     StringUtils.hasText(shopLookupError) ? shopLookupError : "未能从企得宝取得店铺，无法导入。");
         }
-        String payTime = StringUtils.hasText(batch.getPayTime())
-                ? normalizePayTime(batch.getPayTime())
-                : LocalDateTime.now().format(PAY_FMT);
         String day = LocalDateTime.now().format(DAY);
         int seq = 1;
         int ok = 0;
         int fail = 0;
         List<String> details = new ArrayList<>();
+        Map<String, List<OrderLine>> groups = new LinkedHashMap<>();
         for (OrderLine line : batch.getLines()) {
             if (!line.importable()) {
                 continue;
@@ -155,21 +153,34 @@ public class OrderErpImportService {
                     ? line.getTradeNo().trim()
                     : prefix + day + String.format("%04d", seq++);
             seq++;
+            line.setTradeNo(tradeNo);
+            groups.computeIfAbsent(tradeNo, k -> new ArrayList<>()).add(line);
+        }
+        for (Map.Entry<String, List<OrderLine>> entry : groups.entrySet()) {
+            String tradeNo = entry.getKey();
+            List<OrderLine> lines = entry.getValue();
+            OrderLine head = lines.get(0);
             try {
-                Map<String, Object> body = buildOrderBody(shopId, tradeNo, batch, line, payTime);
+                String missing = missingRequired(head, lines);
+                if (StringUtils.hasText(missing)) {
+                    fail++;
+                    details.add("✗ " + tradeNo + " " + nullToEmpty(head.getReceiverName()) + "：" + missing);
+                    continue;
+                }
+                Map<String, Object> body = buildOrderBody(shopId, tradeNo, batch, lines);
                 DebaoPopClient.OrderSaveResult r = debaoPopClient.saveOrder(stored, body);
                 if (r.success()) {
                     ok++;
-                    details.add("✓ " + tradeNo + " " + nullToEmpty(line.getReceiverName())
+                    details.add("✓ " + tradeNo + " " + nullToEmpty(head.getReceiverName())
                             + (StringUtils.hasText(r.orderNo()) ? (" → " + r.orderNo()) : ""));
                 } else {
                     fail++;
-                    details.add("✗ " + tradeNo + " " + nullToEmpty(line.getReceiverName())
+                    details.add("✗ " + tradeNo + " " + nullToEmpty(head.getReceiverName())
                             + "：" + nullToEmpty(r.message()));
                 }
             } catch (Exception ex) {
                 fail++;
-                details.add("✗ " + tradeNo + " " + nullToEmpty(line.getReceiverName())
+                details.add("✗ " + tradeNo + " " + nullToEmpty(head.getReceiverName())
                         + "：" + (ex.getMessage() == null ? "失败" : ex.getMessage()));
                 log.warn("orders.save failed tradeNo={}: {}", tradeNo, ex.getMessage());
             }
@@ -193,68 +204,217 @@ public class OrderErpImportService {
         return new ImportResult(ok, fail, details, sb.toString());
     }
 
-    private Map<String, Object> buildOrderBody(Long shopId, String tradeNo, OrderBatch batch,
-                                              OrderLine line, String payTime) {
-        BigDecimal qty = line.getQuantity() == null ? BigDecimal.ONE : line.getQuantity();
-        BigDecimal price = line.getUnitPrice();
-        if (price == null && line.getAmount() != null && qty.compareTo(BigDecimal.ZERO) > 0) {
-            price = line.getAmount().divide(qty, 2, RoundingMode.HALF_UP);
+    private static String missingRequired(OrderLine head, List<OrderLine> lines) {
+        List<String> missing = new ArrayList<>();
+        if (!StringUtils.hasText(head.getReceiverName())) {
+            missing.add("收件人名称");
         }
-        if (price == null) {
-            price = BigDecimal.ZERO;
+        if (!StringUtils.hasText(head.getReceiverMobile()) && !StringUtils.hasText(head.getReceiverPhone())) {
+            missing.add("收件人手机或电话");
         }
-        BigDecimal payAmount = line.getAmount();
-        if (payAmount == null) {
-            payAmount = price.multiply(qty);
+        if (!StringUtils.hasText(head.getProvince())) {
+            missing.add("收件人省份");
         }
+        if (!StringUtils.hasText(head.getCity())) {
+            missing.add("收件人城市");
+        }
+        if (!StringUtils.hasText(head.getDistrict())) {
+            missing.add("收件人区/县");
+        }
+        if (!StringUtils.hasText(head.getDetailAddress()) && !StringUtils.hasText(head.getFullAddress())
+                && !StringUtils.hasText(head.getRawAddress())) {
+            missing.add("收件人地址");
+        }
+        for (OrderLine line : lines) {
+            if (!StringUtils.hasText(line.getGoodsCode())) {
+                missing.add("商品编码");
+            }
+            if (!StringUtils.hasText(line.getProductName()) && !StringUtils.hasText(line.getGoodsCode())) {
+                missing.add("商品名称");
+            }
+        }
+        return missing.isEmpty() ? "" : "缺少必填：" + String.join("、", missing);
+    }
+
+    private Map<String, Object> buildOrderBody(Long shopId, String tradeNo, OrderBatch batch, List<OrderLine> lines) {
+        OrderLine head = lines.get(0);
+        String payTime = normalizePayTime(firstNonBlank(head.getPayTime(), batch.getPayTime()));
+        String payType = payTypeCode(head.getPayMethod());
+        BigDecimal postAmount = BigDecimal.ZERO;
+        BigDecimal payAmount = BigDecimal.ZERO;
+        List<Map<String, Object>> goodsList = new ArrayList<>();
+        int detailNo = 1;
+        for (OrderLine line : lines) {
+            BigDecimal qty = line.getQuantity() == null ? BigDecimal.ONE : line.getQuantity();
+            BigDecimal realPrice = line.getUnitPrice();
+            if (realPrice == null && line.getAmount() != null && qty.compareTo(BigDecimal.ZERO) > 0) {
+                realPrice = line.getAmount().divide(qty, 2, RoundingMode.HALF_UP);
+            }
+            if (realPrice == null) {
+                realPrice = BigDecimal.ZERO;
+            }
+            BigDecimal linePay = line.getAmount();
+            if (linePay == null) {
+                linePay = realPrice.multiply(qty);
+            }
+            BigDecimal freight = line.getFreight() == null ? BigDecimal.ZERO : line.getFreight();
+            postAmount = postAmount.add(freight);
+            payAmount = payAmount.add(linePay);
+
+            Map<String, Object> goods = new LinkedHashMap<>();
+            String code = nullToEmpty(line.getGoodsCode());
+            String goodsName = StringUtils.hasText(line.getProductName()) ? line.getProductName().trim() : code;
+            goods.put("platformGoodsCode", code);
+            goods.put("platformGoodsName", goodsName);
+            goods.put("goodsPlatformCode", code);
+            goods.put("quantity", qty);
+            goods.put("price", realPrice);
+            goods.put("realPrice", realPrice);
+            if (StringUtils.hasText(line.getGoodsSpec())) {
+                goods.put("platformGoodsSpecs", line.getGoodsSpec());
+            }
+            goods.put("platformRefundStatus", "0");
+            goods.put("payAmount", linePay);
+            goods.put("orderAmount", realPrice.multiply(qty));
+            goods.put("postAmount", freight);
+            goods.put("externalDetailNo", tradeNo + "-" + detailNo++);
+            goodsList.add(goods);
+        }
+
+        String mobile = nullToEmpty(head.getReceiverMobile());
+        String phone = firstNonBlank(head.getReceiverPhone(), mobile);
+        if (!StringUtils.hasText(mobile)) {
+            mobile = phone;
+        }
+        String address = StringUtils.hasText(head.getDetailAddress())
+                ? head.getDetailAddress()
+                : (StringUtils.hasText(head.getFullAddress()) ? head.getFullAddress() : head.getRawAddress());
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("shopId", shopId);
         body.put("tradeNo", tradeNo);
         body.put("platformTradeStatus", "02");
         body.put("platformRefundStatus", "0");
-        body.put("orderTypeCode", "3");
-        body.put("postAmount", BigDecimal.ZERO);
+        body.put("orderTypeCode", "5".equals(payType) ? "1" : ("3".equals(payType) ? "3" : "2"));
+        body.put("postAmount", postAmount);
         body.put("payAmount", payAmount);
-        body.put("receiverProvince", nullToEmpty(line.getProvince()));
-        body.put("receiverCity", nullToEmpty(line.getCity()));
-        body.put("receiverDistrict", nullToEmpty(line.getDistrict()));
-        body.put("receiverAddress", StringUtils.hasText(line.getDetailAddress())
-                ? line.getDetailAddress()
-                : (StringUtils.hasText(line.getFullAddress()) ? line.getFullAddress() : line.getRawAddress()));
-        body.put("receiverName", nullToEmpty(line.getReceiverName()));
-        body.put("receiverMobile", nullToEmpty(line.getReceiverMobile()));
-        body.put("receiverPhone", nullToEmpty(line.getReceiverMobile()));
-        body.put("sendMobile", firstNonBlank(line.getSenderMobile(), "4000005181"));
-        body.put("sendName", nullToEmpty(line.getSenderName()));
-        body.put("payTime", payTime);
-        body.put("buyerNick", firstNonBlank(batch.getMemberMobile(), line.getSenderMobile()));
-        body.put("sellerMessage", nullToEmpty(line.getRemark()));
-        if (StringUtils.hasText(batch.getSalesperson())) {
-            body.put("salesperson", batch.getSalesperson());
+        body.put("receiverProvince", nullToEmpty(head.getProvince()));
+        body.put("receiverCity", nullToEmpty(head.getCity()));
+        body.put("receiverDistrict", nullToEmpty(head.getDistrict()));
+        body.put("receiverAddress", nullToEmpty(address));
+        body.put("receiverName", nullToEmpty(head.getReceiverName()));
+        body.put("receiverMobile", mobile);
+        body.put("receiverPhone", phone);
+        body.put("sendName", firstNonBlank(head.getMemberName(), head.getSenderName()));
+        body.put("sendMobile", firstNonBlank(head.getSenderMobile(), "4000005181"));
+        body.put("ordersGoods", goodsList);
+        body.put("buyerNick", firstNonBlank(head.getBuyerNick(), batch.getMemberMobile()));
+        body.put("sellerMessage", sellerMessage(head, batch));
+        if (StringUtils.hasText(head.getMemberName()) || StringUtils.hasText(batch.getMemberName())) {
+            body.put("vipName", firstNonBlank(head.getMemberName(), batch.getMemberName()));
         }
-
-        Map<String, Object> goods = new LinkedHashMap<>();
-        String code = nullToEmpty(line.getGoodsCode());
-        String goodsName = StringUtils.hasText(line.getProductName()) ? line.getProductName().trim() : code;
-        goods.put("platformGoodsCode", code);
-        goods.put("platformGoodsName", goodsName);
-        goods.put("goodsPlatformCode", code);
-        goods.put("quantity", qty);
-        goods.put("price", price);
-        goods.put("realPrice", price);
-        if (StringUtils.hasText(line.getGoodsSpec())) {
-            goods.put("platformGoodsSpecs", line.getGoodsSpec());
+        if (StringUtils.hasText(head.getBuyerNick())) {
+            body.put("vipNo", head.getBuyerNick());
         }
-        goods.put("payAmount", payAmount);
-        goods.put("platformRefundStatus", "0");
-        body.put("ordersGoods", List.of(goods));
         body.put("payDate", payTime);
+        body.put("presellType", "0");
+        body.put("orderMark", "0");
+        body.put("markLevel", "0");
+
         Map<String, Object> pay = new LinkedHashMap<>();
-        pay.put("payTypeCode", "3");
+        pay.put("payTypeCode", payType);
         pay.put("payTime", payTime);
+        pay.put("payNo", tradeNo);
         body.put("ordersPay", List.of(pay));
+
+        Map<String, Object> invoice = invoiceOf(head);
+        if (invoice != null) {
+            body.put("ordersInvoice", List.of(invoice));
+        }
         return body;
+    }
+
+    private static String sellerMessage(OrderLine line, OrderBatch batch) {
+        StringBuilder sb = new StringBuilder();
+        if (StringUtils.hasText(line.getRemark())) {
+            sb.append(line.getRemark().trim());
+        }
+        if (StringUtils.hasText(line.getSystemRemark())) {
+            if (!sb.isEmpty()) {
+                sb.append("；");
+            }
+            sb.append(line.getSystemRemark().trim());
+        }
+        String salesperson = firstNonBlank(line.getSalesperson(), batch.getSalesperson());
+        if (StringUtils.hasText(salesperson)) {
+            if (!sb.isEmpty()) {
+                sb.append("；");
+            }
+            sb.append("营业员：").append(salesperson.trim());
+        }
+        return sb.toString();
+    }
+
+    private static String payTypeCode(String method) {
+        String s = method == null ? "" : method.replaceAll("\\s+", "");
+        if (s.contains("支付宝")) {
+            return "1";
+        }
+        if (s.contains("微信")) {
+            return "2";
+        }
+        if (s.contains("在线")) {
+            return "4";
+        }
+        if (s.contains("代收") || s.contains("货到付款")) {
+            return "5";
+        }
+        return "3";
+    }
+
+    private static Map<String, Object> invoiceOf(OrderLine line) {
+        if (!StringUtils.hasText(line.getInvoiceType()) && !StringUtils.hasText(line.getInvoiceKind())
+                && !StringUtils.hasText(line.getInvoiceTitle())) {
+            return null;
+        }
+        Map<String, Object> invoice = new LinkedHashMap<>();
+        invoice.put("invoiceKind", invoiceKindCode(line.getInvoiceKind(), line.getInvoiceType()));
+        invoice.put("invoiceTitleKind", invoiceTitleKindCode(line.getInvoiceTitleType(), line.getTaxpayerNumber()));
+        invoice.put("invoiceTitleType", invoiceTitleTypeCode(line.getInvoiceType()));
+        if (StringUtils.hasText(line.getInvoiceTitle())) {
+            invoice.put("invoiceTitle", line.getInvoiceTitle());
+        }
+        if (StringUtils.hasText(line.getTaxpayerNumber())) {
+            invoice.put("taxpayerNumber", line.getTaxpayerNumber());
+        }
+        if (line.getInvoiceAmount() != null) {
+            invoice.put("invoiceAmount", line.getInvoiceAmount());
+        }
+        return invoice;
+    }
+
+    private static String invoiceKindCode(String kind, String type) {
+        String s = (kind == null ? "" : kind) + (type == null ? "" : type);
+        if (s.contains("专用") || "1".equals(kind)) {
+            return "1";
+        }
+        return "2";
+    }
+
+    private static String invoiceTitleKindCode(String titleType, String taxNo) {
+        String s = titleType == null ? "" : titleType;
+        if (s.contains("企业") || "2".equals(s) || StringUtils.hasText(taxNo)) {
+            return "2";
+        }
+        return "1";
+    }
+
+    private static String invoiceTitleTypeCode(String type) {
+        String s = type == null ? "" : type;
+        if (s.contains("纸质") || "1".equals(s)) {
+            return "1";
+        }
+        return "2";
     }
 
     private volatile Long cachedShopId;
@@ -320,19 +480,28 @@ public class OrderErpImportService {
     }
 
     private static String normalizePayTime(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return LocalDateTime.now().format(PAY_FMT);
+        }
         String s = raw.replace("：", ":").trim();
         if (s.matches("\\d{1,2}:\\d{2}(/\\d{1,2}:\\d{2})?")) {
             String first = s.split("/")[0].trim();
             return LocalDateTime.now().toLocalDate() + " " + (first.length() == 4 ? "0" + first : first) + ":00";
+        }
+        if (s.matches("\\d{4}-\\d{1,2}-\\d{1,2} \\d{1,2}:\\d{2}")) {
+            return s + ":00";
+        }
+        if (s.matches("\\d{4}-\\d{1,2}-\\d{1,2}")) {
+            return s + " 00:00:00";
         }
         return s;
     }
 
     private static String firstNonBlank(String a, String b) {
         if (StringUtils.hasText(a)) {
-            return a;
+            return a.trim();
         }
-        return b == null ? "" : b;
+        return b == null ? "" : b.trim();
     }
 
     private static String nullToEmpty(String s) {

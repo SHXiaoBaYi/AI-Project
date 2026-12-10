@@ -16,6 +16,23 @@ public class OrderLine {
     private String senderMobile = "";
     private String receiverName = "";
     private String receiverMobile = "";
+    /** 收件人电话，对应 ERP 表「收件人电话」。 */
+    private String receiverPhone = "";
+    /** 买家昵称，对应 ERP 表「买家昵称」。 */
+    private String buyerNick = "";
+    /** 会员名称，对应 ERP 表「会员名称」。 */
+    private String memberName = "";
+    private String payTime = "";
+    private String payMethod = "";
+    private BigDecimal freight;
+    private String systemRemark = "";
+    private String salesperson = "";
+    private String invoiceType = "";
+    private String invoiceKind = "";
+    private String invoiceTitleType = "";
+    private String invoiceTitle = "";
+    private String taxpayerNumber = "";
+    private BigDecimal invoiceAmount;
     private String rawAddress = "";
     private String province = "";
     private String city = "";
@@ -88,6 +105,118 @@ public class OrderLine {
 
     public void setReceiverMobile(String receiverMobile) {
         this.receiverMobile = receiverMobile == null ? "" : receiverMobile;
+    }
+
+    public String getReceiverPhone() {
+        return receiverPhone;
+    }
+
+    public void setReceiverPhone(String receiverPhone) {
+        this.receiverPhone = receiverPhone == null ? "" : receiverPhone;
+    }
+
+    public String getBuyerNick() {
+        return buyerNick;
+    }
+
+    public void setBuyerNick(String buyerNick) {
+        this.buyerNick = buyerNick == null ? "" : buyerNick;
+    }
+
+    public String getMemberName() {
+        return memberName;
+    }
+
+    public void setMemberName(String memberName) {
+        this.memberName = memberName == null ? "" : memberName;
+    }
+
+    public String getPayTime() {
+        return payTime;
+    }
+
+    public void setPayTime(String payTime) {
+        this.payTime = payTime == null ? "" : payTime;
+    }
+
+    public String getPayMethod() {
+        return payMethod;
+    }
+
+    public void setPayMethod(String payMethod) {
+        this.payMethod = payMethod == null ? "" : payMethod;
+    }
+
+    public BigDecimal getFreight() {
+        return freight;
+    }
+
+    public void setFreight(BigDecimal freight) {
+        this.freight = freight;
+    }
+
+    public String getSystemRemark() {
+        return systemRemark;
+    }
+
+    public void setSystemRemark(String systemRemark) {
+        this.systemRemark = systemRemark == null ? "" : systemRemark;
+    }
+
+    public String getSalesperson() {
+        return salesperson;
+    }
+
+    public void setSalesperson(String salesperson) {
+        this.salesperson = salesperson == null ? "" : salesperson;
+    }
+
+    public String getInvoiceType() {
+        return invoiceType;
+    }
+
+    public void setInvoiceType(String invoiceType) {
+        this.invoiceType = invoiceType == null ? "" : invoiceType;
+    }
+
+    public String getInvoiceKind() {
+        return invoiceKind;
+    }
+
+    public void setInvoiceKind(String invoiceKind) {
+        this.invoiceKind = invoiceKind == null ? "" : invoiceKind;
+    }
+
+    public String getInvoiceTitleType() {
+        return invoiceTitleType;
+    }
+
+    public void setInvoiceTitleType(String invoiceTitleType) {
+        this.invoiceTitleType = invoiceTitleType == null ? "" : invoiceTitleType;
+    }
+
+    public String getInvoiceTitle() {
+        return invoiceTitle;
+    }
+
+    public void setInvoiceTitle(String invoiceTitle) {
+        this.invoiceTitle = invoiceTitle == null ? "" : invoiceTitle;
+    }
+
+    public String getTaxpayerNumber() {
+        return taxpayerNumber;
+    }
+
+    public void setTaxpayerNumber(String taxpayerNumber) {
+        this.taxpayerNumber = taxpayerNumber == null ? "" : taxpayerNumber;
+    }
+
+    public BigDecimal getInvoiceAmount() {
+        return invoiceAmount;
+    }
+
+    public void setInvoiceAmount(BigDecimal invoiceAmount) {
+        this.invoiceAmount = invoiceAmount;
     }
 
     public String getRawAddress() {
