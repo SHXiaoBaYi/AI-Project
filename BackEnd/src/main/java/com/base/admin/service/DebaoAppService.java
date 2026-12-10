@@ -23,7 +23,8 @@ public class DebaoAppService {
 
     private final JdbcTemplate jdbc;
 
-    public record Stored(String clientId, String clientSecret, String randomNumber, String gatewayEnv, Integer enabled) {
+    public record Stored(String clientId, String clientSecret, String randomNumber, String gatewayEnv,
+                         Integer enabled, Long shopId) {
     }
 
     public DebaoAppVO get() {
@@ -104,19 +105,41 @@ public class DebaoAppService {
     private Stored loadStored() {
         try {
             return jdbc.query("""
-                    SELECT client_id, client_secret, random_number, gateway_env, enabled
+                    SELECT client_id, client_secret, random_number, gateway_env, enabled, shop_id
                       FROM sys_debao_app
                      WHERE id = 1 AND is_active = 1
-                    """, rs -> rs.next() ? new Stored(
-                    rs.getString("client_id"),
-                    rs.getString("client_secret"),
-                    rs.getString("random_number"),
-                    rs.getString("gateway_env"),
-                    rs.getInt("enabled")) : null);
+                    """, rs -> {
+                if (!rs.next()) {
+                    return null;
+                }
+                long shop = rs.getLong("shop_id");
+                Long shopId = rs.wasNull() ? null : shop;
+                return new Stored(
+                        rs.getString("client_id"),
+                        rs.getString("client_secret"),
+                        rs.getString("random_number"),
+                        rs.getString("gateway_env"),
+                        rs.getInt("enabled"),
+                        shopId);
+            });
         } catch (Exception e) {
-            // 表还没建好时（首次启动 migrator 顺序问题）按未配置处理
-            log.warn("读取企得宝配置失败，按未配置处理：{}", e.getMessage());
-            return null;
+            // shop_id 列尚未迁移时回退旧查询
+            try {
+                return jdbc.query("""
+                        SELECT client_id, client_secret, random_number, gateway_env, enabled
+                          FROM sys_debao_app
+                         WHERE id = 1 AND is_active = 1
+                        """, rs -> rs.next() ? new Stored(
+                        rs.getString("client_id"),
+                        rs.getString("client_secret"),
+                        rs.getString("random_number"),
+                        rs.getString("gateway_env"),
+                        rs.getInt("enabled"),
+                        null) : null);
+            } catch (Exception ex) {
+                log.warn("读取企得宝配置失败，按未配置处理：{}", ex.getMessage());
+                return null;
+            }
         }
     }
 

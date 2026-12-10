@@ -192,6 +192,17 @@ dingtalk:
     # 机器人 Stream 入站（单聊 → 日程助手）。后端需常驻出网；本地调试可设 false
     stream-enabled: ${DINGTALK_ROBOT_STREAM_ENABLED:true}
 
+# 小灵通导单：主动拉群消息（销售粘贴无需 @；Stream 收不到未 @ 消息）
+robot:
+  order-import:
+    chat-pull-enabled: ${ROBOT_ORDER_CHAT_PULL_ENABLED:true}
+    chat-pull-command: ${ROBOT_ORDER_CHAT_PULL_COMMAND:dws}
+    chat-pull-profile: ${ROBOT_ORDER_CHAT_PULL_PROFILE:}
+    chat-pull-page-limit: ${ROBOT_ORDER_CHAT_PULL_PAGE_LIMIT:80}
+    chat-pull-timeout-seconds: ${ROBOT_ORDER_CHAT_PULL_TIMEOUT_SECONDS:120}
+    # 企得宝自建店 shopId（导入ERP 必填；也可写库表 sys_debao_app.shop_id）
+    # debao-shop-id: 123456
+
 # 演示数据已清空。保持 false，避免启动时再把测试数据刷回去。
 demo:
   seed: false

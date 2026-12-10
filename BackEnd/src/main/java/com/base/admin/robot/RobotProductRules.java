@@ -43,13 +43,18 @@ public final class RobotProductRules {
     public static final String STATE_WAIT_URL = "WAIT_URL";
     public static final String STATE_WAIT_MORE = "WAIT_MORE";
     public static final String STATE_WAIT_ORDER = "WAIT_ORDER";
+    /** 导入 ERP 前等待用户确认 */
+    public static final String STATE_WAIT_ERP_CONFIRM = "WAIT_ERP_CONFIRM";
 
     public static final String INTENT_CALENDAR_FREEBUSY = "calendar.freebusy";
     public static final String INTENT_LINK_ADD = "link_monitor.add";
     public static final String INTENT_LINK_LIST = "link_monitor.list";
     public static final String INTENT_LINK_ABNORMAL = "link_monitor.abnormal";
     public static final String INTENT_LINK_DELETE = "link_monitor.delete";
+    /** 生成发货单（原「导单」） */
     public static final String INTENT_ORDER_IMPORT = "order.import";
+    /** 把确认后的发货单写入企得宝 */
+    public static final String INTENT_ORDER_ERP = "order.erp_import";
     public static final String INTENT_HELP = "robot.help";
 
     public static final String CMD_LM_DEL_PREFIX = "__robot_lm_del__:";

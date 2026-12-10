@@ -170,6 +170,20 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                   ADD COLUMN session_webhook_expire_at DATETIME NULL COMMENT 'sessionWebhook 过期时间'
                   AFTER session_webhook
                 """);
+        ensureColumn("robot_group_profile", "joined_at", """
+                ALTER TABLE robot_group_profile
+                  ADD COLUMN joined_at DATETIME NULL COMMENT '机器人首次进群/建档时间（导单窗口兜底）'
+                  AFTER session_webhook_expire_at
+                """);
+        try {
+            jdbc.update("""
+                    UPDATE robot_group_profile
+                       SET joined_at = create_time
+                     WHERE joined_at IS NULL AND create_time IS NOT NULL
+                    """);
+        } catch (Exception ignored) {
+            // best-effort backfill
+        }
         jdbc.execute("""
                 CREATE TABLE IF NOT EXISTS ops_link_monitor_probe_cookie (
                   id              TINYINT      NOT NULL DEFAULT 1,
@@ -224,6 +238,28 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                   PRIMARY KEY (id),
                   KEY idx_robot_order_rule_time (enabled, collect_time, is_active)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单汇总规则（可多条）'
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_inbox (
+                  id                   BIGINT        NOT NULL AUTO_INCREMENT,
+                  open_conversation_id VARCHAR(128)  NOT NULL,
+                  staff_id             VARCHAR(64)   NOT NULL DEFAULT '',
+                  content              MEDIUMTEXT    NOT NULL,
+                  consumed             TINYINT       NOT NULL DEFAULT 0 COMMENT '0未汇总 1已汇总',
+                  create_time          DATETIME      DEFAULT CURRENT_TIMESTAMP,
+                  is_active            TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  KEY idx_robot_order_inbox_cid (open_conversation_id, consumed, create_time)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='群内订单文本收录（待导单汇总）'
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_group_state (
+                  open_conversation_id VARCHAR(128)  NOT NULL,
+                  last_success_at      DATETIME      NULL COMMENT '本日上次导单成功时间',
+                  last_success_msg     VARCHAR(500)  DEFAULT '',
+                  is_active            TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (open_conversation_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单群状态（汇总窗口起点）'
                 """);
         seedOrderImportConfig();
     }
@@ -295,7 +331,8 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 "目前监控的笔记是否有异常;监控的链接哪些有异常;监控有没有问题",
                 "linkMonitorHandler", 1, 1, 26);
         upsertIntent("link_monitor.delete", "删除链接监控", 1, "删掉监控链接;取消监控", "linkMonitorHandler", 1, 1, 30);
-        upsertIntent("order.import", "导单/生成导入表", 1, "导单;导入订单;生成导入表", "orderImportHandler", 1, 0, 15);
+        upsertIntent("order.import", "生成发货单", 1, "生成发货单;发货单;导单", "orderImportHandler", 1, 0, 15);
+        upsertIntent("order.erp_import", "导入ERP", 1, "导入ERP;导入企得宝;确认导入ERP", "orderErpImportHandler", 1, 0, 16);
         upsertIntent("robot.help", "帮助/菜单", 1, "你能做什么;帮助;菜单", "helpHandler", 1, 1, 1);
     }
 

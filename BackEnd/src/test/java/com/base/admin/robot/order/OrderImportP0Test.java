@@ -1,15 +1,21 @@
 package com.base.admin.robot.order;
 
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * P0：杨继军双地址样例 + 地址引擎 OK/FIXED/BLOCK；仅拆字段出表，不调企得宝商品接口。
+ * P0：杨继军双地址样例 + 地址引擎 OK/FIXED/BLOCK；模板样式出表；冷鲜分流。
  */
 class OrderImportP0Test {
 
@@ -28,6 +34,18 @@ class OrderImportP0Test {
 
             款已付：16:18/16：19
             积分到：13970080919
+            营业员：小雪
+            """;
+
+    private static final String COLD_SAMPLE = """
+            发件人：测试4000005181
+            收件人1：张三13800138000
+            地址：海南省-海口市-秀英区滨海大道102号居然之家7楼
+            产品：
+            大号泡沫箱装肉品 1件
+
+            款已付：10:00
+            积分到：4000005181
             营业员：小雪
             """;
 
@@ -84,7 +102,6 @@ class OrderImportP0Test {
         engine.enrich(blockNoDistrict);
         assertEquals(OrderAddressStatus.BLOCK, blockNoDistrict.getAddressStatus());
 
-        // 缺区但市+已知地标可唯一补全 → FIXED
         OrderLine fixedByLandmark = new OrderLine();
         fixedByLandmark.setRawAddress("江西省-南昌市紫金城9幢1单元903室");
         engine.enrich(fixedByLandmark);
@@ -122,17 +139,53 @@ class OrderImportP0Test {
     }
 
     @Test
-    void yangSampleGeneratesSheetsAndImportableRows() throws Exception {
+    void yangSampleGeneratesTemplateStyledSheets() throws Exception {
         OrderImportService service = newService();
         OrderImportService.GeneratedFiles files = service.generateFromText(YANG_SAMPLE);
         assertEquals(2, files.batch().getLines().size());
         assertEquals(2, files.batch().importableCount());
         assertEquals(0, files.batch().blockedCount());
         assertTrue(files.shipSheet().length > 100);
-        assertTrue(files.reviewSheet().length > 100);
-        assertTrue(files.erpSheet().length > 100);
+        assertTrue(files.hasBoutique());
+        assertFalse(files.hasCold());
+        assertTrue(files.boutiqueErp().length > 100);
+        assertEquals(0, files.coldErp().length);
         assertTrue(files.summaryMarkdown().contains("可导入"));
-        assertTrue(files.summaryMarkdown().contains("留空"));
+        assertTrue(files.summaryMarkdown().contains("主动拉取") || files.summaryMarkdown().contains("导单"));
+
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(files.shipSheet()))) {
+            assertEquals(1, wb.getNumberOfSheets());
+            Sheet sheet = wb.getSheet("Sheet3");
+            assertTrue(sheet != null);
+            assertTrue(sheet.getNumMergedRegions() >= 1);
+            assertEquals("序号", sheet.getRow(1).getCell(0).getStringCellValue());
+        }
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(files.boutiqueErp()))) {
+            Sheet sheet = wb.getSheet("导入模板");
+            assertTrue(sheet != null);
+            assertEquals("交易单号", sheet.getRow(0).getCell(0).getStringCellValue());
+            assertTrue(sheet.getLastRowNum() >= 2);
+        }
+    }
+
+    @Test
+    void coldFreshExportsThirdFile() throws Exception {
+        OrderImportService service = newService();
+        OrderImportService.GeneratedFiles files = service.generateFromText(COLD_SAMPLE);
+        assertTrue(files.hasCold());
+        assertFalse(files.hasBoutique());
+        assertTrue(files.coldErp().length > 100);
+        assertEquals(0, files.boutiqueErp().length);
+        assertTrue(files.summaryMarkdown().contains("冷鲜"));
+    }
+
+    @Test
+    void mergeMultipleTextsKeepsAllLines() throws Exception {
+        OrderImportService service = newService();
+        OrderImportService.GeneratedFiles files = service.generateFromTexts(List.of(YANG_SAMPLE, COLD_SAMPLE));
+        assertEquals(3, files.batch().getLines().size());
+        assertTrue(files.hasBoutique());
+        assertTrue(files.hasCold());
     }
 
     @Test
@@ -149,6 +202,17 @@ class OrderImportP0Test {
         assertEquals(2, newService().generateFromText(cleaned).batch().getLines().size());
     }
 
+    @Test
+    void productClassifierDetectsColdFresh() {
+        OrderProductClassifier clf = new OrderProductClassifier();
+        OrderLine cold = new OrderLine();
+        cold.setProductName("大号泡沫箱装肉品");
+        assertTrue(clf.isColdFresh(cold));
+        OrderLine boutique = new OrderLine();
+        boutique.setProductName("冰碴驹俐全羊");
+        assertFalse(clf.isColdFresh(boutique));
+    }
+
     private static OrderImportService newService() {
         OrderImportConfigService config = new OrderImportConfigService(null) {
             @Override
@@ -156,11 +220,47 @@ class OrderImportP0Test {
                 return "提示：群名含「下单」的下单群，每天 16:00 会统一复查";
             }
         };
+        OrderTextParser parser = new OrderTextParser();
+        OrderGroupChatPullService pull = new OrderGroupChatPullService(
+                new OrderImportProperties(), parser, new com.fasterxml.jackson.databind.ObjectMapper());
         return new OrderImportService(
-                new OrderTextParser(),
+                parser,
                 new OrderShipSheetParser(),
                 new OrderAddressEngine(),
                 new OrderExcelWriter(),
-                config);
+                new OrderProductClassifier(),
+                config,
+                new OrderInboxService(null, parser, pull) {
+                    @Override
+                    public WindowLoad loadWindowTexts(String openConversationId) {
+                        return new WindowLoad(List.of(), java.time.LocalDateTime.now().minusHours(1),
+                                "unit-test", true);
+                    }
+
+                    @Override
+                    public void collect(String openConversationId, String staffId, String content) {
+                        // no-op for unit test
+                    }
+
+                    @Override
+                    public void markSuccess(String openConversationId, String message) {
+                        // no-op
+                    }
+                });
+    }
+
+    @Test
+    void groupChatPullExtractsOrderBlocksFromJson() {
+        OrderGroupChatPullService pull = new OrderGroupChatPullService(
+                new OrderImportProperties(), new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper());
+        String json = """
+                {"messages":[
+                  {"text":"你好"},
+                  {"text":"发件人：甲13900000000\\n收件人1：乙13800000000\\n地址：浙江省杭州市萧山区瓜沥镇党山路182号\\n产品：\\n全羊 1件"},
+                  {"content":{"content":"发件人：丙13700000000\\n收件人1：丁13600000000\\n地址：江西省南昌市东湖区紫金城9幢1单元903室\\n产品：\\n全羊 1件"}}
+                ]}
+                """;
+        List<String> texts = pull.extractOrderTexts(json);
+        assertEquals(2, texts.size());
     }
 }

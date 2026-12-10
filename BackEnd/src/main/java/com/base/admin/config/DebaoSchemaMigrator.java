@@ -44,6 +44,11 @@ public class DebaoSchemaMigrator implements ApplicationRunner {
                     """);
             log.info("已创建空的企得宝配置，请到「系统管理 → 企得宝开放平台」填写凭证");
         }
+        ensureColumn("sys_debao_app", "shop_id", """
+                ALTER TABLE sys_debao_app
+                  ADD COLUMN shop_id BIGINT NULL COMMENT '默认自建店 shopId（orders.save）'
+                  AFTER enabled
+                """);
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.SYSTEM_EXT, 282, "企得宝开放平台", 1, 9,
                 "debao", "system/debao/index", "C", "system:debao:list", "ShopOutlined",
                 "保存企得宝 client_id / client_secret / random_number，online-kf 调试页共用");
@@ -54,5 +59,15 @@ public class DebaoSchemaMigrator implements ApplicationRunner {
                 SELECT 1, menu_id, 1 FROM sys_menu WHERE menu_id IN (282, 283)
                 """);
         log.info("企得宝配置表与菜单已同步");
+    }
+
+    private void ensureColumn(String table, String column, String ddl) {
+        Integer cnt = jdbc.queryForObject("""
+                SELECT COUNT(1) FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+                """, Integer.class, table, column);
+        if (cnt == null || cnt == 0) {
+            jdbc.execute(ddl);
+        }
     }
 }

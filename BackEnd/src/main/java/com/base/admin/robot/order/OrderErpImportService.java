@@ -1,0 +1,224 @@
+package com.base.admin.robot.order;
+
+import com.base.admin.service.DebaoAppService;
+import com.base.admin.service.DebaoPopClient;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 将确认后的发货单（可导入行）写入企得宝 {@code foonsu.erp.orders.save}。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class OrderErpImportService {
+
+    private static final DateTimeFormatter PAY_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
+
+    private final OrderImportService orderImportService;
+    private final DebaoAppService debaoAppService;
+    private final DebaoPopClient debaoPopClient;
+    private final OrderImportProperties properties;
+    private final OrderProductClassifier productClassifier;
+
+    public record Preview(OrderBatch batch, int importable, int missingCode, Long shopId, String summary) {
+    }
+
+    public record ImportResult(int success, int failed, List<String> details, String summary) {
+    }
+
+    public Preview previewForGroup(String openConversationId) throws Exception {
+        OrderImportService.GeneratedFiles files = orderImportService.generateForGroupWindow(openConversationId);
+        OrderBatch batch = files.batch();
+        int importable = 0;
+        int missingCode = 0;
+        for (OrderLine line : batch.getLines()) {
+            if (!line.importable()) {
+                continue;
+            }
+            importable++;
+            if (!StringUtils.hasText(line.getGoodsCode())) {
+                missingCode++;
+            }
+        }
+        Long shopId = resolveShopId();
+        StringBuilder sb = new StringBuilder();
+        sb.append("### 导入 ERP 预览\n\n");
+        sb.append("- 窗口内总行：").append(batch.getLines().size()).append("\n");
+        sb.append("- 可导入行（地址 OK/FIXED）：").append(importable).append("\n");
+        sb.append("- 缺商品编码：").append(missingCode).append("\n");
+        sb.append("- 店铺 shopId：").append(shopId == null ? "未配置" : shopId).append("\n");
+        sb.append("\n将按「确认好的发货单」口径：仅上传可导入行到企得宝（自建店）。\n");
+        if (shopId == null) {
+            sb.append("\n**请先配置 shopId**：`robot.order-import.debao-shop-id` 或 `sys_debao_app.shop_id`。\n");
+        }
+        if (missingCode > 0) {
+            sb.append("\n**有行缺少商品编码**，企得宝可能拒单；请先在发货单/ERP 表补编码后再导入。\n");
+        }
+        sb.append("\n确认无误请回复：**确认导入ERP**\n取消请回复：取消\n");
+        return new Preview(batch, importable, missingCode, shopId, sb.toString());
+    }
+
+    public ImportResult importBatch(OrderBatch batch) {
+        DebaoAppService.Stored stored = debaoAppService.requireStored();
+        Long shopId = resolveShopId(stored);
+        if (shopId == null) {
+            return new ImportResult(0, 0, List.of(),
+                    "未配置企得宝 shopId，无法导入。请配置 robot.order-import.debao-shop-id 或 sys_debao_app.shop_id。");
+        }
+        String payTime = StringUtils.hasText(batch.getPayTime())
+                ? normalizePayTime(batch.getPayTime())
+                : LocalDateTime.now().format(PAY_FMT);
+        String day = LocalDateTime.now().format(DAY);
+        int seq = 1;
+        int ok = 0;
+        int fail = 0;
+        List<String> details = new ArrayList<>();
+        for (OrderLine line : batch.getLines()) {
+            if (!line.importable()) {
+                continue;
+            }
+            String prefix = productClassifier.isColdFresh(line) ? "XLTSF" : "XLTB";
+            String tradeNo = prefix + day + String.format("%04d", seq++);
+            try {
+                Map<String, Object> body = buildOrderBody(shopId, tradeNo, batch, line, payTime);
+                DebaoPopClient.OrderSaveResult r = debaoPopClient.saveOrder(stored, body);
+                if (r.success()) {
+                    ok++;
+                    details.add("✓ " + tradeNo + " " + nullToEmpty(line.getReceiverName())
+                            + (StringUtils.hasText(r.orderNo()) ? (" → " + r.orderNo()) : ""));
+                } else {
+                    fail++;
+                    details.add("✗ " + tradeNo + " " + nullToEmpty(line.getReceiverName())
+                            + "：" + nullToEmpty(r.message()));
+                }
+            } catch (Exception ex) {
+                fail++;
+                details.add("✗ " + tradeNo + " " + nullToEmpty(line.getReceiverName())
+                        + "：" + (ex.getMessage() == null ? "失败" : ex.getMessage()));
+                log.warn("orders.save failed tradeNo={}: {}", tradeNo, ex.getMessage());
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("### 导入 ERP 结果\n\n");
+        sb.append("- 成功：").append(ok).append("\n");
+        sb.append("- 失败：").append(fail).append("\n");
+        sb.append("\n说明：上传成功后仍需店铺自动下单或在企得宝审核页拉单；本接口不替代 ERP 内审单推仓。\n");
+        if (!details.isEmpty()) {
+            sb.append("\n明细：\n");
+            int shown = 0;
+            for (String d : details) {
+                sb.append("- ").append(d).append("\n");
+                if (++shown >= 30) {
+                    sb.append("- …其余省略\n");
+                    break;
+                }
+            }
+        }
+        return new ImportResult(ok, fail, details, sb.toString());
+    }
+
+    private Map<String, Object> buildOrderBody(Long shopId, String tradeNo, OrderBatch batch,
+                                              OrderLine line, String payTime) {
+        BigDecimal qty = line.getQuantity() == null ? BigDecimal.ONE : line.getQuantity();
+        BigDecimal price = line.getUnitPrice();
+        if (price == null && line.getAmount() != null && qty.compareTo(BigDecimal.ZERO) > 0) {
+            price = line.getAmount().divide(qty, 2, RoundingMode.HALF_UP);
+        }
+        if (price == null) {
+            price = BigDecimal.ZERO;
+        }
+        BigDecimal payAmount = line.getAmount();
+        if (payAmount == null) {
+            payAmount = price.multiply(qty);
+        }
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("shopId", shopId);
+        body.put("tradeNo", tradeNo);
+        body.put("platformTradeStatus", "02");
+        body.put("platformRefundStatus", "0");
+        body.put("orderTypeCode", "3");
+        body.put("postAmount", BigDecimal.ZERO);
+        body.put("payAmount", payAmount);
+        body.put("receiverProvince", nullToEmpty(line.getProvince()));
+        body.put("receiverCity", nullToEmpty(line.getCity()));
+        body.put("receiverDistrict", nullToEmpty(line.getDistrict()));
+        body.put("receiverAddress", StringUtils.hasText(line.getDetailAddress())
+                ? line.getDetailAddress()
+                : (StringUtils.hasText(line.getFullAddress()) ? line.getFullAddress() : line.getRawAddress()));
+        body.put("receiverName", nullToEmpty(line.getReceiverName()));
+        body.put("receiverMobile", nullToEmpty(line.getReceiverMobile()));
+        body.put("receiverPhone", nullToEmpty(line.getReceiverMobile()));
+        body.put("sendMobile", firstNonBlank(line.getSenderMobile(), "4000005181"));
+        body.put("sendName", nullToEmpty(line.getSenderName()));
+        body.put("payTime", payTime);
+        body.put("buyerNick", firstNonBlank(batch.getMemberMobile(), line.getSenderMobile()));
+        body.put("sellerMessage", nullToEmpty(line.getRemark()));
+        if (StringUtils.hasText(batch.getSalesperson())) {
+            body.put("salesperson", batch.getSalesperson());
+        }
+
+        Map<String, Object> detail = new LinkedHashMap<>();
+        String code = nullToEmpty(line.getGoodsCode());
+        detail.put("platformGoodsCode", code);
+        detail.put("outerId", code);
+        detail.put("title", nullToEmpty(line.getProductName()));
+        detail.put("num", qty);
+        detail.put("price", price);
+        detail.put("payment", payAmount);
+        body.put("orderDetails", List.of(detail));
+        return body;
+    }
+
+    private Long resolveShopId() {
+        return resolveShopId(null);
+    }
+
+    private Long resolveShopId(DebaoAppService.Stored stored) {
+        if (properties.getDebaoShopId() != null && properties.getDebaoShopId() > 0) {
+            return properties.getDebaoShopId();
+        }
+        DebaoAppService.Stored s = stored;
+        if (s == null) {
+            try {
+                s = debaoAppService.requireStored();
+            } catch (Exception ex) {
+                return null;
+            }
+        }
+        return s.shopId();
+    }
+
+    private static String normalizePayTime(String raw) {
+        String s = raw.replace("：", ":").trim();
+        if (s.matches("\\d{1,2}:\\d{2}(/\\d{1,2}:\\d{2})?")) {
+            String first = s.split("/")[0].trim();
+            return LocalDateTime.now().toLocalDate() + " " + (first.length() == 4 ? "0" + first : first) + ":00";
+        }
+        return s;
+    }
+
+    private static String firstNonBlank(String a, String b) {
+        if (StringUtils.hasText(a)) {
+            return a;
+        }
+        return b == null ? "" : b;
+    }
+
+    private static String nullToEmpty(String s) {
+        return s == null ? "" : s;
+    }
+}

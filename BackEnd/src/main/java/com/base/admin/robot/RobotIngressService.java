@@ -1,6 +1,9 @@
 package com.base.admin.robot;
 
+import com.base.admin.robot.order.OrderErpImportRobotHandler;
 import com.base.admin.robot.order.OrderImportRobotHandler;
+import com.base.admin.robot.order.OrderImportService;
+import com.base.admin.robot.order.OrderInboxService;
 import com.base.admin.service.DingTalkRobotAssistantService;
 import com.dingtalk.open.app.api.models.bot.ChatbotMessage;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +31,9 @@ public class RobotIngressService {
     private final RobotMessageLogService messageLogService;
     private final LinkMonitorRobotHandler linkMonitorRobotHandler;
     private final OrderImportRobotHandler orderImportRobotHandler;
+    private final OrderErpImportRobotHandler orderErpImportRobotHandler;
+    private final OrderImportService orderImportService;
+    private final OrderInboxService orderInboxService;
     private final JdbcTemplate jdbc;
     private final ObjectProvider<DingTalkRobotAssistantService> dingTalkRobotAssistantService;
 
@@ -80,8 +86,12 @@ public class RobotIngressService {
 
         DingTalkRobotAssistantService assistant = dingTalkRobotAssistantService.getObject();
         if (!StringUtils.hasText(text)) {
-            assistant.replyPlain(webhook,
-                    "请发文字。可说：导单 / 查某人闲忙 / 帮我监控一个链接 / 有几个在监控的链接 / 监控哪些有异常 / 删除监控 / 帮助");
+            if ("2".equals(conversationType)) {
+                assistant.replyPlain(webhook, groupCapabilityHint());
+            } else {
+                assistant.replyPlain(webhook,
+                        "请发文字。可说：生成发货单 / 导入ERP / 查某人闲忙 / 帮我监控一个链接 / 帮助");
+            }
             return;
         }
 
@@ -121,6 +131,21 @@ public class RobotIngressService {
         String intent = route.intentCode();
         Long userId = findUserIdByStaff(staffId);
 
+        // 订单正文：收录待汇总，不走闲忙/帮助误触出表
+        if (!RobotProductRules.INTENT_ORDER_IMPORT.equals(intent)
+                && orderImportService.looksLikeOrderText(text)
+                && intentRouter.isIntentEnabled(RobotProductRules.INTENT_ORDER_IMPORT)
+                && StringUtils.hasText(conversationId)) {
+            orderInboxService.collect(conversationId, staffId, text);
+            intent = RobotProductRules.INTENT_ORDER_IMPORT;
+            sessionService.appendTurn(session.sessionKey(), "user", text, intent);
+            RobotReply collected = RobotReply.text("已记下本条。日常粘贴订单无需 @；"
+                    + "需要出表时请 @我 发送「生成发货单」（会主动拉取上次成功至今的群消息）。");
+            sessionService.appendTurn(session.sessionKey(), "assistant",
+                    collected.markdown() == null ? "" : collected.markdown(), intent);
+            return collected;
+        }
+
         sessionService.appendTurn(session.sessionKey(), "user", text, intent);
         // appendTurn 后重新读会话（含历史）
         session = sessionService.get(session.sessionKey());
@@ -130,12 +155,17 @@ public class RobotIngressService {
             if ("cancel".equals(route.utteranceType())) {
                 sessionService.clear(session.sessionKey());
                 reply = RobotReply.text("已退出当前多轮对话。");
+            } else if ("2".equals(conversationType)) {
+                reply = RobotReply.text(groupCapabilityHint());
             } else {
                 reply = helpReply();
             }
         } else if (RobotProductRules.INTENT_ORDER_IMPORT.equals(intent)) {
             reply = orderImportRobotHandler.handle(session, text, route.utteranceType(),
                     conversationType, conversationId, staffId, sessionWebhook);
+        } else if (RobotProductRules.INTENT_ORDER_ERP.equals(intent)) {
+            reply = orderErpImportRobotHandler.handle(session, text, route.utteranceType(),
+                    conversationType, conversationId);
         } else if (RobotProductRules.INTENT_LINK_ADD.equals(intent)) {
             reply = linkMonitorRobotHandler.handleAdd(session, text, route.utteranceType(), staffId, userId);
         } else if (RobotProductRules.INTENT_LINK_LIST.equals(intent)) {
@@ -168,9 +198,26 @@ public class RobotIngressService {
         for (String line : lines) {
             sb.append(line).append("\n");
         }
-        sb.append("\n群里请 @ 我发起；添加链接监控后请点卡片填写（群未 @ 消息钉钉不推送）。")
+        sb.append("\n下单群：粘贴订单无需 @；@我 发「生成发货单」出表，核对后发「导入ERP」写入企得宝。")
+                .append("\n其它能力请 @ 我发起；添加链接监控后请点卡片填写。")
                 .append("群内添加的监控，告警会推回该群。每天 09:30 探测。");
         return RobotReply.text(sb.toString());
+    }
+
+    /** 群里只 @、未说内容时的能力提示。 */
+    private static String groupCapabilityHint() {
+        return """
+                本群可对我说：
+
+                1）生成发货单
+                   汇总「上次生成成功 → 现在」（从未成功则从我进群起）的群内订单，按模板发出发货单 / ERP 精品表（有冷鲜再加冷鲜顺丰表）。
+                   示例：@我 生成发货单
+
+                2）导入ERP
+                   把确认好的发货单对应订单，经企得宝开放接口写入企得宝（需先核对发货单）。
+                   示例：@我 导入ERP → 再回复 确认导入ERP
+
+                群里直接粘贴订单即可，不必每次 @。""";
     }
 
     private static String firstSample(String samples) {
@@ -215,12 +262,14 @@ public class RobotIngressService {
         }
         jdbc.update("""
                 INSERT INTO robot_group_profile
-                  (open_conversation_id, title, enabled, session_webhook, session_webhook_expire_at, is_active)
-                VALUES (?, ?, 1, ?, ?, 1)
+                  (open_conversation_id, title, enabled, session_webhook, session_webhook_expire_at,
+                   joined_at, is_active)
+                VALUES (?, ?, 1, ?, ?, NOW(), 1)
                 ON DUPLICATE KEY UPDATE
                   title = IF(VALUES(title) <> '', VALUES(title), title),
                   session_webhook = IF(VALUES(session_webhook) <> '', VALUES(session_webhook), session_webhook),
                   session_webhook_expire_at = IF(VALUES(session_webhook) <> '', VALUES(session_webhook_expire_at), session_webhook_expire_at),
+                  joined_at = COALESCE(joined_at, create_time, NOW()),
                   update_time = NOW(), is_active = 1
                 """, conversationId, t, wh, expireTs);
     }

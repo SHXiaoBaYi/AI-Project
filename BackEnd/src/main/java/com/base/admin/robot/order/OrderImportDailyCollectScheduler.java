@@ -14,8 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 按「导单配置」多条规则的每日时刻触发：匹配群名关键字并下发统一变更窗口提醒。
- * 群聊全量拉取与变更合并出表在后续对接钉钉会话读能力后补齐。
+ * 按「导单配置」多条规则的每日时刻触发：匹配群名关键字，汇总窗口订单并按模板出表发群。
  */
 @Slf4j
 @Component
@@ -23,6 +22,7 @@ import java.util.Map;
 public class OrderImportDailyCollectScheduler {
 
     private final OrderImportConfigService configService;
+    private final OrderImportRobotHandler orderImportRobotHandler;
     private final ObjectProvider<DingTalkCalendarClient> dingTalkCalendarClient;
 
     /** 每分钟检查是否有规则到点（支持多条、不同时刻）。 */
@@ -49,32 +49,51 @@ public class OrderImportDailyCollectScheduler {
             log.info("order-import rule collect: {}", msg);
             return;
         }
-        int notified = 0;
+        int exported = 0;
+        int empty = 0;
+        int failed = 0;
         StringBuilder detail = new StringBuilder();
         boolean unify = rule.getUnifyChangeEnabled() != null && rule.getUnifyChangeEnabled() == 1;
         for (Map<String, Object> g : groups) {
             String cid = g.get("open_conversation_id") == null ? "" : String.valueOf(g.get("open_conversation_id"));
             String title = g.get("title") == null ? "" : String.valueOf(g.get("title"));
-            if (!StringUtils.hasText(cid) || client == null) {
+            if (!StringUtils.hasText(cid)) {
                 continue;
             }
-            String text = "### 导单统一变更窗口（" + time + "）\n\n"
-                    + "规则：" + nullToEmpty(rule.getRuleName()) + "\n"
-                    + "本群名含「" + keyword + "」，今日汇总窗口已到。\n\n"
-                    + (unify
-                    ? "若今日有已记录导单的后续变更，将统一合并后重新发出最新发货单 / 核对汇总 / ERP 导入表，请以本轮最新附件为准。\n\n"
-                    : "本规则已关闭统一变更出表，仅提醒窗口到点。\n\n")
-                    + "即时导单仍可 @我 并发送「导单」或标准订单文本。";
-            var send = client.sendRobotGroupMarkdown(cid, "导单统一变更", text);
-            if (send.success()) {
-                notified++;
+            if (!unify) {
+                if (client != null) {
+                    String text = "### 导单汇总窗口（" + time + "）\n\n"
+                            + "规则：" + nullToEmpty(rule.getRuleName()) + "\n"
+                            + "本群名含「" + keyword + "」，今日汇总时刻已到。\n\n"
+                            + "本规则已关闭自动出表，仅提醒。需要出表请 @我 发送「生成发货单」"
+                            + "（会主动拉取上次成功至今的群消息）。";
+                    client.sendRobotGroupMarkdown(cid, "发货单提醒", text);
+                }
+                continue;
+            }
+            String result = orderImportRobotHandler.exportGroupWindow(cid);
+            if (result != null && result.startsWith("窗口内无订单")) {
+                empty++;
+                if (client != null) {
+                    client.sendRobotGroupMarkdown(cid, "发货单汇总",
+                            "### 每日发货单汇总（" + time + "）\n\n窗口内未识别到新订单。");
+                }
+            } else if (result != null && result.startsWith("失败")) {
+                failed++;
+                detail.append(title).append('=').append(result).append(';');
             } else {
-                detail.append(title).append('=').append(send.message()).append(';');
+                exported++;
+                if (client != null && StringUtils.hasText(result)) {
+                    // 文件已在 export 内发送；再补一条简讯
+                    client.sendRobotGroupMarkdown(cid, "发货单汇总",
+                            "### 每日发货单汇总（" + time + "）\n\n已按模板发出最新发货单 / ERP 导入表，请以本轮附件为准。"
+                                    + "核对后可 @我 发送「导入ERP」。");
+                }
             }
         }
         String msg = "规则#" + rule.getId() + "「" + keyword + "@" + time + "」匹配群 "
-                + groups.size() + "，已通知 " + notified
-                + (detail.isEmpty() ? "" : ("；失败：" + detail));
+                + groups.size() + "，出表 " + exported + "，空窗 " + empty + "，失败 " + failed
+                + (detail.isEmpty() ? "" : ("；明细：" + detail));
         configService.markRuleRun(rule.getId(), msg);
         log.info("order-import rule collect done: {}", msg);
     }

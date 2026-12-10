@@ -11,6 +11,7 @@ public final class OrderImportConfigDefaults {
     public static final String GROUP_KEYWORD = "下单";
     public static final String DAILY_COLLECT_TIME = "16:00";
     public static final String DEFAULT_RULE_NAME = "默认下单群汇总";
-    public static final String RESULT_HINT = "提示：按「导单配置」中的规则，群名含对应关键字的群会在设定时刻统一复查当日聊天；"
-            + "若已记录的导单信息后续有变更，将合并后重新发出最新发货单/核对/ERP 表，请以该时刻后最新附件为准。";
+    public static final String RESULT_HINT = "提示：按「导单配置」规则，匹配群在设定时刻会主动拉取群消息并汇总"
+            + "「上次成功 → 现在」（从未成功则从机器人进群时间起），按模板发出发货单 / ERP 精品（有冷鲜再加冷鲜顺丰表）；"
+            + "请以该时刻后最新附件为准。群内粘贴订单无需 @；立刻出表请 @「生成发货单」，核对后 @「导入ERP」。";
 }

@@ -54,6 +54,8 @@ public class DebaoPopClient {
     public static final String METHOD_ROUTE_LIST = "foonsu.erp.routeRecord.list";
     /** 系统商品查询（商品信息/组合商品）；文档 pageSize 最大 50，无品名检索条件 */
     public static final String METHOD_SYS_GOODS_LIST = "foonsu.erp.sysGoods.list";
+    public static final String METHOD_ORDERS_SAVE = "foonsu.erp.orders.save";
+    public static final String METHOD_SHOP_INFO = "foonsu.erp.shop.shopInfo";
 
     private static final DateTimeFormatter GATEWAY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     /** 订单查询单页大小（文档上限 500） */
@@ -256,6 +258,52 @@ public class DebaoPopClient {
         vo.setTracedWaybills(traced);
         vo.setElapsedMs(System.currentTimeMillis() - start);
         return vo;
+    }
+
+    /**
+     * 订单上传（仅自建商城店铺）。成功后仍需店铺自动下单或 ERP 审核页拉单。
+     */
+    public OrderSaveResult saveOrder(Stored stored, Map<String, Object> orderBody) {
+        if (stored == null || !StringUtils.hasText(stored.clientId()) || !StringUtils.hasText(stored.clientSecret())) {
+            throw new IllegalArgumentException("企得宝凭证缺失");
+        }
+        if (orderBody == null || orderBody.isEmpty()) {
+            throw new IllegalArgumentException("订单参数为空");
+        }
+        String gateway = "prod".equalsIgnoreCase(stored.gatewayEnv()) ? GATEWAY_PROD : GATEWAY_TEST;
+        CallResult call = call(gateway, stored.clientId().trim(), stored.clientSecret().trim(),
+                DEFAULT_PARTNER_ID, METHOD_ORDERS_SAVE, orderBody);
+        if (call.error() != null) {
+            return OrderSaveResult.fail(call.error(), call.body());
+        }
+        JsonNode root = call.json();
+        if (root == null) {
+            return OrderSaveResult.fail("空响应", call.body());
+        }
+        boolean ok = root.path("success").asBoolean(false)
+                || (call.httpStatus() >= 200 && call.httpStatus() < 300
+                && !root.has("errorCode"));
+        String msg = root.path("msg").asText(root.path("message").asText(""));
+        if (!ok) {
+            if (!StringUtils.hasText(msg)) {
+                msg = root.path("errorCode").asText("网关拒绝");
+            }
+            return OrderSaveResult.fail(msg, call.body());
+        }
+        String tradeNo = orderBody.get("tradeNo") == null ? "" : String.valueOf(orderBody.get("tradeNo"));
+        String orderNo = root.path("data").path("orderNo").asText(
+                root.path("orderNo").asText(""));
+        return OrderSaveResult.ok(tradeNo, orderNo, msg, call.body());
+    }
+
+    public record OrderSaveResult(boolean success, String tradeNo, String orderNo, String message, String raw) {
+        static OrderSaveResult ok(String tradeNo, String orderNo, String message, String raw) {
+            return new OrderSaveResult(true, tradeNo, orderNo, message, raw);
+        }
+
+        static OrderSaveResult fail(String message, String raw) {
+            return new OrderSaveResult(false, "", "", message, raw);
+        }
     }
 
     /**
