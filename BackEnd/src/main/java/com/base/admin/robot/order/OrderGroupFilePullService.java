@@ -78,6 +78,10 @@ public class OrderGroupFilePullService {
             String lastError = "";
             for (String candidate : operators) {
                 SpaceQuery space = querySpace(token, candidate, openConversationId.trim());
+                if (space.missingPermission()) {
+                    log.info("skip group files: ConvFile.Space.Read not granted cid={}", openConversationId);
+                    return new FilePull(List.of(), "", true);
+                }
                 if (space.ok()) {
                     spaceId = space.spaceId();
                     unionId = candidate;
@@ -112,8 +116,14 @@ public class OrderGroupFilePullService {
             log.info("group files cid={} space={} files={} texts={}", openConversationId, spaceId, files.size(), texts.size());
             return new FilePull(texts, note, true);
         } catch (Exception ex) {
-            log.warn("pull group files failed cid={}: {}", openConversationId, ex.getMessage());
-            return new FilePull(List.of(), "读取群文件异常：" + ex.getMessage(), false);
+            String msg = ex.getMessage() == null ? "" : ex.getMessage();
+            String lower = msg.toLowerCase();
+            if (lower.contains("convfile.space.read") || lower.contains("群文件空间读权限")) {
+                log.info("skip group files: ConvFile.Space.Read not granted cid={}", openConversationId);
+                return new FilePull(List.of(), "", true);
+            }
+            log.warn("pull group files failed cid={}: {}", openConversationId, msg);
+            return new FilePull(List.of(), "读取群文件异常：" + msg, false);
         }
     }
 
@@ -166,7 +176,7 @@ public class OrderGroupFilePullService {
         return new ArrayList<>(ids);
     }
 
-    private record SpaceQuery(String spaceId, String error) {
+    private record SpaceQuery(String spaceId, String error, boolean missingPermission) {
         boolean ok() {
             return StringUtils.hasText(spaceId);
         }
@@ -178,11 +188,35 @@ public class OrderGroupFilePullService {
         JsonNode json = post(token,
                 "https://api.dingtalk.com/v1.0/convFile/conversations/spaces/query?unionId=" + enc(unionId),
                 body);
+        if (missingConvFilePermission(json)) {
+            return new SpaceQuery("", brief(json), true);
+        }
         String spaceId = json.path("space").path("spaceId").asText("");
         if (!StringUtils.hasText(spaceId)) {
-            return new SpaceQuery("", brief(json));
+            return new SpaceQuery("", brief(json), false);
         }
-        return new SpaceQuery(spaceId, "");
+        return new SpaceQuery(spaceId, "", false);
+    }
+
+    /** 应用未开通 ConvFile.Space.Read 时，群文件能力直接跳过。 */
+    static boolean missingConvFilePermission(JsonNode json) {
+        if (json == null) {
+            return false;
+        }
+        String text = (json.path("code").asText("") + " "
+                + json.path("message").asText("") + " "
+                + json.path("errmsg").asText("") + " "
+                + json.toString()).toLowerCase();
+        if (text.contains("convfile.space.read") || text.contains("群文件空间读权限")) {
+            return true;
+        }
+        boolean denied = text.contains("accesstokenpermissiondenied")
+                || text.contains("permissiondenied")
+                || text.contains("forbidden.accessdenied")
+                || text.contains("没有权限")
+                || text.contains("尚未开通")
+                || text.contains("未开通");
+        return denied && (text.contains("convfile") || text.contains("space.read") || text.contains("权限"));
     }
 
     private record GroupFile(String id, String name, String createTime, long size) {

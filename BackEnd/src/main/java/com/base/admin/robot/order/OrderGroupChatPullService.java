@@ -110,11 +110,12 @@ public class OrderGroupChatPullService {
             if (!apiOk && texts.isEmpty() && StringUtils.hasText(apiError) && !StringUtils.hasText(fileNote)) {
                 return new PullResult(List.of(), apiError, false);
             }
-            if (texts.isEmpty() && !fileOk && StringUtils.hasText(fileNote)) {
+            if (texts.isEmpty() && !fileOk && StringUtils.hasText(fileNote)
+                    && !fileNote.toLowerCase().contains("convfile.space.read")) {
                 return new PullResult(List.of(), fileNote, false);
             }
             String note = "已通过钉钉接口读取员工订单 " + texts.size() + " 段（仅正常员工；同客户取最后一条）";
-            if (StringUtils.hasText(fileNote)) {
+            if (fileOk && StringUtils.hasText(fileNote)) {
                 note = note + "；" + fileNote;
             }
             return new PullResult(texts, note, true);
