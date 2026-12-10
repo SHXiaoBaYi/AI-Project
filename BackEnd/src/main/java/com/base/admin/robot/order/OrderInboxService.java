@@ -9,9 +9,9 @@ import org.springframework.util.StringUtils;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 
 /**
  * 导单汇总窗口与本地兜底收录。
@@ -79,10 +79,10 @@ public class OrderInboxService {
     public record WindowLoad(List<String> texts, LocalDateTime windowStart, String pullNote, boolean pullOk) {
     }
 
-    /** 优先主动拉群消息，本地 inbox/流水作兜底合并。 */
+    /** 优先主动拉群消息，本地 inbox/流水作兜底合并；同客户以最后出现的文本为准。 */
     public WindowLoad loadWindowTexts(String openConversationId) {
         LocalDateTime start = windowStart(openConversationId);
-        Set<String> texts = new LinkedHashSet<>();
+        List<String> chron = new ArrayList<>();
         String pullNote = "";
         boolean pullOk = false;
         try {
@@ -90,7 +90,7 @@ public class OrderInboxService {
             pullNote = pull.note() == null ? "" : pull.note();
             pullOk = pull.ok();
             if (pull.orderTexts() != null) {
-                texts.addAll(pull.orderTexts());
+                chron.addAll(pull.orderTexts());
             }
         } catch (Exception ex) {
             pullNote = "拉群消息异常：" + ex.getMessage();
@@ -107,7 +107,7 @@ public class OrderInboxService {
                     """, (rs, i) -> rs.getString(1), openConversationId, startTs);
             for (String c : inbox) {
                 if (StringUtils.hasText(c) && textParser.looksLikeOrderText(c)) {
-                    texts.add(c.trim());
+                    chron.add(c.trim());
                 }
             }
         } catch (Exception ex) {
@@ -122,13 +122,28 @@ public class OrderInboxService {
                     """, (rs, i) -> rs.getString(1), openConversationId, startTs);
             for (String c : logs) {
                 if (StringUtils.hasText(c) && textParser.looksLikeOrderText(c)) {
-                    texts.add(c.trim());
+                    chron.add(c.trim());
                 }
             }
         } catch (Exception ex) {
             log.warn("load order message log failed: {}", ex.getMessage());
         }
-        return new WindowLoad(new ArrayList<>(texts), start, pullNote, pullOk);
+        return new WindowLoad(keepLastPerCustomer(chron), start, pullNote, pullOk);
+    }
+
+    /** 同客户（积分/发件人/收件人手机）只保留列表中最后一条。 */
+    static List<String> keepLastPerCustomer(List<String> chron) {
+        if (chron == null || chron.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> last = new LinkedHashMap<>();
+        for (String text : chron) {
+            if (!StringUtils.hasText(text)) {
+                continue;
+            }
+            last.put(OrderGroupChatPullService.customerKey(text), text);
+        }
+        return new ArrayList<>(last.values());
     }
 
     public void markConsumed(String openConversationId) {

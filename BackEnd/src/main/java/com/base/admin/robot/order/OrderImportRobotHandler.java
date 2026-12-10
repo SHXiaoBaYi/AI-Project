@@ -80,7 +80,11 @@ public class OrderImportRobotHandler {
                     "lines=" + generated.batch().getLines().size()
                             + ",ok=" + generated.batch().importableCount());
             sessionService.clear(session.sessionKey());
-            return RobotReply.text(summary + "\n\n核对无误后，可 @我 发送「导入ERP」写入企得宝。");
+            // 无问题则不发结果消息体（文件已单独投递）；有问题只回问题摘要
+            if (!StringUtils.hasText(summary)) {
+                return RobotReply.text("");
+            }
+            return RobotReply.text(summary);
         } catch (Exception ex) {
             log.warn("order import failed: {}", ex.getMessage(), ex);
             return RobotReply.text("生成发货单失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
@@ -142,7 +146,7 @@ public class OrderImportRobotHandler {
             paths.add(cold);
         }
 
-        String summary = generated.summaryMarkdown();
+        String summary = generated.summaryMarkdown() == null ? "" : generated.summaryMarkdown().trim();
         boolean group = "2".equals(conversationType);
         DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
         if (group && client != null && StringUtils.hasText(conversationId)) {
@@ -155,33 +159,38 @@ public class OrderImportRobotHandler {
             if (cold != null) {
                 coldSend = client.sendRobotGroupFile(conversationId, cold, "ERP冷鲜顺丰导入-" + stamp + ".xls");
             }
-            StringBuilder extra = new StringBuilder();
             boolean fileFail = !shipSend.success()
                     || (boutiqueSend != null && !boutiqueSend.success())
                     || (coldSend != null && !coldSend.success());
             if (fileFail) {
-                extra.append("\n\n**群文件发送部分失败**：");
+                StringBuilder extra = new StringBuilder();
+                if (StringUtils.hasText(summary)) {
+                    extra.append(summary).append("\n\n");
+                } else {
+                    extra.append("### 生成发货单需处理\n\n");
+                }
+                extra.append("**群文件发送失败：**");
                 if (!shipSend.success()) {
-                    extra.append("发货单=").append(shipSend.message()).append("；");
+                    extra.append(" 发货单=").append(shipSend.message()).append("；");
                 }
                 if (boutiqueSend != null && !boutiqueSend.success()) {
-                    extra.append("精品ERP=").append(boutiqueSend.message()).append("；");
+                    extra.append(" 精品ERP=").append(boutiqueSend.message()).append("；");
                 }
                 if (coldSend != null && !coldSend.success()) {
-                    extra.append("冷鲜ERP=").append(coldSend.message()).append("；");
+                    extra.append(" 冷鲜ERP=").append(coldSend.message()).append("；");
                 }
-                extra.append("请检查机器人群发文件权限（sampleFile）。");
-            } else {
-                extra.append("\n\n文件已发到本群，请查收附件。");
+                extra.append(" 请检查机器人群发文件权限。");
+                summary = extra.toString().trim();
             }
-            summary = summary + extra;
+            // 文件发送成功且无业务问题时：summary 保持空，不回结果消息体
         } else {
-            summary = summary + "\n\n（当前非群聊或未配置钉钉群发：已生成文件但未投递群附件。）";
             log.info("order files generated ship={} boutique={} cold={} bytes={},{},{}",
                     ship, boutique, cold,
                     generated.shipSheet().length,
                     generated.boutiqueErp() == null ? 0 : generated.boutiqueErp().length,
                     generated.coldErp() == null ? 0 : generated.coldErp().length);
+            String deliverProblem = "**文件未投递群：** 当前非群聊或未配置钉钉群发。";
+            summary = StringUtils.hasText(summary) ? summary + "\n\n" + deliverProblem : deliverProblem;
         }
 
         for (Path p : paths) {

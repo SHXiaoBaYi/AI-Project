@@ -35,6 +35,12 @@ dingtalk:
   robot:
     stream-enabled: ${DINGTALK_ROBOT_STREAM_ENABLED:false}
 
+# 本机拉群消息：auto 会找到 .qwenworkcn\bin\ext\dws-core-windows-amd64.exe（需已 dws 登录）
+robot:
+  order-import:
+    chat-pull-command: auto
+    chat-pull-home: ${USERPROFILE:}
+
 # 本机浏览器采集直接用系统 Chrome，省去下载 Playwright 内置 Chromium。
 # 若本机没有 Chrome，可设 GEO_BROWSER_PATH 指向 Edge 的 msedge.exe，或留空后执行 playwright install chromium。
 geo:

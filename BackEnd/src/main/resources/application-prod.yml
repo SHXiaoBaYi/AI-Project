@@ -20,6 +20,12 @@ dingtalk:
   robot:
     stream-enabled: ${DINGTALK_ROBOT_STREAM_ENABLED:true}
 
+# 生成发货单：ECS 上用固定路径的 dws（需先 bootstrap 安装并登录）
+robot:
+  order-import:
+    chat-pull-command: ${ROBOT_ORDER_CHAT_PULL_COMMAND:/opt/xby-admin/bin/dws}
+    chat-pull-home: ${ROBOT_ORDER_CHAT_PULL_HOME:/root}
+
 server:
   # nginx 终结 TLS 后，让后端按 X-Forwarded-Proto 识别 https
   forward-headers-strategy: framework

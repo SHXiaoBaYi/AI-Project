@@ -19,10 +19,17 @@ public class OrderImportProperties {
     private boolean chatPullEnabled = true;
 
     /**
-     * 拉群消息命令：默认 {@code dws}，可写成绝对路径。
-     * 实际执行：{@code dws chat message list --group <cid> --time ... --direction newer --page-all ...}
+     * 拉群消息命令：{@code auto}（默认）会探测常见路径；也可写绝对路径。
+     * Windows 常见：{@code %USERPROFILE%\.qwenworkcn\bin\ext\dws-core-windows-amd64.exe}
+     * ECS 建议：{@code /opt/xby-admin/bin/dws}
      */
-    private String chatPullCommand = "dws";
+    private String chatPullCommand = "auto";
+
+    /**
+     * dws 使用的 HOME（读取 {@code ~/.dws} 登录态）。
+     * systemd 下可显式设为存放 token 的用户家目录，例如 {@code /root}。
+     */
+    private String chatPullHome = "";
 
     /** 可选：传给 dws 的 --profile */
     private String chatPullProfile = "";

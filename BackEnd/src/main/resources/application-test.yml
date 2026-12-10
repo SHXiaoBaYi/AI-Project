@@ -29,6 +29,11 @@ dingtalk:
   robot:
     stream-enabled: ${DINGTALK_ROBOT_STREAM_ENABLED:false}
 
+robot:
+  order-import:
+    chat-pull-command: ${ROBOT_ORDER_CHAT_PULL_COMMAND:/opt/xby-admin/bin/dws}
+    chat-pull-home: ${ROBOT_ORDER_CHAT_PULL_HOME:/root}
+
 # 测试环境保留 Swagger，便于联调
 springdoc:
   api-docs:

@@ -196,7 +196,10 @@ dingtalk:
 robot:
   order-import:
     chat-pull-enabled: ${ROBOT_ORDER_CHAT_PULL_ENABLED:true}
-    chat-pull-command: ${ROBOT_ORDER_CHAT_PULL_COMMAND:dws}
+    # auto=探测常见路径；也可写绝对路径。ECS：/opt/xby-admin/bin/dws
+    chat-pull-command: ${ROBOT_ORDER_CHAT_PULL_COMMAND:auto}
+    # dws 登录态目录（~/.dws）；systemd 下一般 /root
+    chat-pull-home: ${ROBOT_ORDER_CHAT_PULL_HOME:}
     chat-pull-profile: ${ROBOT_ORDER_CHAT_PULL_PROFILE:}
     chat-pull-page-limit: ${ROBOT_ORDER_CHAT_PULL_PAGE_LIMIT:80}
     chat-pull-timeout-seconds: ${ROBOT_ORDER_CHAT_PULL_TIMEOUT_SECONDS:120}

@@ -150,8 +150,11 @@ class OrderImportP0Test {
         assertFalse(files.hasCold());
         assertTrue(files.boutiqueErp().length > 100);
         assertEquals(0, files.coldErp().length);
-        assertTrue(files.summaryMarkdown().contains("可导入"));
-        assertTrue(files.summaryMarkdown().contains("主动拉取") || files.summaryMarkdown().contains("导单"));
+        // 无地址问题时：若缺商品编码会出问题摘要；地址全 OK 且编码齐全则为空
+        assertTrue(files.summaryMarkdown() == null
+                || files.summaryMarkdown().isBlank()
+                || files.summaryMarkdown().contains("需处理")
+                || files.summaryMarkdown().contains("缺商品编码"));
 
         try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(files.shipSheet()))) {
             assertEquals(1, wb.getNumberOfSheets());
@@ -176,7 +179,8 @@ class OrderImportP0Test {
         assertFalse(files.hasBoutique());
         assertTrue(files.coldErp().length > 100);
         assertEquals(0, files.boutiqueErp().length);
-        assertTrue(files.summaryMarkdown().contains("冷鲜"));
+        assertTrue(files.hasCold());
+        // 冷鲜样例地址 OK；无编码时摘要可含缺编码，但不强制长文案
     }
 
     @Test
@@ -223,6 +227,18 @@ class OrderImportP0Test {
         OrderTextParser parser = new OrderTextParser();
         OrderGroupChatPullService pull = new OrderGroupChatPullService(
                 new OrderImportProperties(), parser, new com.fasterxml.jackson.databind.ObjectMapper());
+        OrderTextAiAssist ai = new OrderTextAiAssist(null, new com.fasterxml.jackson.databind.ObjectMapper()) {
+            @Override
+            public boolean available() {
+                return false;
+            }
+        };
+        OrderGoodsCodeService goods = new OrderGoodsCodeService(null, null) {
+            @Override
+            public void enrich(OrderBatch batch) {
+                // unit test: skip Debao
+            }
+        };
         return new OrderImportService(
                 parser,
                 new OrderShipSheetParser(),
@@ -246,7 +262,9 @@ class OrderImportP0Test {
                     public void markSuccess(String openConversationId, String message) {
                         // no-op
                     }
-                });
+                },
+                ai,
+                goods);
     }
 
     @Test
@@ -255,12 +273,86 @@ class OrderImportP0Test {
                 new OrderImportProperties(), new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper());
         String json = """
                 {"messages":[
-                  {"text":"你好"},
-                  {"text":"发件人：甲13900000000\\n收件人1：乙13800000000\\n地址：浙江省杭州市萧山区瓜沥镇党山路182号\\n产品：\\n全羊 1件"},
-                  {"content":{"content":"发件人：丙13700000000\\n收件人1：丁13600000000\\n地址：江西省南昌市东湖区紫金城9幢1单元903室\\n产品：\\n全羊 1件"}}
+                  {"text":"你好","senderNick":"小雪","senderType":"user","createTime":1000},
+                  {"text":"发件人：甲13900000000\\n收件人1：乙13800000000\\n地址：浙江省杭州市萧山区瓜沥镇党山路182号\\n产品：\\n全羊 1件","senderNick":"小雪","senderType":"user","createTime":2000},
+                  {"content":{"content":"发件人：丙13700000000\\n收件人1：丁13600000000\\n地址：江西省南昌市东湖区紫金城9幢1单元903室\\n产品：\\n全羊 1件"},"senderNick":"小雪","senderType":"user","createTime":3000}
                 ]}
                 """;
         List<String> texts = pull.extractOrderTexts(json);
         assertEquals(2, texts.size());
+    }
+
+    @Test
+    void groupChatPullSkipsBotAndKeepsLastCustomerMessage() {
+        OrderGroupChatPullService pull = new OrderGroupChatPullService(
+                new OrderImportProperties(), new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper());
+        String orderV1 = "发件人：甲13900000001\\n收件人1：乙13800000001\\n地址：浙江省杭州市萧山区瓜沥镇党山路1号\\n产品：\\n全羊 1件\\n积分到：13900000001";
+        String orderV2 = "发件人：甲13900000001\\n收件人1：乙13800000001\\n地址：浙江省杭州市萧山区瓜沥镇党山路182号\\n产品：\\n全羊 2件\\n积分到：13900000001";
+        String json = """
+                {"messages":[
+                  {"text":"%s","senderNick":"小雪","senderType":"user","createTime":1000},
+                  {"text":"### 生成发货单结果\\n- 总行数：1","senderNick":"小灵通","senderType":"bot","createTime":1500,"robotCode":"dingxxx"},
+                  {"text":"%s","senderNick":"小雪","senderType":"user","createTime":2000}
+                ]}
+                """.formatted(orderV1, orderV2);
+        List<String> texts = pull.extractOrderTexts(json);
+        assertEquals(1, texts.size());
+        assertTrue(texts.get(0).contains("党山路182号"));
+        assertTrue(texts.get(0).contains("2件"));
+    }
+
+    @Test
+    void orderTextAiParsesStructuredJson() {
+        Optional<OrderBatch> batch = OrderTextAiAssist.parseResponse("""
+                {"ok":true,"payTime":"10:00","memberMobile":"13900000000","salesperson":"小雪",
+                 "lines":[{"seq":1,"senderName":"甲","senderMobile":"13900000000",
+                 "receiverName":"乙","receiverMobile":"13800000000",
+                 "rawAddress":"浙江省杭州市萧山区瓜沥镇党山路182号",
+                 "productName":"全羊","quantity":1}]}
+                """);
+        assertTrue(batch.isPresent());
+        assertEquals(1, batch.get().getLines().size());
+        assertEquals("全羊", batch.get().getLines().get(0).getProductName());
+        assertEquals("小雪", batch.get().getSalesperson());
+    }
+
+    @Test
+    void goodsCodeMatchesByProductName() {
+        List<com.base.admin.service.DebaoPopClient.SysGoods> catalog = List.of(
+                new com.base.admin.service.DebaoPopClient.SysGoods(1L, "G001", "冰碴驹俐全羊", "全羊", "1只",
+                        new java.math.BigDecimal("199")),
+                new com.base.admin.service.DebaoPopClient.SysGoods(2L, "G002", "大号泡沫箱装肉品", "泡沫箱", "",
+                        null)
+        );
+        OrderGoodsCodeService.MatchResult hit = OrderGoodsCodeService.match("冰碴驹俐全羊", catalog);
+        assertTrue(hit.goods() != null);
+        assertEquals("G001", hit.goods().goodsCode());
+
+        OrderGoodsCodeService.MatchResult miss = OrderGoodsCodeService.match("不存在的品", catalog);
+        assertTrue(miss.goods() == null);
+    }
+
+    @Test
+    void groupChatPullResolvesLocalDwsCoreOnWindows() {
+        String os = System.getProperty("os.name", "").toLowerCase();
+        if (!os.contains("win")) {
+            return;
+        }
+        OrderImportProperties props = new OrderImportProperties();
+        props.setChatPullCommand("auto");
+        OrderGroupChatPullService pull = new OrderGroupChatPullService(
+                props, new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper());
+        String exe = pull.resolveDwsExecutable();
+        assertTrue(exe != null && !exe.isBlank());
+        // 本机有 qwenworkcn 时，应解析到 dws-core，而不是裸 dws
+        String home = System.getenv("USERPROFILE");
+        if (home != null) {
+            java.nio.file.Path core = java.nio.file.Path.of(home,
+                    ".qwenworkcn", "bin", "ext", "dws-core-windows-amd64.exe");
+            if (java.nio.file.Files.isRegularFile(core)) {
+                assertTrue(exe.replace('\\', '/').toLowerCase().contains("dws-core-windows"),
+                        "expected dws-core, got " + exe);
+            }
+        }
     }
 }

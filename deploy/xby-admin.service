@@ -7,6 +7,10 @@ Type=simple
 User=root
 WorkingDirectory=/opt/xby-admin
 Environment=SPRING_PROFILES_ACTIVE=prod
+Environment=HOME=/root
+Environment=PATH=/opt/xby-admin/bin:/usr/local/bin:/usr/bin:/bin
+Environment=ROBOT_ORDER_CHAT_PULL_COMMAND=/opt/xby-admin/bin/dws
+Environment=ROBOT_ORDER_CHAT_PULL_HOME=/root
 ExecStart=/usr/bin/java -Xms256m -Xmx512m -jar /opt/xby-admin/base-admin-1.0.0.jar --spring.config.additional-location=optional:file:/opt/xby-admin/config/
 SuccessExitStatus=143
 Restart=always
