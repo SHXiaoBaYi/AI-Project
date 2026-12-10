@@ -32,8 +32,8 @@ public class OrderGroupMessageStore {
             return;
         }
         String body = content.trim();
-        if (body.length() > 8000) {
-            body = body.substring(0, 8000);
+        if (body.length() > 20000) {
+            body = body.substring(0, 20000);
         }
         String id = StringUtils.hasText(msgId) ? msgId.trim() : UUID.randomUUID().toString().replace("-", "");
         if (id.length() > 128) {

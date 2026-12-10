@@ -1,6 +1,7 @@
 package com.base.admin.robot;
 
 import com.base.admin.robot.order.OrderErpImportRobotHandler;
+import com.base.admin.robot.order.OrderFileIngestService;
 import com.base.admin.robot.order.OrderGroupMessageStore;
 import com.base.admin.robot.order.OrderImportRobotHandler;
 import com.base.admin.robot.order.OrderImportService;
@@ -36,6 +37,7 @@ public class RobotIngressService {
     private final OrderImportService orderImportService;
     private final OrderInboxService orderInboxService;
     private final OrderGroupMessageStore orderGroupMessageStore;
+    private final OrderFileIngestService orderFileIngestService;
     private final JdbcTemplate jdbc;
     private final ObjectProvider<DingTalkRobotAssistantService> dingTalkRobotAssistantService;
 
@@ -58,6 +60,19 @@ public class RobotIngressService {
         String webhook = message.getSessionWebhook();
         String text = extractText(message);
         text = stripAtMentions(text);
+        FileRef fileRef = extractFile(message);
+        String fileError = "";
+        int fileBlocks = 0;
+        if (fileRef != null && StringUtils.hasText(conversationId)) {
+            String robotCode = blank(readString(message, "getRobotCode", "robotCode"));
+            OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
+                    conversationId, message.getMsgId(), staffId, blank(message.getSenderNick()),
+                    fileRef.downloadCode(), fileRef.fileName(), robotCode, message.getCreateAt());
+            fileBlocks = ingested.blocks();
+            fileError = ingested.error() == null ? "" : ingested.error();
+            log.info("robot file message cid={} name={} blocks={} err={}",
+                    conversationId, fileRef.fileName(), fileBlocks, fileError);
+        }
 
         boolean mentioned = isMentioned(message, text);
         if ("2".equals(conversationType) && StringUtils.hasText(text) && StringUtils.hasText(conversationId)) {
@@ -98,6 +113,14 @@ public class RobotIngressService {
 
         DingTalkRobotAssistantService assistant = dingTalkRobotAssistantService.getObject();
         if (!StringUtils.hasText(text)) {
+            if (fileRef != null) {
+                if (fileBlocks > 0) {
+                    assistant.replyPlain(webhook, "已解析文件内容。出表请发送「生成发货单」。");
+                } else {
+                    assistant.replyPlain(webhook, StringUtils.hasText(fileError) ? fileError : "文件未解析出订单内容。");
+                }
+                return;
+            }
             if ("2".equals(conversationType)) {
                 assistant.replyPlain(webhook, groupCapabilityHint());
             } else {
@@ -296,6 +319,42 @@ public class RobotIngressService {
         }
         // 无法判断时：Stream 通常只推送 @ 机器人的群消息
         return true;
+    }
+
+    private record FileRef(String downloadCode, String fileName) {
+    }
+
+    /** 文件消息，以及内容里带 downloadCode 的附件。 */
+    private static FileRef extractFile(ChatbotMessage message) {
+        if (message == null) {
+            return null;
+        }
+        String type = message.getMsgtype() == null ? "" : message.getMsgtype().trim();
+        com.dingtalk.open.app.api.models.bot.MessageContent content = message.getContent();
+        if (content == null) {
+            content = message.getText();
+        }
+        if (content == null) {
+            return null;
+        }
+        String downloadCode = content.getDownloadCode();
+        if (!StringUtils.hasText(downloadCode)) {
+            return null;
+        }
+        boolean fileLike = "file".equalsIgnoreCase(type)
+                || StringUtils.hasText(content.getFileName())
+                || StringUtils.hasText(content.getFileId());
+        if (!fileLike && !"file".equalsIgnoreCase(type)) {
+            // 图片没有文件名，不当作订单文件
+            if ("picture".equalsIgnoreCase(type) || "image".equalsIgnoreCase(type)) {
+                return null;
+            }
+        }
+        if (!fileLike && !"file".equalsIgnoreCase(type) && !StringUtils.hasText(content.getFileName())) {
+            return null;
+        }
+        String name = content.getFileName();
+        return new FileRef(downloadCode.trim(), name == null ? "" : name.trim());
     }
 
     private static String extractText(ChatbotMessage message) {

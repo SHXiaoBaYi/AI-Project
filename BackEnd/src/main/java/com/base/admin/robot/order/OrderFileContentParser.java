@@ -1,0 +1,514 @@
+package com.base.admin.robot.order;
+
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.poi.hwpf.HWPFDocument;
+import org.apache.poi.hwpf.extractor.WordExtractor;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.apache.poi.xwpf.extractor.XWPFWordExtractor;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.io.ByteArrayInputStream;
+import java.math.BigDecimal;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * 把群里发来的订单文件解析成标准订单文本，供后续生成发货单和 ERP 导入表。
+ */
+@Component
+public class OrderFileContentParser {
+
+    private final OrderShipSheetParser shipSheetParser;
+    private final OrderTextParser textParser;
+    private final DataFormatter formatter = new DataFormatter();
+
+    public OrderFileContentParser(OrderShipSheetParser shipSheetParser, OrderTextParser textParser) {
+        this.shipSheetParser = shipSheetParser;
+        this.textParser = textParser;
+    }
+
+    public List<String> parseToOrderTexts(String fileName, byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return List.of();
+        }
+        String ext = extension(fileName);
+        try {
+            if (isExcel(ext, bytes)) {
+                List<String> fromSheet = parseExcel(bytes);
+                if (!fromSheet.isEmpty()) {
+                    return fromSheet;
+                }
+            }
+            String text = extractText(ext, fileName, bytes);
+            return normalizeTexts(text);
+        } catch (Exception ex) {
+            String text = extractText(ext, fileName, bytes);
+            return normalizeTexts(text);
+        }
+    }
+
+    private List<String> parseExcel(byte[] bytes) throws Exception {
+        OrderBatch ship = shipSheetParser.parse(bytes);
+        if (ship.getLines() != null && !ship.getLines().isEmpty()) {
+            return batchToTexts(ship);
+        }
+        OrderBatch table = parseGenericTable(bytes);
+        if (table.getLines() != null && !table.getLines().isEmpty()) {
+            return batchToTexts(table);
+        }
+        return List.of();
+    }
+
+    private OrderBatch parseGenericTable(byte[] bytes) throws Exception {
+        OrderBatch batch = new OrderBatch();
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(bytes))) {
+            for (int s = 0; s < wb.getNumberOfSheets(); s++) {
+                Sheet sheet = wb.getSheetAt(s);
+                if (sheet == null) {
+                    continue;
+                }
+                readSheet(sheet, batch);
+            }
+        }
+        return batch;
+    }
+
+    private void readSheet(Sheet sheet, OrderBatch batch) {
+        int headerIdx = -1;
+        Map<String, Integer> col = Map.of();
+        int scan = Math.min(sheet.getLastRowNum(), 12);
+        for (int i = 0; i <= scan; i++) {
+            Row row = sheet.getRow(i);
+            if (row == null) {
+                continue;
+            }
+            Map<String, Integer> mapped = mapHeader(row);
+            if (mapped.containsKey("receiver") || mapped.containsKey("address") || mapped.containsKey("product")) {
+                headerIdx = i;
+                col = mapped;
+                break;
+            }
+        }
+        if (headerIdx < 0) {
+            return;
+        }
+        OrderLine last = null;
+        for (int r = headerIdx + 1; r <= sheet.getLastRowNum(); r++) {
+            Row row = sheet.getRow(r);
+            if (row == null) {
+                continue;
+            }
+            String receiver = cell(row, col.get("receiver"));
+            String address = cell(row, col.get("address"));
+            String product = cell(row, col.get("product"));
+            if (!StringUtils.hasText(receiver) && !StringUtils.hasText(address) && !StringUtils.hasText(product)) {
+                continue;
+            }
+            OrderLine line = new OrderLine();
+            line.setSenderName(first(cell(row, col.get("sender")), last == null ? "" : last.getSenderName()));
+            line.setSenderMobile(first(cell(row, col.get("senderMobile")), last == null ? "" : last.getSenderMobile()));
+            line.setReceiverName(first(receiver, last == null ? "" : last.getReceiverName()));
+            String receiverMobile = cell(row, col.get("receiverMobile"));
+            if (!StringUtils.hasText(receiverMobile) && !col.containsKey("receiverMobile")) {
+                receiverMobile = cell(row, col.get("senderMobile"));
+            }
+            line.setReceiverMobile(first(receiverMobile, last == null ? "" : last.getReceiverMobile()));
+            line.setRawAddress(first(address, last == null ? "" : last.getRawAddress()));
+            line.setProductName(product);
+            line.setQuantity(decimal(cell(row, col.get("quantity"))));
+            if (!StringUtils.hasText(line.getProductName()) || !StringUtils.hasText(line.getRawAddress())) {
+                continue;
+            }
+            batch.getLines().add(line);
+            last = line;
+            String pay = cell(row, col.get("pay"));
+            if (StringUtils.hasText(pay)) {
+                batch.setPayTime(pay);
+            }
+            String member = cell(row, col.get("member"));
+            if (StringUtils.hasText(member)) {
+                batch.setMemberMobile(member);
+            }
+            String sales = cell(row, col.get("sales"));
+            if (StringUtils.hasText(sales)) {
+                batch.setSalesperson(sales);
+            }
+        }
+    }
+
+    private Map<String, Integer> mapHeader(Row row) {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        int phoneSeen = 0;
+        for (Cell cell : row) {
+            String v = formatter.formatCellValue(cell).trim().replace(" ", "");
+            if (!StringUtils.hasText(v)) {
+                continue;
+            }
+            int idx = cell.getColumnIndex();
+            if (v.contains("发件人电话") || v.contains("发件电话") || v.contains("寄件电话")) {
+                map.put("senderMobile", idx);
+            } else if (v.contains("收件人电话") || v.contains("收件电话") || v.contains("联系电话")) {
+                map.put("receiverMobile", idx);
+            } else if (v.equals("电话") || v.contains("手机")) {
+                phoneSeen++;
+                map.put(phoneSeen == 1 ? "senderMobile" : "receiverMobile", idx);
+            } else if (v.contains("发件人") || v.contains("寄件人")) {
+                map.put("sender", idx);
+            } else if (v.contains("收件人") || v.contains("收货人")) {
+                map.put("receiver", idx);
+            } else if (v.contains("地址")) {
+                map.put("address", idx);
+            } else if (v.contains("产品") || v.contains("商品") || v.contains("品名")) {
+                map.put("product", idx);
+            } else if (v.contains("数量") || v.equals("件数")) {
+                map.put("quantity", idx);
+            } else if (v.contains("积分")) {
+                map.put("member", idx);
+            } else if (v.contains("营业员")) {
+                map.put("sales", idx);
+            } else if (v.contains("付款") || v.contains("款已付")) {
+                map.put("pay", idx);
+            }
+        }
+        return map;
+    }
+
+    private String extractText(String ext, String fileName, byte[] bytes) {
+        try {
+            return switch (ext) {
+                case "txt", "csv", "md", "json" -> decodeText(bytes);
+                case "docx" -> docx(bytes);
+                case "doc", "wps" -> doc(bytes);
+                case "pdf" -> pdf(bytes);
+                case "xlsx", "xls", "xlsm" -> excelDump(bytes);
+                default -> byMagic(fileName, bytes);
+            };
+        } catch (Exception ex) {
+            return "";
+        }
+    }
+
+    private String byMagic(String fileName, byte[] bytes) throws Exception {
+        if (bytes.length >= 4 && bytes[0] == '%' && bytes[1] == 'P' && bytes[2] == 'D' && bytes[3] == 'F') {
+            return pdf(bytes);
+        }
+        if (bytes.length >= 2 && bytes[0] == 'P' && bytes[1] == 'K') {
+            try {
+                List<String> excel = parseExcel(bytes);
+                if (!excel.isEmpty()) {
+                    return String.join("\n\n", excel);
+                }
+            } catch (Exception ignored) {
+                // try word
+            }
+            try {
+                return docx(bytes);
+            } catch (Exception ignored) {
+                return "";
+            }
+        }
+        if (bytes.length >= 4 && (bytes[0] & 0xFF) == 0xD0 && (bytes[1] & 0xFF) == 0xCF) {
+            try {
+                return excelDump(bytes);
+            } catch (Exception ignored) {
+                return doc(bytes);
+            }
+        }
+        return decodeText(bytes);
+    }
+
+    private String excelDump(byte[] bytes) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(bytes))) {
+            for (int s = 0; s < wb.getNumberOfSheets(); s++) {
+                Sheet sheet = wb.getSheetAt(s);
+                if (sheet == null) {
+                    continue;
+                }
+                for (Row row : sheet) {
+                    if (row == null) {
+                        continue;
+                    }
+                    List<String> cells = new ArrayList<>();
+                    for (Cell cell : row) {
+                        String value = formatter.formatCellValue(cell).trim();
+                        if (!value.isEmpty()) {
+                            cells.add(value);
+                        }
+                    }
+                    if (!cells.isEmpty()) {
+                        sb.append(String.join(" ", cells)).append('\n');
+                    }
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private List<String> normalizeTexts(String text) {
+        if (!StringUtils.hasText(text)) {
+            return List.of();
+        }
+        String body = text.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (body.contains(",") && body.contains("收件人") && !body.contains("收件人：") && !body.contains("收件人:")) {
+            List<String> csv = parseCsv(body);
+            if (!csv.isEmpty()) {
+                return csv;
+            }
+        }
+        List<String> blocks = splitBlocks(body);
+        List<String> out = new ArrayList<>();
+        for (String block : blocks) {
+            if (textParser.looksLikeOrderText(block) || (block.contains("收件人") && block.contains("地址"))) {
+                out.add(block);
+            }
+        }
+        if (out.isEmpty() && (textParser.looksLikeOrderText(body) || (body.contains("收件人") && body.contains("地址")))) {
+            out.add(body);
+        }
+        return out;
+    }
+
+    private List<String> parseCsv(String body) {
+        String[] lines = body.split("\n");
+        if (lines.length < 2) {
+            return List.of();
+        }
+        String[] header = splitCsvLine(lines[0]);
+        Map<String, Integer> col = new LinkedHashMap<>();
+        for (int i = 0; i < header.length; i++) {
+            String v = header[i].trim().replace(" ", "");
+            if (v.contains("发件人") || v.contains("寄件人")) {
+                col.put("sender", i);
+            } else if (v.contains("收件人") || v.contains("收货人")) {
+                col.put("receiver", i);
+            } else if (v.contains("地址")) {
+                col.put("address", i);
+            } else if (v.contains("产品") || v.contains("商品") || v.contains("品名")) {
+                col.put("product", i);
+            } else if (v.contains("数量")) {
+                col.put("quantity", i);
+            } else if (v.contains("电话") || v.contains("手机")) {
+                col.putIfAbsent(col.containsKey("receiver") ? "receiverMobile" : "senderMobile", i);
+            }
+        }
+        if (!col.containsKey("receiver") && !col.containsKey("address")) {
+            return List.of();
+        }
+        OrderBatch batch = new OrderBatch();
+        for (int r = 1; r < lines.length; r++) {
+            if (!StringUtils.hasText(lines[r])) {
+                continue;
+            }
+            String[] cells = splitCsvLine(lines[r]);
+            OrderLine line = new OrderLine();
+            line.setSenderName(csvCell(cells, col.get("sender")));
+            line.setSenderMobile(csvCell(cells, col.get("senderMobile")));
+            line.setReceiverName(csvCell(cells, col.get("receiver")));
+            line.setReceiverMobile(csvCell(cells, col.get("receiverMobile")));
+            line.setRawAddress(csvCell(cells, col.get("address")));
+            line.setProductName(csvCell(cells, col.get("product")));
+            line.setQuantity(decimal(csvCell(cells, col.get("quantity"))));
+            if (!StringUtils.hasText(line.getProductName()) || !StringUtils.hasText(line.getRawAddress())) {
+                continue;
+            }
+            batch.getLines().add(line);
+        }
+        return batch.getLines().isEmpty() ? List.of() : batchToTexts(batch);
+    }
+
+    private static String[] splitCsvLine(String line) {
+        return line.split("[,，\t]", -1);
+    }
+
+    private static String csvCell(String[] cells, Integer idx) {
+        if (cells == null || idx == null || idx < 0 || idx >= cells.length) {
+            return "";
+        }
+        return cells[idx] == null ? "" : cells[idx].trim();
+    }
+
+    static List<String> splitBlocks(String text) {
+        String[] lines = text.split("\n");
+        List<String> blocks = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean sawSender = false;
+        for (String line : lines) {
+            String t = line == null ? "" : line.trim();
+            if (t.startsWith("发件人") && cur.length() > 0) {
+                blocks.add(cur.toString().trim());
+                cur.setLength(0);
+            }
+            if (t.startsWith("发件人")) {
+                sawSender = true;
+            }
+            cur.append(line).append('\n');
+        }
+        if (cur.length() > 0) {
+            blocks.add(cur.toString().trim());
+        }
+        if (!sawSender) {
+            return List.of(text.trim());
+        }
+        return blocks;
+    }
+
+    static List<String> batchToTexts(OrderBatch batch) {
+        Map<String, List<OrderLine>> groups = new LinkedHashMap<>();
+        for (OrderLine line : batch.getLines()) {
+            if (line == null) {
+                continue;
+            }
+            String key = first(line.getSenderMobile(), first(batch.getMemberMobile(), first(line.getReceiverMobile(), line.getReceiverName())));
+            groups.computeIfAbsent(key, k -> new ArrayList<>()).add(line);
+        }
+        List<String> out = new ArrayList<>();
+        for (List<OrderLine> lines : groups.values()) {
+            String text = toStandardText(batch, lines);
+            if (StringUtils.hasText(text)) {
+                out.add(text);
+            }
+        }
+        return out;
+    }
+
+    private static String toStandardText(OrderBatch batch, List<OrderLine> lines) {
+        if (lines == null || lines.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        OrderLine first = lines.get(0);
+        if (StringUtils.hasText(first.getSenderName()) || StringUtils.hasText(first.getSenderMobile())) {
+            sb.append("发件人：").append(nullToEmpty(first.getSenderName()))
+                    .append(nullToEmpty(first.getSenderMobile())).append('\n');
+        }
+        String lastReceiver = null;
+        int idx = 0;
+        for (OrderLine line : lines) {
+            String receiverKey = nullToEmpty(line.getReceiverName()) + "|" + nullToEmpty(line.getReceiverMobile())
+                    + "|" + nullToEmpty(line.getRawAddress());
+            if (!receiverKey.equals(lastReceiver)) {
+                idx++;
+                sb.append("收件人").append(idx).append("：")
+                        .append(nullToEmpty(line.getReceiverName()))
+                        .append(nullToEmpty(line.getReceiverMobile())).append('\n');
+                sb.append("地址：").append(nullToEmpty(line.getRawAddress())).append('\n');
+                sb.append("产品：\n");
+                lastReceiver = receiverKey;
+            }
+            sb.append(nullToEmpty(line.getProductName())).append(' ')
+                    .append(qty(line.getQuantity())).append("件\n");
+        }
+        if (StringUtils.hasText(batch.getPayTime())) {
+            sb.append("款已付：").append(batch.getPayTime()).append('\n');
+        }
+        if (StringUtils.hasText(batch.getMemberMobile()) || StringUtils.hasText(batch.getMemberName())) {
+            sb.append("积分到：").append(nullToEmpty(batch.getMemberName()))
+                    .append(nullToEmpty(batch.getMemberMobile())).append('\n');
+        }
+        if (StringUtils.hasText(batch.getSalesperson())) {
+            sb.append("营业员：").append(batch.getSalesperson()).append('\n');
+        }
+        return sb.toString().trim();
+    }
+
+    private static String qty(BigDecimal q) {
+        if (q == null) {
+            return "1";
+        }
+        return q.stripTrailingZeros().toPlainString();
+    }
+
+    private String cell(Row row, Integer idx) {
+        if (row == null || idx == null || idx < 0) {
+            return "";
+        }
+        Cell cell = row.getCell(idx);
+        return cell == null ? "" : formatter.formatCellValue(cell).trim();
+    }
+
+    private static BigDecimal decimal(String text) {
+        if (!StringUtils.hasText(text)) {
+            return BigDecimal.ONE;
+        }
+        try {
+            return new BigDecimal(text.replace(",", "").replace("件", "").trim());
+        } catch (Exception ex) {
+            return BigDecimal.ONE;
+        }
+    }
+
+    private static String docx(byte[] bytes) throws Exception {
+        try (XWPFDocument doc = new XWPFDocument(new ByteArrayInputStream(bytes));
+             XWPFWordExtractor extractor = new XWPFWordExtractor(doc)) {
+            return extractor.getText();
+        }
+    }
+
+    private static String doc(byte[] bytes) throws Exception {
+        if (bytes.length >= 2 && bytes[0] == 'P' && bytes[1] == 'K') {
+            return docx(bytes);
+        }
+        try (HWPFDocument doc = new HWPFDocument(new ByteArrayInputStream(bytes));
+             WordExtractor extractor = new WordExtractor(doc)) {
+            return extractor.getText();
+        }
+    }
+
+    private static String pdf(byte[] bytes) throws Exception {
+        try (PDDocument doc = Loader.loadPDF(bytes)) {
+            PDFTextStripper stripper = new PDFTextStripper();
+            stripper.setSortByPosition(true);
+            return stripper.getText(doc);
+        }
+    }
+
+    private static String decodeText(byte[] bytes) {
+        String utf8 = new String(bytes, StandardCharsets.UTF_8);
+        if (utf8.indexOf('\uFFFD') < 0) {
+            return utf8;
+        }
+        return new String(bytes, Charset.forName("GBK"));
+    }
+
+    private static boolean isExcel(String ext, byte[] bytes) {
+        if ("xlsx".equals(ext) || "xls".equals(ext) || "xlsm".equals(ext) || "et".equals(ext)) {
+            return true;
+        }
+        return bytes.length >= 2 && ((bytes[0] == 'P' && bytes[1] == 'K')
+                || ((bytes[0] & 0xFF) == 0xD0 && (bytes[1] & 0xFF) == 0xCF));
+    }
+
+    private static String extension(String name) {
+        if (!StringUtils.hasText(name)) {
+            return "";
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) {
+            return "";
+        }
+        return name.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private static String first(String value, String fallback) {
+        return StringUtils.hasText(value) ? value.trim() : (fallback == null ? "" : fallback);
+    }
+
+    private static String nullToEmpty(String s) {
+        return s == null ? "" : s;
+    }
+}

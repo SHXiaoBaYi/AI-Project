@@ -31,12 +31,14 @@ public class OrderInboxService {
         if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
             return;
         }
-        if (!textParser.looksLikeOrderText(content)) {
+        boolean orderLike = textParser.looksLikeOrderText(content)
+                || (content.contains("收件人") && content.contains("地址"));
+        if (!orderLike) {
             return;
         }
         String body = content.trim();
-        if (body.length() > 8000) {
-            body = body.substring(0, 8000);
+        if (body.length() > 20000) {
+            body = body.substring(0, 20000);
         }
         jdbc.update("""
                 INSERT INTO robot_order_inbox

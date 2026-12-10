@@ -347,6 +347,49 @@ class OrderImportP0Test {
     }
 
     @Test
+    void fileParserTurnsPlainTextAndExcelIntoOrderText() throws Exception {
+        OrderFileContentParser parser = new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser());
+        String sample = """
+                发件人：甲13900000001
+                收件人1：乙13800000001
+                地址：浙江省杭州市萧山区瓜沥镇党山路1号
+                产品：
+                全羊 1件
+                积分到：13900000001
+                """;
+        List<String> fromTxt = parser.parseToOrderTexts("订单.txt", sample.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertEquals(1, fromTxt.size());
+        assertTrue(fromTxt.get(0).contains("收件人"));
+
+        org.apache.poi.xssf.usermodel.XSSFWorkbook wb = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
+        var sheet = wb.createSheet("订单");
+        var header = sheet.createRow(0);
+        header.createCell(0).setCellValue("发件人");
+        header.createCell(1).setCellValue("电话");
+        header.createCell(2).setCellValue("收件人");
+        header.createCell(3).setCellValue("电话");
+        header.createCell(4).setCellValue("地址");
+        header.createCell(5).setCellValue("产品");
+        header.createCell(6).setCellValue("数量");
+        var row = sheet.createRow(1);
+        row.createCell(0).setCellValue("甲");
+        row.createCell(1).setCellValue("13900000001");
+        row.createCell(2).setCellValue("乙");
+        row.createCell(3).setCellValue("13800000001");
+        row.createCell(4).setCellValue("浙江省杭州市萧山区瓜沥镇党山路1号");
+        row.createCell(5).setCellValue("全羊");
+        row.createCell(6).setCellValue("2");
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        wb.write(out);
+        wb.close();
+        List<String> fromXlsx = parser.parseToOrderTexts("订单.xlsx", out.toByteArray());
+        assertFalse(fromXlsx.isEmpty());
+        assertTrue(fromXlsx.get(0).contains("党山路1号"));
+        assertTrue(fromXlsx.get(0).contains("全羊"));
+        assertTrue(fromXlsx.get(0).contains("2件"));
+    }
+
+    @Test
     void groupChatPullResolvesLocalDwsCoreOnWindows() {
         String os = System.getProperty("os.name", "").toLowerCase();
         if (!os.contains("win")) {

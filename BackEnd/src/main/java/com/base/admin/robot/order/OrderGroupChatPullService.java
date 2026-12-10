@@ -226,7 +226,7 @@ public class OrderGroupChatPullService {
             if (!isStaffSender(msg)) {
                 continue;
             }
-            if (!StringUtils.hasText(msg.text()) || !textParser.looksLikeOrderText(msg.text())) {
+            if (!StringUtils.hasText(msg.text()) || !usableOrderText(msg.text())) {
                 continue;
             }
             staffOrders.add(msg);
@@ -406,8 +406,13 @@ public class OrderGroupChatPullService {
         return "t:" + Integer.toHexString(text.replaceAll("\\s+", "").hashCode());
     }
 
+    private boolean usableOrderText(String text) {
+        return textParser.looksLikeOrderText(text)
+                || (text != null && text.contains("收件人") && text.contains("地址"));
+    }
+
     private void maybeAddRaw(List<ChatMsg> out, String raw) {
-        if (StringUtils.hasText(raw) && textParser.looksLikeOrderText(raw)) {
+        if (StringUtils.hasText(raw) && usableOrderText(raw)) {
             out.add(new ChatMsg(raw.trim(), "", "", "user", 0L, false));
         }
     }
