@@ -167,7 +167,21 @@ public class AiChatService {
      * 只用 DeepSeek 视觉模型或通义视觉模型。visionProvider 为 tongyi 时优先通义，否则优先 DeepSeek。
      */
     public String describeImage(byte[] image, String mimeType, String visionProvider) {
-        if (image == null || image.length < 32 || image.length > 5_000_000) {
+        return describeImage(image, mimeType, visionProvider, null, 5_000_000);
+    }
+
+    /**
+     * 识别截图中的订单文字，按原文逐行返回，不补充图里没有的内容。
+     */
+    public String transcribeOrderImage(byte[] image, String mimeType) {
+        String prompt = "这是订单截图。请只输出图中看得见的文字，按原有分行和顺序照实列出。"
+                + "保留发件人、收件人、电话、地址、产品、数量、款已付、积分到、营业员等原文。"
+                + "不要解释，不要补充图中没有的姓名、电话、地址或商品。没有文字就输出空。";
+        return describeImage(image, mimeType, "tongyi", prompt, 8_000_000);
+    }
+
+    private String describeImage(byte[] image, String mimeType, String visionProvider, String prompt, int maxBytes) {
+        if (image == null || image.length < 32 || image.length > maxBytes) {
             return "";
         }
         String mime = StringUtils.hasText(mimeType) ? mimeType : "image/jpeg";
@@ -190,7 +204,7 @@ public class AiChatService {
             }
             try {
                 ResolvedEndpoint ep = resolveEndpoint(target[0]);
-                String text = visionOnce(ep, target[1], dataUrl);
+                String text = visionOnce(ep, target[1], dataUrl, prompt);
                 if (StringUtils.hasText(text) && !text.contains("没有可转写的文字")) {
                     return text.trim();
                 }
@@ -202,6 +216,10 @@ public class AiChatService {
     }
 
     private String visionOnce(ResolvedEndpoint ep, String model, String dataUrl) {
+        return visionOnce(ep, model, dataUrl, null);
+    }
+
+    private String visionOnce(ResolvedEndpoint ep, String model, String dataUrl, String prompt) {
         int timeoutSec = Math.max(30, aiProperties.getTimeoutSeconds());
         Duration timeout = Duration.ofSeconds(timeoutSec);
         HttpClient httpClient = HttpClient.newBuilder().connectTimeout(timeout).build();
@@ -218,7 +236,8 @@ public class AiChatService {
 
         Map<String, Object> textPart = new LinkedHashMap<>();
         textPart.put("type", "text");
-        textPart.put("text", "请做图像识别，用中文按下面六段写，每段都要有："
+        textPart.put("text", StringUtils.hasText(prompt) ? prompt
+                : "请做图像识别，用中文按下面六段写，每段都要有："
                 + "主旨：这张图在讲什么；"
                 + "风格：画面风格、版式或表现形式；"
                 + "内容：画面里的对象、场景、步骤和它们的关系；"

@@ -47,6 +47,7 @@ public class OrderGroupChatPullService {
     private final OrderDwsInstaller dwsInstaller;
     private final OrderDingTalkChatClient dingTalkChatClient;
     private final OrderGroupMessageStore groupMessageStore;
+    private final OrderGroupFilePullService groupFilePullService;
 
     public record PullResult(List<String> orderTexts, String note, boolean ok) {
     }
@@ -90,15 +91,33 @@ public class OrderGroupChatPullService {
                 texts.addAll(extractOrderTexts(groupMessageStore.loadWindowJson(
                         openConversationId.trim(), windowStart)));
             }
+            String fileNote = "";
+            boolean fileOk = true;
+            if (groupFilePullService != null) {
+                OrderGroupFilePullService.FilePull files = groupFilePullService.pullWindowFiles(
+                        openConversationId.trim(), windowStart);
+                fileOk = files.ok();
+                fileNote = files.note() == null ? "" : files.note();
+                if (files.orderTexts() != null) {
+                    for (String text : files.orderTexts()) {
+                        if (usableOrderText(text)) {
+                            texts.add(text.trim());
+                        }
+                    }
+                }
+            }
             texts = keepLastTextPerCustomer(texts);
-            if (!apiOk && texts.isEmpty() && StringUtils.hasText(apiError) && groupMessageStore == null) {
+            if (!apiOk && texts.isEmpty() && StringUtils.hasText(apiError) && !StringUtils.hasText(fileNote)) {
                 return new PullResult(List.of(), apiError, false);
             }
-            if (!apiOk && texts.isEmpty() && StringUtils.hasText(apiError)) {
-                return new PullResult(List.of(), apiError, false);
+            if (texts.isEmpty() && !fileOk && StringUtils.hasText(fileNote)) {
+                return new PullResult(List.of(), fileNote, false);
             }
-            return new PullResult(texts,
-                    "已通过钉钉接口读取员工订单 " + texts.size() + " 段（仅正常员工；同客户取最后一条）", true);
+            String note = "已通过钉钉接口读取员工订单 " + texts.size() + " 段（仅正常员工；同客户取最后一条）";
+            if (StringUtils.hasText(fileNote)) {
+                note = note + "；" + fileNote;
+            }
+            return new PullResult(texts, note, true);
         } catch (Exception ex) {
             log.warn("pull group chat failed cid={}: {}", openConversationId, ex.getMessage());
             return new PullResult(List.of(), "钉钉拉取群消息异常：" + ex.getMessage(), false);

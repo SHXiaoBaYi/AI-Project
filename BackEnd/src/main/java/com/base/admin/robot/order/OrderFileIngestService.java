@@ -1,5 +1,6 @@
 package com.base.admin.robot.order;
 
+import com.base.admin.service.AiChatService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -20,6 +21,7 @@ public class OrderFileIngestService {
     private final OrderGroupMessageStore groupMessageStore;
     private final OrderInboxService orderInboxService;
     private final OrderTextParser textParser;
+    private final AiChatService aiChatService;
 
     public record IngestResult(int blocks, String error) {
     }
@@ -30,7 +32,18 @@ public class OrderFileIngestService {
         if (!downloaded.ok()) {
             return new IngestResult(0, downloaded.error());
         }
-        List<String> texts = fileParser.parseToOrderTexts(fileName, downloaded.bytes());
+        List<String> texts;
+        if (OrderFileContentParser.looksLikeImage(fileName, downloaded.bytes())) {
+            String recognized = aiChatService.transcribeOrderImage(
+                    downloaded.bytes(), OrderFileContentParser.imageMime(fileName, downloaded.bytes()));
+            texts = fileParser.parseRecognizedText(recognized);
+            if (texts.isEmpty() && StringUtils.hasText(recognized)
+                    && recognized.contains("收件人") && recognized.contains("地址")) {
+                texts = List.of(recognized.trim());
+            }
+        } else {
+            texts = fileParser.parseToOrderTexts(fileName, downloaded.bytes());
+        }
         if (texts.isEmpty()) {
             return new IngestResult(0, "文件「" + (fileName == null ? "" : fileName) + "」未解析出订单内容");
         }

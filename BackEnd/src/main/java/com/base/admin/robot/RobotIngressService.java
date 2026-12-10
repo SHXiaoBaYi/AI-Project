@@ -63,8 +63,8 @@ public class RobotIngressService {
         FileRef fileRef = extractFile(message);
         String fileError = "";
         int fileBlocks = 0;
+        String robotCode = blank(readString(message, "getRobotCode", "robotCode"));
         if (fileRef != null && StringUtils.hasText(conversationId)) {
-            String robotCode = blank(readString(message, "getRobotCode", "robotCode"));
             OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
                     conversationId, message.getMsgId(), staffId, blank(message.getSenderNick()),
                     fileRef.downloadCode(), fileRef.fileName(), robotCode, message.getCreateAt());
@@ -72,6 +72,26 @@ public class RobotIngressService {
             fileError = ingested.error() == null ? "" : ingested.error();
             log.info("robot file message cid={} name={} blocks={} err={}",
                     conversationId, fileRef.fileName(), fileBlocks, fileError);
+        }
+        java.util.List<FileRef> pictures = extractPictures(message);
+        for (int i = 0; i < pictures.size(); i++) {
+            if (!StringUtils.hasText(conversationId)) {
+                break;
+            }
+            FileRef pic = pictures.get(i);
+            String picMsgId = (message.getMsgId() == null ? "pic" : message.getMsgId()) + "-img" + i;
+            OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
+                    conversationId, picMsgId, staffId, blank(message.getSenderNick()),
+                    pic.downloadCode(), pic.fileName(), robotCode, message.getCreateAt());
+            fileBlocks += ingested.blocks();
+            if (StringUtils.hasText(ingested.error())) {
+                fileError = ingested.error();
+            }
+            if (fileRef == null) {
+                fileRef = pic;
+            }
+            log.info("robot picture message cid={} blocks={} err={}",
+                    conversationId, ingested.blocks(), ingested.error());
         }
 
         boolean mentioned = isMentioned(message, text);
@@ -115,9 +135,9 @@ public class RobotIngressService {
         if (!StringUtils.hasText(text)) {
             if (fileRef != null) {
                 if (fileBlocks > 0) {
-                    assistant.replyPlain(webhook, "已解析文件内容。出表请发送「生成发货单」。");
+                    assistant.replyPlain(webhook, "已解析文件或截图内容。出表请发送「生成发货单」。");
                 } else {
-                    assistant.replyPlain(webhook, StringUtils.hasText(fileError) ? fileError : "文件未解析出订单内容。");
+                    assistant.replyPlain(webhook, StringUtils.hasText(fileError) ? fileError : "文件或截图未解析出订单内容。");
                 }
                 return;
             }
@@ -322,6 +342,46 @@ public class RobotIngressService {
     }
 
     private record FileRef(String downloadCode, String fileName) {
+    }
+
+    /** 截图 / 图片消息，以及富文本里的图片。 */
+    private static java.util.List<FileRef> extractPictures(ChatbotMessage message) {
+        java.util.List<FileRef> out = new java.util.ArrayList<>();
+        if (message == null) {
+            return out;
+        }
+        String type = message.getMsgtype() == null ? "" : message.getMsgtype().trim();
+        com.dingtalk.open.app.api.models.bot.MessageContent content = message.getContent();
+        if (content == null) {
+            content = message.getText();
+        }
+        if (content == null) {
+            return out;
+        }
+        if ("picture".equalsIgnoreCase(type) || "image".equalsIgnoreCase(type)) {
+            String code = StringUtils.hasText(content.getDownloadCode())
+                    ? content.getDownloadCode() : content.getPictureDownloadCode();
+            if (StringUtils.hasText(code)) {
+                out.add(new FileRef(code.trim(), "screenshot.png"));
+            }
+        }
+        if (content.getRichText() != null) {
+            int i = 0;
+            for (com.dingtalk.open.app.api.models.bot.MessageContent part : content.getRichText()) {
+                if (part == null) {
+                    continue;
+                }
+                String code = StringUtils.hasText(part.getDownloadCode())
+                        ? part.getDownloadCode() : part.getPictureDownloadCode();
+                String partType = part.getType() == null ? "" : part.getType();
+                if (StringUtils.hasText(code) && (partType.toLowerCase().contains("picture")
+                        || partType.toLowerCase().contains("image")
+                        || !StringUtils.hasText(part.getText()))) {
+                    out.add(new FileRef(code.trim(), "screenshot-" + (i++) + ".png"));
+                }
+            }
+        }
+        return out;
     }
 
     /** 文件消息，以及内容里带 downloadCode 的附件。 */

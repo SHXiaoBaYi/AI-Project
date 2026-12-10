@@ -45,4 +45,9 @@ public class OrderImportProperties {
      * 也可写在 sys_debao_app.shop_id；本配置优先。
      */
     private Long debaoShopId;
+
+    /**
+     * 读取群文件的操作人 unionId。须为群成员。为空时使用已绑定员工的 unionId。
+     */
+    private String groupFileOperatorUnionId = "";
 }

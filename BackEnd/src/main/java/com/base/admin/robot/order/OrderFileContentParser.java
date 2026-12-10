@@ -41,6 +41,51 @@ public class OrderFileContentParser {
         this.textParser = textParser;
     }
 
+    public List<String> parseRecognizedText(String text) {
+        return normalizeTexts(text);
+    }
+
+    public static boolean looksLikeImage(String fileName, byte[] bytes) {
+        String ext = "";
+        if (StringUtils.hasText(fileName)) {
+            int dot = fileName.lastIndexOf('.');
+            if (dot >= 0 && dot < fileName.length() - 1) {
+                ext = fileName.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+            }
+        }
+        if (ext.equals("png") || ext.equals("jpg") || ext.equals("jpeg") || ext.equals("gif")
+                || ext.equals("bmp") || ext.equals("webp")) {
+            return true;
+        }
+        if (bytes == null || bytes.length < 4) {
+            return false;
+        }
+        return (bytes[0] == (byte) 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47)
+                || (bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xD8)
+                || (bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F')
+                || (bytes[0] == 'B' && bytes[1] == 'M')
+                || (bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[8] == 'W' && bytes[9] == 'E');
+    }
+
+    public static String imageMime(String fileName, byte[] bytes) {
+        if (bytes != null && bytes.length >= 3 && bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xD8) {
+            return "image/jpeg";
+        }
+        if (bytes != null && bytes.length >= 4 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F') {
+            return "image/gif";
+        }
+        if (bytes != null && bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I') {
+            return "image/webp";
+        }
+        if (StringUtils.hasText(fileName) && fileName.toLowerCase(java.util.Locale.ROOT).endsWith(".jpg")) {
+            return "image/jpeg";
+        }
+        if (StringUtils.hasText(fileName) && fileName.toLowerCase(java.util.Locale.ROOT).endsWith(".jpeg")) {
+            return "image/jpeg";
+        }
+        return "image/png";
+    }
+
     public List<String> parseToOrderTexts(String fileName, byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
             return List.of();

@@ -1,0 +1,416 @@
+package com.base.admin.robot.order;
+
+import com.base.admin.config.DingTalkProperties;
+import com.base.admin.service.AiChatService;
+import com.base.admin.service.DingTalkAppService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 定期汇总时读取群文件空间：群里发出的文件会落到群文件，不依赖机器人回调。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class OrderGroupFilePullService {
+
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private static final int MAX_FILES = 40;
+    private static final int MAX_BYTES = 10 * 1024 * 1024;
+
+    private final DingTalkAppService dingTalkAppService;
+    private final DingTalkProperties dingTalkProperties;
+    private final ObjectMapper objectMapper;
+    private final JdbcTemplate jdbc;
+    private final OrderFileContentParser fileParser;
+    private final AiChatService aiChatService;
+    private final OrderImportProperties properties;
+
+    private final HttpClient http = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
+
+    public record FilePull(List<String> orderTexts, String note, boolean ok) {
+    }
+
+    public FilePull pullWindowFiles(String openConversationId, LocalDateTime windowStart) {
+        if (!StringUtils.hasText(openConversationId) || windowStart == null) {
+            return new FilePull(List.of(), "", true);
+        }
+        DingTalkAppService.Credential cred = credential();
+        if (cred == null) {
+            return new FilePull(List.of(), "钉钉应用未配置，无法读取群文件", false);
+        }
+        try {
+            String token = accessToken(cred);
+            List<String> operators = operatorUnionIds(token, openConversationId, windowStart);
+            if (operators.isEmpty()) {
+                return new FilePull(List.of(), "没有可用于读取群文件的成员 unionId", false);
+            }
+            String spaceId = "";
+            String unionId = "";
+            String lastError = "";
+            for (String candidate : operators) {
+                SpaceQuery space = querySpace(token, candidate, openConversationId.trim());
+                if (space.ok()) {
+                    spaceId = space.spaceId();
+                    unionId = candidate;
+                    break;
+                }
+                lastError = space.error();
+            }
+            if (!StringUtils.hasText(spaceId)) {
+                return new FilePull(List.of(), "读取群文件空间失败：" + lastError, false);
+            }
+            List<GroupFile> files = listWindowFiles(token, spaceId, unionId, windowStart);
+            List<String> texts = new ArrayList<>();
+            int parsed = 0;
+            int failed = 0;
+            for (GroupFile file : files) {
+                try {
+                    byte[] bytes = download(token, spaceId, unionId, file);
+                    if (bytes == null || bytes.length == 0) {
+                        failed++;
+                        continue;
+                    }
+                    List<String> part = parseBytes(file.name(), bytes);
+                    texts.addAll(part);
+                    parsed++;
+                } catch (Exception ex) {
+                    failed++;
+                    log.warn("parse group file failed name={}: {}", file.name(), ex.getMessage());
+                }
+            }
+            String note = "群文件识别 " + parsed + " 个，解析出订单 " + texts.size() + " 段"
+                    + (failed > 0 ? "，失败 " + failed + " 个" : "");
+            log.info("group files cid={} space={} files={} texts={}", openConversationId, spaceId, files.size(), texts.size());
+            return new FilePull(texts, note, true);
+        } catch (Exception ex) {
+            log.warn("pull group files failed cid={}: {}", openConversationId, ex.getMessage());
+            return new FilePull(List.of(), "读取群文件异常：" + ex.getMessage(), false);
+        }
+    }
+
+    private List<String> parseBytes(String fileName, byte[] bytes) {
+        if (OrderFileContentParser.looksLikeImage(fileName, bytes)) {
+            String recognized = aiChatService.transcribeOrderImage(
+                    bytes, OrderFileContentParser.imageMime(fileName, bytes));
+            List<String> texts = fileParser.parseRecognizedText(recognized);
+            if (texts.isEmpty() && StringUtils.hasText(recognized)
+                    && recognized.contains("收件人") && recognized.contains("地址")) {
+                return List.of(recognized.trim());
+            }
+            return texts;
+        }
+        return fileParser.parseToOrderTexts(fileName, bytes);
+    }
+
+    private List<String> operatorUnionIds(String token, String conversationId, LocalDateTime windowStart) {
+        Set<String> ids = new LinkedHashSet<>();
+        if (StringUtils.hasText(properties.getGroupFileOperatorUnionId())) {
+            ids.add(properties.getGroupFileOperatorUnionId().trim());
+        }
+        try {
+            List<String> stored = jdbc.query("""
+                    SELECT dingtalk_union_id FROM hr_user_dingtalk
+                     WHERE is_active = 1 AND dingtalk_union_id IS NOT NULL AND dingtalk_union_id <> ''
+                     LIMIT 30
+                    """, (rs, i) -> rs.getString(1));
+            ids.addAll(stored);
+        } catch (Exception ex) {
+            log.debug("load stored unionId failed: {}", ex.getMessage());
+        }
+        try {
+            List<String> staffIds = jdbc.query("""
+                    SELECT DISTINCT staff_id FROM robot_order_group_msg
+                     WHERE open_conversation_id = ? AND staff_id <> '' AND create_time >= ?
+                     ORDER BY staff_id
+                     LIMIT 20
+                    """, (rs, i) -> rs.getString(1), conversationId, java.sql.Timestamp.valueOf(windowStart.minusDays(7)));
+            String oldToken = oldAccessToken();
+            for (String staffId : staffIds) {
+                String unionId = unionIdOf(oldToken, staffId);
+                if (StringUtils.hasText(unionId)) {
+                    ids.add(unionId);
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("resolve sender unionId failed: {}", ex.getMessage());
+        }
+        return new ArrayList<>(ids);
+    }
+
+    private record SpaceQuery(String spaceId, String error) {
+        boolean ok() {
+            return StringUtils.hasText(spaceId);
+        }
+    }
+
+    private SpaceQuery querySpace(String token, String unionId, String conversationId) throws Exception {
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("openConversationId", conversationId);
+        JsonNode json = post(token,
+                "https://api.dingtalk.com/v1.0/convFile/conversations/spaces/query?unionId=" + enc(unionId),
+                body);
+        String spaceId = json.path("space").path("spaceId").asText("");
+        if (!StringUtils.hasText(spaceId)) {
+            return new SpaceQuery("", brief(json));
+        }
+        return new SpaceQuery(spaceId, "");
+    }
+
+    private record GroupFile(String id, String name, String createTime, long size) {
+    }
+
+    private List<GroupFile> listWindowFiles(String token, String spaceId, String unionId, LocalDateTime windowStart)
+            throws Exception {
+        List<GroupFile> out = new ArrayList<>();
+        String next = "";
+        Instant start = windowStart.atZone(SHANGHAI).toInstant();
+        for (int page = 0; page < Math.max(1, properties.getChatPullPageLimit()); page++) {
+            ObjectNode body = objectMapper.createObjectNode();
+            ObjectNode option = body.putObject("option");
+            option.put("maxResults", 50);
+            option.put("order", "DESC");
+            if (StringUtils.hasText(next)) {
+                option.put("nextToken", next);
+            }
+            JsonNode json = post(token,
+                    "https://api.dingtalk.com/v1.0/storage/spaces/" + enc(spaceId)
+                            + "/dentries/listAll?unionId=" + enc(unionId),
+                    body);
+            JsonNode dentries = json.path("dentries");
+            boolean olderThanWindow = false;
+            if (dentries.isArray()) {
+                for (JsonNode item : dentries) {
+                    if (!"FILE".equalsIgnoreCase(item.path("type").asText())) {
+                        continue;
+                    }
+                    String status = item.path("status").asText("NORMAL");
+                    if (StringUtils.hasText(status) && !"NORMAL".equalsIgnoreCase(status)) {
+                        continue;
+                    }
+                    String name = item.path("name").asText("");
+                    if (skipGenerated(name)) {
+                        continue;
+                    }
+                    Instant created = parseTime(item.path("createTime").asText(item.path("modifiedTime").asText("")));
+                    if (created != null && created.isBefore(start)) {
+                        olderThanWindow = true;
+                        continue;
+                    }
+                    long size = item.path("size").asLong(0);
+                    if (size > MAX_BYTES) {
+                        continue;
+                    }
+                    out.add(new GroupFile(item.path("id").asText(""), name, item.path("createTime").asText(""), size));
+                    if (out.size() >= MAX_FILES) {
+                        return out;
+                    }
+                }
+            }
+            next = json.path("nextToken").asText("");
+            if (!StringUtils.hasText(next) || olderThanWindow) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    private byte[] download(String token, String spaceId, String unionId, GroupFile file) throws Exception {
+        if (!StringUtils.hasText(file.id())) {
+            return null;
+        }
+        ObjectNode body = objectMapper.createObjectNode();
+        ObjectNode option = body.putObject("option");
+        option.put("preferIntranet", false);
+        JsonNode json = post(token,
+                "https://api.dingtalk.com/v1.0/storage/spaces/" + enc(spaceId)
+                        + "/dentries/" + enc(file.id()) + "/downloadInfos/query?unionId=" + enc(unionId),
+                body);
+        JsonNode info = json.path("headerSignatureInfo");
+        JsonNode urls = info.path("resourceUrls");
+        if (!urls.isArray() || urls.isEmpty()) {
+            throw new IllegalStateException("群文件未返回下载地址：" + brief(json));
+        }
+        HttpRequest.Builder builder = HttpRequest.newBuilder()
+                .uri(URI.create(urls.get(0).asText()))
+                .timeout(Duration.ofSeconds(40))
+                .GET();
+        JsonNode headers = info.path("headers");
+        if (headers.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> it = headers.fields();
+            while (it.hasNext()) {
+                Map.Entry<String, JsonNode> e = it.next();
+                if (StringUtils.hasText(e.getKey()) && e.getValue() != null) {
+                    builder.header(e.getKey(), e.getValue().asText(""));
+                }
+            }
+        }
+        HttpResponse<byte[]> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+        if (response.statusCode() >= 300) {
+            throw new IllegalStateException("下载群文件失败 HTTP " + response.statusCode());
+        }
+        return response.body();
+    }
+
+    private static boolean skipGenerated(String name) {
+        if (!StringUtils.hasText(name)) {
+            return true;
+        }
+        String n = name.trim();
+        String lower = n.toLowerCase();
+        return lower.endsWith(".dlnk")
+                || n.startsWith("发货单-")
+                || n.startsWith("ERP精品导入-")
+                || n.startsWith("ERP冷鲜顺丰导入-");
+    }
+
+    private static Instant parseTime(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        String text = raw.trim();
+        try {
+            return Instant.parse(text);
+        } catch (Exception ignored) {
+            // continue
+        }
+        try {
+            return OffsetDateTime.parse(text).toInstant();
+        } catch (Exception ignored) {
+            // continue
+        }
+        try {
+            return LocalDateTime.parse(text, DateTimeFormatter.ISO_LOCAL_DATE_TIME).atZone(SHANGHAI).toInstant();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private JsonNode post(String token, String url, ObjectNode body) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .timeout(Duration.ofSeconds(25))
+                .header("Content-Type", "application/json")
+                .header("x-acs-dingtalk-access-token", token)
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                .build();
+        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        String raw = response.body() == null ? "" : response.body();
+        JsonNode json = objectMapper.readTree(StringUtils.hasText(raw) ? raw : "{}");
+        if (response.statusCode() >= 400 && json instanceof ObjectNode obj) {
+            obj.put("httpStatus", response.statusCode());
+        }
+        return json;
+    }
+
+    private String accessToken(DingTalkAppService.Credential credential) throws Exception {
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("appKey", credential.clientId());
+        body.put("appSecret", credential.clientSecret());
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("https://api.dingtalk.com/v1.0/oauth2/accessToken"))
+                .timeout(Duration.ofSeconds(10))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                .build();
+        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
+        String token = json.path("accessToken").asText("");
+        if (!StringUtils.hasText(token)) {
+            throw new IllegalStateException("获取钉钉访问凭证失败");
+        }
+        return token;
+    }
+
+    private String oldAccessToken() throws Exception {
+        DingTalkAppService.Credential cred = credential();
+        if (cred == null) {
+            return "";
+        }
+        String url = "https://oapi.dingtalk.com/gettoken?appkey=" + enc(cred.clientId())
+                + "&appsecret=" + enc(cred.clientSecret());
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .timeout(Duration.ofSeconds(10))
+                .GET()
+                .build();
+        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
+        return json.path("access_token").asText("");
+    }
+
+    private String unionIdOf(String accessToken, String userId) {
+        if (!StringUtils.hasText(accessToken) || !StringUtils.hasText(userId)) {
+            return "";
+        }
+        try {
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("userid", userId.trim());
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create("https://oapi.dingtalk.com/topapi/v2/user/get?access_token=" + enc(accessToken)))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                    .build();
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
+            return json.path("result").path("unionid").asText("");
+        } catch (Exception ex) {
+            return "";
+        }
+    }
+
+    private DingTalkAppService.Credential credential() {
+        DingTalkAppService.Credential stored = dingTalkAppService.credential();
+        if (stored != null) {
+            return stored;
+        }
+        if (dingTalkProperties.isEnabled()
+                && StringUtils.hasText(dingTalkProperties.getClientId())
+                && StringUtils.hasText(dingTalkProperties.getClientSecret())) {
+            return new DingTalkAppService.Credential(
+                    dingTalkProperties.getClientId().trim(), dingTalkProperties.getClientSecret().trim());
+        }
+        return null;
+    }
+
+    private static String enc(String value) {
+        return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8);
+    }
+
+    private static String brief(JsonNode json) {
+        if (json == null) {
+            return "";
+        }
+        String msg = json.path("message").asText(json.path("errmsg").asText(json.path("code").asText("")));
+        return msg == null ? "" : msg;
+    }
+}
