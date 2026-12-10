@@ -307,6 +307,57 @@ public class DebaoPopClient {
     }
 
     /**
+     * 店铺查询 {@code foonsu.erp.shop.shopInfo}。不传 shopId 时分页返回店铺列表。
+     */
+    public List<ShopInfo> listShops(Stored stored) {
+        if (stored == null || !StringUtils.hasText(stored.clientId()) || !StringUtils.hasText(stored.clientSecret())) {
+            throw new IllegalArgumentException("企得宝凭证缺失");
+        }
+        String gateway = "prod".equalsIgnoreCase(stored.gatewayEnv()) ? GATEWAY_PROD : GATEWAY_TEST;
+        String clientId = stored.clientId().trim();
+        String secret = stored.clientSecret().trim();
+        List<ShopInfo> all = new ArrayList<>();
+        for (int page = 1; page <= 20; page++) {
+            Map<String, Object> biz = new LinkedHashMap<>();
+            biz.put("pageIndex", page);
+            biz.put("pageSize", 50);
+            CallResult call = call(gateway, clientId, secret, DEFAULT_PARTNER_ID, METHOD_SHOP_INFO, biz);
+            if (call.error() != null) {
+                throw new IllegalStateException("店铺查询失败：" + call.error());
+            }
+            JsonNode root = call.json();
+            if (root == null || !root.path("success").asBoolean(false)) {
+                String msg = root == null ? "空响应"
+                        : root.path("msg").asText(root.path("errorCode").asText("未知错误"));
+                throw new IllegalStateException("店铺查询被网关拒绝：" + msg);
+            }
+            JsonNode list = root.path("data").path("data");
+            if (!list.isArray() || list.isEmpty()) {
+                break;
+            }
+            for (JsonNode node : list) {
+                long id = node.path("shopId").asLong(0);
+                if (id <= 0) {
+                    continue;
+                }
+                all.add(new ShopInfo(id, node.path("shopName").asText(""), node.path("status").asText(""),
+                        node.path("shopPlatformCode").asText("")));
+            }
+            int total = root.path("data").path("total").asInt(all.size());
+            if (all.size() >= total || list.size() < 50) {
+                break;
+            }
+        }
+        return all;
+    }
+
+    public record ShopInfo(long shopId, String shopName, String status, String shopPlatformCode) {
+        public boolean enabled() {
+            return !StringUtils.hasText(status) || "1".equals(status.trim());
+        }
+    }
+
+    /**
      * 分页拉取启用中的系统商品（含编码、名称、规格、标准售价）。
      * 接口不支持按自由品名搜索，调用方需本地做品名匹配。
      */

@@ -108,7 +108,9 @@ public class OrderErpImportService {
         sb.append("- 店铺 shopId：").append(shopId == null ? "未配置" : shopId).append("\n");
         sb.append("\n将按上述 ERP 表中的数据写入企得宝。\n");
         if (shopId == null) {
-            sb.append("\n**请先配置 shopId**：`robot.order-import.debao-shop-id` 或 `sys_debao_app.shop_id`。\n");
+            sb.append("\n**未能取得企得宝店铺**：")
+                    .append(StringUtils.hasText(shopLookupError) ? shopLookupError : "店铺查询没有返回可用店铺")
+                    .append("\n");
         }
         if (missingCode > 0) {
             sb.append("\n**有行缺少商品编码**，企得宝可能拒单；请先在发货单/ERP 表补编码后再导入。\n");
@@ -134,7 +136,7 @@ public class OrderErpImportService {
         Long shopId = resolveShopId(stored);
         if (shopId == null) {
             return new ImportResult(0, 0, List.of(),
-                    "未配置企得宝 shopId，无法导入。请配置 robot.order-import.debao-shop-id 或 sys_debao_app.shop_id。");
+                    StringUtils.hasText(shopLookupError) ? shopLookupError : "未能从企得宝取得店铺，无法导入。");
         }
         String payTime = StringUtils.hasText(batch.getPayTime())
                 ? normalizePayTime(batch.getPayTime())
@@ -244,11 +246,15 @@ public class OrderErpImportService {
         return body;
     }
 
+    private volatile Long cachedShopId;
+    private volatile String shopLookupError = "";
+
     private Long resolveShopId() {
         return resolveShopId(null);
     }
 
     private Long resolveShopId(DebaoAppService.Stored stored) {
+        shopLookupError = "";
         if (properties.getDebaoShopId() != null && properties.getDebaoShopId() > 0) {
             return properties.getDebaoShopId();
         }
@@ -257,10 +263,49 @@ public class OrderErpImportService {
             try {
                 s = debaoAppService.requireStored();
             } catch (Exception ex) {
+                shopLookupError = ex.getMessage() == null ? "企得宝凭证不可用" : ex.getMessage();
                 return null;
             }
         }
-        return s.shopId();
+        if (s.shopId() != null && s.shopId() > 0) {
+            return s.shopId();
+        }
+        if (cachedShopId != null && cachedShopId > 0) {
+            return cachedShopId;
+        }
+        try {
+            List<DebaoPopClient.ShopInfo> shops = debaoPopClient.listShops(s);
+            DebaoPopClient.ShopInfo picked = pickShop(shops);
+            if (picked == null) {
+                shopLookupError = "企得宝店铺查询没有返回可用店铺";
+                return null;
+            }
+            cachedShopId = picked.shopId();
+            log.info("debao shopId fallback shopId={} name={}", picked.shopId(), picked.shopName());
+            return cachedShopId;
+        } catch (Exception ex) {
+            shopLookupError = "企得宝店铺查询失败：" + (ex.getMessage() == null ? "未知错误" : ex.getMessage());
+            log.warn("list debao shops failed: {}", ex.getMessage());
+            return null;
+        }
+    }
+
+    /** 未配置 shopId 时，优先取启用中的店铺，否则取列表中的第一家。 */
+    static DebaoPopClient.ShopInfo pickShop(List<DebaoPopClient.ShopInfo> shops) {
+        if (shops == null || shops.isEmpty()) {
+            return null;
+        }
+        for (DebaoPopClient.ShopInfo shop : shops) {
+            if (shop != null && shop.shopId() > 0 && shop.enabled()) {
+                return shop;
+            }
+        }
+        for (DebaoPopClient.ShopInfo shop : shops) {
+            if (shop != null && shop.shopId() > 0) {
+                return shop;
+            }
+        }
+        return null;
     }
 
     private static String normalizePayTime(String raw) {
