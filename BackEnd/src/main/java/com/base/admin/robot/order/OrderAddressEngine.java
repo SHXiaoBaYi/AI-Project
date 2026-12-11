@@ -26,7 +26,18 @@ public class OrderAddressEngine {
             "^([\u4e00-\u9fa5]{2,12}(?:区|县|市|旗|林区|新区|自治县))");
     /** 详细地址需含可派送粒度 */
     private static final Pattern DETAIL_OK = Pattern.compile(
-            "[0-9０-９]+\\s*号|号楼|栋|幢|单元|室|层|弄|村|组|小区|大厦|广场|花园|院|巷|道\\d|路\\d");
+            "[0-9０-９]+\\s*号|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|大厦|广场|花园|院|巷|道\\d|路\\d");
+    private static final String[][] PROVINCE_ALIAS = {
+            {"内蒙古", "内蒙古自治区"}, {"黑龙江", "黑龙江省"},
+            {"新疆", "新疆维吾尔自治区"}, {"广西", "广西壮族自治区"},
+            {"宁夏", "宁夏回族自治区"}, {"西藏", "西藏自治区"},
+            {"河北", "河北省"}, {"山西", "山西省"}, {"辽宁", "辽宁省"}, {"吉林", "吉林省"},
+            {"江苏", "江苏省"}, {"浙江", "浙江省"}, {"安徽", "安徽省"}, {"福建", "福建省"},
+            {"江西", "江西省"}, {"山东", "山东省"}, {"河南", "河南省"}, {"湖北", "湖北省"},
+            {"湖南", "湖南省"}, {"广东", "广东省"}, {"海南", "海南省"}, {"四川", "四川省"},
+            {"贵州", "贵州省"}, {"云南", "云南省"}, {"陕西", "陕西省"}, {"甘肃", "甘肃省"},
+            {"青海", "青海省"}
+    };
 
     private final Map<String, String> cityToProvince = buildCityToProvince();
     /** 少量高频地标快路径；主补全区县能力走 AI */
@@ -57,6 +68,22 @@ public class OrderAddressEngine {
         Parsed p = parse(raw);
         StringBuilder fixedNote = new StringBuilder();
         boolean fixed = false;
+        if (!StringUtils.hasText(p.city) && StringUtils.hasText(p.district)) {
+            String filled = OrderCountyCities.lookup(p.province, p.district);
+            if (StringUtils.hasText(filled)) {
+                int sep = filled.indexOf('|');
+                String prov = filled.substring(0, sep);
+                String city = filled.substring(sep + 1);
+                if (!StringUtils.hasText(p.province)) {
+                    p.province = prov;
+                    fixed = true;
+                    fixedNote.append("已补省份「").append(prov).append("」；");
+                }
+                p.city = city;
+                fixed = true;
+                fixedNote.append("已按区/县补全市「").append(city).append("」；");
+            }
+        }
 
         if (!StringUtils.hasText(p.province) && StringUtils.hasText(p.city)) {
             String prov = cityToProvince.get(normalizeCityKey(p.city));
@@ -185,6 +212,17 @@ public class OrderAddressEngine {
         if (pm.find()) {
             p.province = pm.group(1);
             rest = rest.substring(pm.end());
+        } else {
+            for (String[] alias : PROVINCE_ALIAS) {
+                if (rest.startsWith(alias[0])) {
+                    p.province = alias[1];
+                    rest = rest.substring(alias[0].length());
+                    if (rest.startsWith("省")) {
+                        rest = rest.substring(1);
+                    }
+                    break;
+                }
+            }
         }
         // 已是直辖市前缀时 city 与 province 对齐
         if (p.province.matches("北京|天津|上海|重庆") || p.province.endsWith("市")

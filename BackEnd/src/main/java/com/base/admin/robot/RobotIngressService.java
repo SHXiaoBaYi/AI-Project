@@ -189,15 +189,17 @@ public class RobotIngressService {
 
         // 订单正文：收录待汇总，不走闲忙/帮助误触出表
         if (!RobotProductRules.INTENT_ORDER_IMPORT.equals(intent)
-                && (orderImportService.looksLikeOrderText(text) || OrderWindowMerger.looksLikeCorrection(text))
+                && (orderImportService.looksLikeOrderText(text) || OrderWindowMerger.isCorrectionMessage(text)
+                || OrderWindowMerger.looksLikeCorrection(text))
                 && intentRouter.isIntentEnabled(RobotProductRules.INTENT_ORDER_IMPORT)
                 && StringUtils.hasText(conversationId)) {
+            boolean correction = OrderWindowMerger.isCorrectionMessage(text);
+            String correctionText = correction ? orderInboxService.correctionReply(conversationId, text) : "";
             orderInboxService.collect(conversationId, staffId, text);
             intent = RobotProductRules.INTENT_ORDER_IMPORT;
             sessionService.appendTurn(session.sessionKey(), "user", text, intent);
-            RobotReply collected = RobotReply.text(OrderWindowMerger.looksLikeCorrection(text)
-                    && !orderImportService.looksLikeOrderText(text)
-                    ? "已记下修改，生成发货单时会更新对应订单。出表请 @我 发送「生成发货单」。"
+            RobotReply collected = RobotReply.text(correction
+                    ? correctionText
                     : "已记下本条。粘贴订单请 @我；出表请 @我 发送「生成发货单」。");
             sessionService.appendTurn(session.sessionKey(), "assistant",
                     collected.markdown() == null ? "" : collected.markdown(), intent);
@@ -429,7 +431,43 @@ public class RobotIngressService {
             }
             Method content = text.getClass().getMethod("getContent");
             Object v = content.invoke(text);
-            return v == null ? "" : String.valueOf(v);
+            String main = v == null ? "" : String.valueOf(v);
+            StringBuilder sb = new StringBuilder(main == null ? "" : main);
+            try {
+                Method rich = text.getClass().getMethod("getRichText");
+                Object parts = rich.invoke(text);
+                if (parts instanceof java.util.List<?> list) {
+                    for (Object part : list) {
+                        if (part == null) {
+                            continue;
+                        }
+                        String piece = "";
+                        try {
+                            Object pv = part.getClass().getMethod("getText").invoke(part);
+                            piece = pv == null ? "" : String.valueOf(pv);
+                        } catch (Exception ignored) {
+                            // ignore
+                        }
+                        if (!StringUtils.hasText(piece)) {
+                            try {
+                                Object pv = part.getClass().getMethod("getContent").invoke(part);
+                                piece = pv == null ? "" : String.valueOf(pv);
+                            } catch (Exception ignored) {
+                                // ignore
+                            }
+                        }
+                        if (StringUtils.hasText(piece) && !sb.toString().contains(piece)) {
+                            if (!sb.isEmpty()) {
+                                sb.append('\n');
+                            }
+                            sb.append(piece.trim());
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // 无富文本时只使用正文
+            }
+            return sb.toString();
         } catch (Exception ex) {
             return "";
         }

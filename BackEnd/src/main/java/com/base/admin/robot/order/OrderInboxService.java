@@ -34,6 +34,7 @@ public class OrderInboxService {
         }
         boolean orderLike = textParser.looksLikeOrderText(content)
                 || (content.contains("收件人") && content.contains("地址"))
+                || OrderWindowMerger.isCorrectionMessage(content)
                 || OrderWindowMerger.looksLikeCorrection(content);
         if (!orderLike) {
             return;
@@ -49,6 +50,29 @@ public class OrderInboxService {
                 """, openConversationId.trim(),
                 staffId == null ? "" : staffId.trim(),
                 body);
+    }
+
+    /** 修改已记录订单后，返回改了哪一项以及改成的内容。 */
+    public String correctionReply(String openConversationId, String text) {
+        if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(text)) {
+            return "没有找到要修改的已记录订单，请说明收件人或引用原订单消息后再改。";
+        }
+        List<String> before = new ArrayList<>();
+        try {
+            LocalDateTime start = windowStart(openConversationId);
+            if (groupMessageStore != null) {
+                for (String stored : groupMessageStore.listWindowContents(openConversationId, start)) {
+                    addWindowText(before, stored, true);
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("load stored messages for correction failed: {}", ex.getMessage());
+        }
+        String key = text.trim().replaceAll("\\s+", "");
+        before.removeIf(item -> item != null && key.equals(item.replaceAll("\\s+", "")));
+        OrderWindowMerger.CorrectionReply reply = OrderWindowMerger.previewCorrection(
+                before, text, body -> textParser.parse(body));
+        return reply.message();
     }
 
     /**
@@ -157,6 +181,7 @@ public class OrderInboxService {
         String text = content.trim();
         boolean keep = textParser.looksLikeOrderText(text)
                 || (text.contains("收件人") && text.contains("地址"))
+                || OrderWindowMerger.isCorrectionMessage(text)
                 || OrderWindowMerger.looksLikeCorrection(text);
         if (!keep) {
             return;

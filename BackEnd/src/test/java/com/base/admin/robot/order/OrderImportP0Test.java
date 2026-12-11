@@ -364,6 +364,29 @@ class OrderImportP0Test {
         assertTrue(merged.getLines().stream().anyMatch(line ->
                 "乙".equals(line.getReceiverName()) && line.getRawAddress().contains("党山路182号")));
         assertTrue(merged.getLines().stream().anyMatch(line -> "丙".equals(line.getReceiverName())));
+        OrderWindowMerger.CorrectionReply reply = OrderWindowMerger.previewCorrection(
+                List.of(first, second), correction, new OrderTextParser()::parse);
+        assertTrue(reply.applied());
+        assertTrue(reply.message().contains("地址改成了"));
+        assertTrue(reply.message().contains("党山路182号"));
+
+        String quoted = first + "\n把之前的订单地址改成福建宁化县中沙镇政府办公1楼";
+        OrderBatch quotedMerged = OrderWindowMerger.merge(List.of(first, second, quoted), new OrderTextParser()::parse);
+        assertTrue(quotedMerged.getLines().stream().anyMatch(line ->
+                "乙".equals(line.getReceiverName()) && line.getRawAddress().contains("宁化县")));
+        assertTrue(quotedMerged.getLines().stream().anyMatch(line -> "丙".equals(line.getReceiverName())));
+    }
+
+    @Test
+    void ninghuaAddressFillsSanmingCity() {
+        OrderAddressEngine engine = new OrderAddressEngine();
+        OrderLine line = new OrderLine();
+        line.setRawAddress("福建宁化县中沙镇政府办公1楼");
+        engine.enrich(line);
+        assertEquals("福建省", line.getProvince());
+        assertEquals("三明市", line.getCity());
+        assertEquals("宁化县", line.getDistrict());
+        assertTrue(line.getAddressStatus() != OrderAddressStatus.BLOCK);
     }
 
     @Test

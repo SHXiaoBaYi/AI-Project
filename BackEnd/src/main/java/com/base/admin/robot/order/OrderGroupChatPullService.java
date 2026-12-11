@@ -249,7 +249,8 @@ public class OrderGroupChatPullService {
                 continue;
             }
             if (!StringUtils.hasText(msg.text())
-                    || (!usableOrderText(msg.text()) && !OrderWindowMerger.looksLikeCorrection(msg.text()))) {
+                    || (!usableOrderText(msg.text()) && !OrderWindowMerger.looksLikeCorrection(msg.text())
+                    && !OrderWindowMerger.isCorrectionMessage(msg.text()))) {
                 continue;
             }
             staffOrders.add(msg);

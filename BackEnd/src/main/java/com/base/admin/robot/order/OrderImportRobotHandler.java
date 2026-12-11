@@ -50,12 +50,15 @@ public class OrderImportRobotHandler {
         }
 
         if (!"export".equals(utteranceType) && !isTriggerOnly(t) && !"prompt".equals(utteranceType)) {
-            if ((orderImportService.looksLikeOrderText(t) || OrderWindowMerger.looksLikeCorrection(t))
+            if ((orderImportService.looksLikeOrderText(t) || OrderWindowMerger.isCorrectionMessage(t)
+                    || OrderWindowMerger.looksLikeCorrection(t))
                     && StringUtils.hasText(conversationId)) {
+                boolean correction = OrderWindowMerger.isCorrectionMessage(t);
+                String reply = correction ? orderInboxService.correctionReply(conversationId, t) : "";
                 orderInboxService.collect(conversationId, staffId, t);
                 sessionService.clear(session.sessionKey());
-                if (OrderWindowMerger.looksLikeCorrection(t) && !orderImportService.looksLikeOrderText(t)) {
-                    return RobotReply.text("已记下修改，生成发货单时会更新对应订单。出表请 @我 发送「生成发货单」。");
+                if (correction) {
+                    return RobotReply.text(reply);
                 }
                 return RobotReply.text("已记下本条。出表请 @我 发送「生成发货单」。");
             }
