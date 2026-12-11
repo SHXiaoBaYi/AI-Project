@@ -246,8 +246,9 @@ public class RobotIntentRouter {
         }
         String s = t.replaceAll("\\s+", "");
         return s.equals("生成发货单") || s.equals("发货单") || s.equals("导单")
-                || s.equals("重新生成") || s.equals("生成导入表") || s.equals("订单导入")
-                || s.equals("导入订单") || s.equals("导单帮我");
+                || s.equals("重新生成") || s.equals("生成导入表") || s.equals("生成导入文件")
+                || s.equals("生成ERP导入表") || s.equals("生成ERP") || s.equals("出导入文件")
+                || s.equals("订单导入") || s.equals("导入订单") || s.equals("导单帮我");
     }
 
     private static boolean isErpImportTrigger(String t) {

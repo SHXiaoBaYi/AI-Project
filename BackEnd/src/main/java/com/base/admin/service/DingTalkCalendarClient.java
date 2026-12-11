@@ -356,6 +356,57 @@ public class DingTalkCalendarClient {
         }
     }
 
+    /**
+     * 单聊文件消息：先 media/upload，再 robot/oToMessages/batchSend（msgKey=sampleFile）。
+     */
+    public NoticeCall sendRobotPrivateFile(String staffId, Path file, String displayFileName) {
+        if (!ready()) {
+            return NoticeCall.fail("钉钉未配置");
+        }
+        if (!StringUtils.hasText(staffId)) {
+            return NoticeCall.fail("缺少单聊用户");
+        }
+        if (file == null || !Files.isRegularFile(file)) {
+            return NoticeCall.fail("文件不存在");
+        }
+        try {
+            DingTalkAppService.Credential cred = credential();
+            if (cred == null || !StringUtils.hasText(cred.clientId())) {
+                return NoticeCall.fail("钉钉 ClientId 未配置，无法发单聊文件");
+            }
+            String token = accessToken(cred);
+            String shown = StringUtils.hasText(displayFileName) ? displayFileName.trim() : file.getFileName().toString();
+            String ext = "";
+            int dot = shown.lastIndexOf('.');
+            if (dot > 0 && dot < shown.length() - 1) {
+                ext = shown.substring(dot + 1).toLowerCase(Locale.ROOT);
+            }
+            if (!StringUtils.hasText(ext)) {
+                ext = "xlsx";
+                if (!shown.toLowerCase(Locale.ROOT).endsWith(".xlsx")) {
+                    shown = shown + ".xlsx";
+                }
+            }
+            String uploadName = "order-" + System.currentTimeMillis() + "." + ext;
+            String mediaId = uploadMedia(token, file, uploadName);
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("robotCode", cred.clientId().trim());
+            body.putArray("userIds").add(staffId.trim());
+            body.put("msgKey", "sampleFile");
+            ObjectNode param = objectMapper.createObjectNode();
+            param.put("mediaId", mediaId);
+            param.put("fileName", shown);
+            param.put("fileType", ext);
+            body.put("msgParam", objectMapper.writeValueAsString(param));
+            apiPost(token, "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend", body);
+            return NoticeCall.ok(false);
+        } catch (BusinessException ex) {
+            return NoticeCall.fail(ex.getMessage());
+        } catch (Exception ex) {
+            return NoticeCall.fail("机器人发单聊文件失败：" + ex.getMessage());
+        }
+    }
+
     private String findFreshGroupSessionWebhook(String openConversationId) {
         try {
             return jdbc.query("""

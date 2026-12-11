@@ -15,4 +15,7 @@ public class RobotOrderImportSettingsVO {
 
     @Schema(description = "汇总规则列表（群关键字 + 每日时刻，可多条）")
     private List<RobotOrderImportRuleVO> rules = new ArrayList<>();
+
+    @Schema(description = "交易单号时间段列表")
+    private List<RobotOrderTradePeriodVO> periods = new ArrayList<>();
 }

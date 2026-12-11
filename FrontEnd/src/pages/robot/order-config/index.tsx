@@ -8,16 +8,20 @@ import PermissionButton from '@/components/Buttons/PermissionButton';
 import { usePermission } from '@/hooks/usePermission';
 import {
   createRobotOrderImportRuleApi,
+  createRobotOrderTradePeriodApi,
   deleteRobotOrderImportRuleApi,
+  deleteRobotOrderTradePeriodApi,
   getRobotOrderImportConfigApi,
   listRobotOrderImportRulesApi,
   saveRobotOrderImportHintApi,
   updateRobotOrderImportRuleApi,
+  updateRobotOrderTradePeriodApi,
   type RobotOrderImportRule,
+  type RobotOrderTradePeriod,
 } from '@/api/robot';
 
 const DEFAULT_HINT =
-  '提示：按「导单配置」规则，匹配群在设定时刻会主动拉取群消息并汇总「上次成功 → 现在」（从未成功则从机器人进群时间起），按模板发出发货单 / ERP 精品（有冷鲜再加冷鲜顺丰表）；请以该时刻后最新附件为准。群内粘贴订单请 @机器人；立刻出表请 @「生成发货单」，核对发货单后 @「已核对发货单」，按 ERP 精品表和冷鲜顺丰表写入企得宝。';
+  '提示：下单群只记录已确认的订单文字或发货单文件。定时或 @「生成导入文件」后，按「上次生成成功 → 现在」汇总，发出 ERP-精品门店订单导入表格.xls（有冷鲜再加 ERP-冷鲜顺丰导入表格.xls）。群内不生成发货单，也不写入企得宝。';
 
 type RuleFormValues = {
   ruleName?: string;
@@ -28,6 +32,14 @@ type RuleFormValues = {
   sortOrder?: number;
 };
 
+type PeriodFormValues = {
+  periodCode: string;
+  startTime: Dayjs;
+  endTime: Dayjs;
+  enabled: boolean;
+  sortOrder?: number;
+};
+
 const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
   const { message } = App.useApp();
   const { has } = usePermission();
@@ -35,17 +47,25 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
   const actionRef = useRef<ActionType>(null);
   const [hintForm] = Form.useForm();
   const [ruleForm] = Form.useForm<RuleFormValues>();
+  const [periodForm] = Form.useForm<PeriodFormValues>();
+  const periodActionRef = useRef<ActionType>(null);
   const [hintSaving, setHintSaving] = useState(false);
   const [ruleOpen, setRuleOpen] = useState(false);
   const [ruleSaving, setRuleSaving] = useState(false);
   const [editing, setEditing] = useState<RobotOrderImportRule | null>(null);
   const [ruleCount, setRuleCount] = useState(0);
+  const [periodOpen, setPeriodOpen] = useState(false);
+  const [periodSaving, setPeriodSaving] = useState(false);
+  const [editingPeriod, setEditingPeriod] = useState<RobotOrderTradePeriod | null>(null);
+  const [periods, setPeriods] = useState<RobotOrderTradePeriod[]>([]);
 
   const load = async () => {
     const data = await getRobotOrderImportConfigApi();
     hintForm.setFieldsValue({ resultHint: data?.resultHint || DEFAULT_HINT });
     setRuleCount(data?.rules?.length || 0);
+    setPeriods(data?.periods || []);
     actionRef.current?.reload();
+    periodActionRef.current?.reload();
   };
 
   useEffect(() => {
@@ -211,7 +231,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
           type='info'
           showIcon
           message='汇总规则可配置多条'
-          description='每条规则独立设置「群名包含关键字」与「每日汇总时刻」。到点后匹配已建档群，采集上次生成成功到本次采集时刻之间全部 @机器人 的订单，去重并套用修改后出表；例如可同时配置「下单@16:00」与「精品下单@20:00」。'
+          description='每条规则独立设置「群名包含关键字」与「每日汇总时刻」。到点后匹配已建档群，采集上次生成成功到本次采集时刻之间已记录的订单，去重并套用修改后生成 ERP 导入表；例如可同时配置「下单@16:00」与「精品下单@20:00」。'
         />
         <BaseProTable<RobotOrderImportRule>
           actionRef={actionRef}
@@ -232,6 +252,103 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
           request={async () => {
             const list = (await listRobotOrderImportRulesApi()) || [];
             setRuleCount(list.length);
+            return { data: list, success: true, total: list.length };
+          }}
+          pagination={false}
+        />
+      </Card>
+
+      <Card
+        className='max-w-6xl'
+        styles={{ body: { paddingTop: 12 } }}
+      >
+        <Alert
+          className='mb-3'
+          type='info'
+          showIcon
+          message='交易单号时间段'
+          description='单号形如 kfb2026-12-11B-001。kfb 为固定前缀，其后是当天日期，再后是当前时刻所属时间段代号，最后是该时间段内的序号。冷鲜单号前缀为 kfSF，日期、时间段和序号规则相同。'
+        />
+        <BaseProTable<RobotOrderTradePeriod>
+          actionRef={periodActionRef}
+          rowKey='id'
+          columns={[
+            {
+              title: '操作',
+              valueType: 'option',
+              width: 140,
+              render: (_, row) => (
+                <ActionButtons
+                  items={[
+                    {
+                      key: 'edit',
+                      label: '编辑',
+                      perm: 'robot:order-config:edit',
+                      onClick: () => {
+                        setEditingPeriod(row);
+                        periodForm.setFieldsValue({
+                          periodCode: row.periodCode || 'B',
+                          startTime: dayjs(row.startTime || '12:00', 'HH:mm'),
+                          endTime: dayjs(row.endTime || '18:00', 'HH:mm'),
+                          enabled: row.enabled !== 0,
+                          sortOrder: row.sortOrder ?? 0,
+                        });
+                        setPeriodOpen(true);
+                      },
+                    },
+                    {
+                      key: 'delete',
+                      label: '删除',
+                      perm: 'robot:order-config:edit',
+                      confirmTitle: `删除时间段「${row.periodCode}」？`,
+                      onClick: async () => {
+                        await deleteRobotOrderTradePeriodApi(row.id);
+                        message.success('时间段已删除');
+                        await load();
+                      },
+                    },
+                  ]}
+                />
+              ),
+            },
+            { title: '代号', dataIndex: 'periodCode', width: 80, search: false },
+            { title: '开始', dataIndex: 'startTime', width: 100, search: false },
+            { title: '结束', dataIndex: 'endTime', width: 100, search: false },
+            {
+              title: '启用',
+              dataIndex: 'enabled',
+              width: 70,
+              search: false,
+              render: (_, r) => (r.enabled === 1 ? '是' : '否'),
+            },
+            { title: '排序', dataIndex: 'sortOrder', width: 70, search: false },
+          ]}
+          headerTitle='交易单号时间段'
+          search={false}
+          toolBarRender={() => [
+            <PermissionButton
+              key='add-period'
+              perm='robot:order-config:edit'
+              type='primary'
+              onClick={() => {
+                setEditingPeriod(null);
+                periodForm.setFieldsValue({
+                  periodCode: 'B',
+                  startTime: dayjs('14:00', 'HH:mm'),
+                  endTime: dayjs('23:59', 'HH:mm'),
+                  enabled: true,
+                  sortOrder: (periods.length + 1) * 10,
+                });
+                setPeriodOpen(true);
+              }}
+            >
+              新增时间段
+            </PermissionButton>,
+          ]}
+          request={async () => {
+            const data = await getRobotOrderImportConfigApi();
+            const list = data?.periods || [];
+            setPeriods(list);
             return { data: list, success: true, total: list.length };
           }}
           pagination={false}
@@ -296,6 +413,100 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
           <Form.Item
             name='unifyChangeEnabled'
             label='发现变更后统一出表并发群'
+            valuePropName='checked'
+          >
+            <Switch
+              checkedChildren='开'
+              unCheckedChildren='关'
+            />
+          </Form.Item>
+          <Form.Item
+            name='sortOrder'
+            label='排序'
+          >
+            <InputNumber
+              className='w-full'
+              min={0}
+              max={9999}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title={editingPeriod ? '编辑时间段' : '新增时间段'}
+        open={periodOpen}
+        confirmLoading={periodSaving}
+        onCancel={() => setPeriodOpen(false)}
+        onOk={async () => {
+          const values = await periodForm.validateFields();
+          const payload = {
+            periodCode: values.periodCode.trim(),
+            startTime: values.startTime.format('HH:mm'),
+            endTime: values.endTime.format('HH:mm'),
+            enabled: values.enabled ? 1 : 0,
+            sortOrder: values.sortOrder,
+          };
+          setPeriodSaving(true);
+          try {
+            if (editingPeriod) {
+              await updateRobotOrderTradePeriodApi(editingPeriod.id, payload);
+              message.success('时间段已更新');
+            } else {
+              await createRobotOrderTradePeriodApi(payload);
+              message.success('时间段已新增');
+            }
+            setPeriodOpen(false);
+            await load();
+          } finally {
+            setPeriodSaving(false);
+          }
+        }}
+        destroyOnHidden
+      >
+        <Form
+          form={periodForm}
+          layout='vertical'
+          className='mt-2'
+        >
+          <Form.Item
+            name='periodCode'
+            label='时间段代号'
+            rules={[{ required: true, message: '请填写代号' }]}
+            extra='写入交易单号，例如 B'
+          >
+            <Input
+              maxLength={8}
+              placeholder='B'
+            />
+          </Form.Item>
+          <Form.Item
+            name='startTime'
+            label='开始时刻'
+            rules={[{ required: true, message: '请选择开始时刻' }]}
+          >
+            <TimePicker
+              format='HH:mm'
+              minuteStep={1}
+              needConfirm={false}
+              className='w-full'
+            />
+          </Form.Item>
+          <Form.Item
+            name='endTime'
+            label='结束时刻'
+            rules={[{ required: true, message: '请选择结束时刻' }]}
+          >
+            <TimePicker
+              format='HH:mm'
+              minuteStep={1}
+              needConfirm={false}
+              className='w-full'
+            />
+          </Form.Item>
+          <Form.Item
+            name='enabled'
+            label='启用'
             valuePropName='checked'
           >
             <Switch

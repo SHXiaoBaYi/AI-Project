@@ -457,6 +457,12 @@ public class OrderFileContentParser {
             }
             sb.append(nullToEmpty(line.getProductName())).append(' ')
                     .append(qty(line.getQuantity())).append("件\n");
+            if (StringUtils.hasText(line.getRemark())) {
+                sb.append("备注：").append(line.getRemark().trim()).append('\n');
+            }
+        }
+        if (StringUtils.hasText(batch.getFooterRemark())) {
+            sb.append("备注：").append(batch.getFooterRemark().trim()).append('\n');
         }
         if (StringUtils.hasText(batch.getPayTime())) {
             sb.append("款已付：").append(batch.getPayTime()).append('\n');

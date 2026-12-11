@@ -31,6 +31,8 @@ public class OrderTextParser {
             "积分到\\s*[:：]?\\s*(.+)");
     private static final Pattern SALES = Pattern.compile(
             "营业员\\s*[:：]?\\s*(.+)");
+    private static final Pattern REMARK = Pattern.compile(
+            "^备注\\s*[:：]\\s*(.+)$");
 
     public boolean looksLikeOrderText(String text) {
         if (!StringUtils.hasText(text)) {
@@ -90,6 +92,24 @@ public class OrderTextParser {
                 draft = null;
                 inProducts = false;
                 batch.setSalesperson(sales.group(1).trim());
+                continue;
+            }
+            Matcher remark = REMARK.matcher(line);
+            if (remark.find()) {
+                String value = remark.group(1).trim();
+                if (draft != null) {
+                    draft.remark = value;
+                } else if (!drafts.isEmpty()) {
+                    batch.setFooterRemark(value);
+                    for (ReceiverDraft d : drafts) {
+                        if (!StringUtils.hasText(d.remark)) {
+                            d.remark = value;
+                        }
+                    }
+                } else {
+                    batch.setFooterRemark(value);
+                }
+                inProducts = false;
                 continue;
             }
             Matcher sender = SENDER_HEAD.matcher(line);
@@ -173,6 +193,7 @@ public class OrderTextParser {
         line.setReceiverName(d.receiverName);
         line.setReceiverMobile(d.receiverMobile);
         line.setRawAddress(d.address);
+        line.setRemark(d.remark);
         return line;
     }
 
@@ -188,6 +209,7 @@ public class OrderTextParser {
         String receiverName = "";
         String receiverMobile = "";
         String address = "";
+        String remark = "";
         List<ProductDraft> products = new ArrayList<>();
     }
 

@@ -3,8 +3,10 @@ package com.base.admin.robot.order;
 import com.base.admin.config.OrderImportConfigDefaults;
 import com.base.admin.domain.dto.RobotOrderImportHintDTO;
 import com.base.admin.domain.dto.RobotOrderImportRuleDTO;
+import com.base.admin.domain.dto.RobotOrderTradePeriodDTO;
 import com.base.admin.domain.vo.RobotOrderImportRuleVO;
 import com.base.admin.domain.vo.RobotOrderImportSettingsVO;
+import com.base.admin.domain.vo.RobotOrderTradePeriodVO;
 import com.base.admin.exception.BusinessException;
 import com.base.admin.util.SecurityUtils;
 import lombok.RequiredArgsConstructor;
@@ -41,7 +43,118 @@ public class OrderImportConfigService {
         RobotOrderImportSettingsVO vo = new RobotOrderImportSettingsVO();
         vo.setResultHint(resolveResultHint());
         vo.setRules(listRules());
+        vo.setPeriods(listPeriods());
         return vo;
+    }
+
+    public List<RobotOrderTradePeriodVO> listPeriods() {
+        try {
+            return jdbc.query("""
+                    SELECT id, period_code, start_time, end_time, enabled, sort_order
+                      FROM robot_order_trade_period
+                     WHERE is_active = 1
+                     ORDER BY sort_order ASC, id ASC
+                    """, (rs, i) -> {
+                RobotOrderTradePeriodVO vo = new RobotOrderTradePeriodVO();
+                vo.setId(rs.getLong("id"));
+                vo.setPeriodCode(rs.getString("period_code"));
+                vo.setStartTime(rs.getString("start_time"));
+                vo.setEndTime(rs.getString("end_time"));
+                vo.setEnabled(rs.getInt("enabled"));
+                vo.setSortOrder(rs.getInt("sort_order"));
+                return vo;
+            });
+        } catch (Exception ex) {
+            log.debug("load trade periods failed: {}", ex.getMessage());
+            return new ArrayList<>();
+        }
+    }
+
+    public Long createPeriod(RobotOrderTradePeriodDTO dto) {
+        String code = normalizePeriodCode(dto.getPeriodCode());
+        String start = normalizeTime(dto.getStartTime());
+        String end = normalizeTime(dto.getEndTime());
+        assertPeriodRange(start, end);
+        int sort = dto.getSortOrder() == null ? nextPeriodSort() : dto.getSortOrder();
+        KeyHolder keys = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("""
+                    INSERT INTO robot_order_trade_period
+                      (period_code, start_time, end_time, enabled, sort_order, create_by, update_by, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                    """, Statement.RETURN_GENERATED_KEYS);
+            ps.setString(1, code);
+            ps.setString(2, start);
+            ps.setString(3, end);
+            ps.setInt(4, onOff(dto.getEnabled()));
+            ps.setInt(5, sort);
+            String user = currentUser();
+            ps.setString(6, user);
+            ps.setString(7, user);
+            return ps;
+        }, keys);
+        Number id = keys.getKey();
+        return id == null ? null : id.longValue();
+    }
+
+    public void updatePeriod(Long id, RobotOrderTradePeriodDTO dto) {
+        requirePeriod(id);
+        String code = normalizePeriodCode(dto.getPeriodCode());
+        String start = normalizeTime(dto.getStartTime());
+        String end = normalizeTime(dto.getEndTime());
+        assertPeriodRange(start, end);
+        int sort = dto.getSortOrder() == null ? 0 : dto.getSortOrder();
+        jdbc.update("""
+                UPDATE robot_order_trade_period
+                   SET period_code = ?, start_time = ?, end_time = ?, enabled = ?, sort_order = ?, update_by = ?
+                 WHERE id = ? AND is_active = 1
+                """, code, start, end, onOff(dto.getEnabled()), sort, currentUser(), id);
+    }
+
+    public void deletePeriod(Long id) {
+        requirePeriod(id);
+        Integer left = jdbc.queryForObject("""
+                SELECT COUNT(1) FROM robot_order_trade_period
+                 WHERE is_active = 1 AND id <> ?
+                """, Integer.class, id);
+        if (left == null || left == 0) {
+            throw new BusinessException("至少保留一个交易单号时间段");
+        }
+        jdbc.update("""
+                UPDATE robot_order_trade_period
+                   SET is_active = 0, update_by = ?
+                 WHERE id = ? AND is_active = 1
+                """, currentUser(), id);
+    }
+
+    private void requirePeriod(Long id) {
+        Integer n = jdbc.queryForObject("""
+                SELECT COUNT(1) FROM robot_order_trade_period WHERE id = ? AND is_active = 1
+                """, Integer.class, id);
+        if (n == null || n == 0) {
+            throw new BusinessException("时间段不存在");
+        }
+    }
+
+    private int nextPeriodSort() {
+        Integer max = jdbc.queryForObject(
+                "SELECT COALESCE(MAX(sort_order), 0) FROM robot_order_trade_period WHERE is_active = 1",
+                Integer.class);
+        return (max == null ? 0 : max) + 10;
+    }
+
+    private static String normalizePeriodCode(String raw) {
+        String code = StringUtils.hasText(raw) ? raw.trim().toUpperCase() : "";
+        if (!code.matches("^[A-Z0-9]{1,8}$")) {
+            throw new BusinessException("时间段代号为 1-8 位字母或数字");
+        }
+        return code;
+    }
+
+    private static void assertPeriodRange(String start, String end) {
+        if (start.equals(end)) {
+            throw new BusinessException("开始时刻和结束时刻不能相同");
+        }
     }
 
     public void saveHint(RobotOrderImportHintDTO dto) {

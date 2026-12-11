@@ -180,9 +180,27 @@ export type RobotOrderImportRule = {
   lastRunMsg?: string;
 };
 
+export type RobotOrderTradePeriod = {
+  id: number;
+  periodCode?: string;
+  startTime?: string;
+  endTime?: string;
+  enabled?: number;
+  sortOrder?: number;
+};
+
 export type RobotOrderImportSettings = {
   resultHint?: string;
   rules?: RobotOrderImportRule[];
+  periods?: RobotOrderTradePeriod[];
+};
+
+export type RobotOrderTradePeriodSave = {
+  periodCode: string;
+  startTime: string;
+  endTime: string;
+  enabled: number;
+  sortOrder?: number;
 };
 
 export type RobotOrderImportRuleSave = {
@@ -216,4 +234,16 @@ export function updateRobotOrderImportRuleApi(id: number, data: RobotOrderImport
 
 export function deleteRobotOrderImportRuleApi(id: number) {
   return request.delete(`/robot/order-import-rules/${id}`);
+}
+
+export function createRobotOrderTradePeriodApi(data: RobotOrderTradePeriodSave) {
+  return request.post<unknown, { id: number }>('/robot/order-trade-periods', data);
+}
+
+export function updateRobotOrderTradePeriodApi(id: number, data: RobotOrderTradePeriodSave) {
+  return request.put(`/robot/order-trade-periods/${id}`, data);
+}
+
+export function deleteRobotOrderTradePeriodApi(id: number) {
+  return request.delete(`/robot/order-trade-periods/${id}`);
 }

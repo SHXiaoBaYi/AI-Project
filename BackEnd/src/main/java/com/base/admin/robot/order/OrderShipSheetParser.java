@@ -63,6 +63,9 @@ public class OrderShipSheetParser {
             }
             String a0 = cell(row, 0);
             if (a0.startsWith("备注") || a0.startsWith("付款") || a0.contains("合计")) {
+                if (a0.startsWith("备注") && StringUtils.hasText(cell(row, 1))) {
+                    batch.setFooterRemark(cell(row, 1));
+                }
                 if (a0.startsWith("付款") || a0.contains("积分")) {
                     parseFooter(batch, a0 + " " + cell(row, 1));
                 }

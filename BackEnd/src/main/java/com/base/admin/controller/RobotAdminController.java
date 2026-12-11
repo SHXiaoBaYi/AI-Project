@@ -6,6 +6,7 @@ import com.base.admin.common.PageResult;
 import com.base.admin.common.Result;
 import com.base.admin.domain.dto.RobotOrderImportHintDTO;
 import com.base.admin.domain.dto.RobotOrderImportRuleDTO;
+import com.base.admin.domain.dto.RobotOrderTradePeriodDTO;
 import com.base.admin.domain.vo.RobotOrderImportRuleVO;
 import com.base.admin.domain.vo.RobotOrderImportSettingsVO;
 import com.base.admin.robot.LinkMonitorService;
@@ -378,6 +379,33 @@ public class RobotAdminController {
     @Log(title = "导单汇总规则", businessType = 3)
     public Result<Void> deleteOrderImportRule(@PathVariable Long id) {
         orderImportConfigService.deleteRule(id);
+        return Result.ok();
+    }
+
+    @Operation(summary = "新增交易单号时间段")
+    @PostMapping("/order-trade-periods")
+    @RequiresPermission("robot:order-config:edit")
+    @Log(title = "交易单号时间段", businessType = 1)
+    public Result<Map<String, Object>> createOrderTradePeriod(@Valid @RequestBody RobotOrderTradePeriodDTO dto) {
+        Long id = orderImportConfigService.createPeriod(dto);
+        return Result.ok(Map.of("id", id == null ? 0 : id));
+    }
+
+    @Operation(summary = "更新交易单号时间段")
+    @PutMapping("/order-trade-periods/{id}")
+    @RequiresPermission("robot:order-config:edit")
+    @Log(title = "交易单号时间段", businessType = 2)
+    public Result<Void> updateOrderTradePeriod(@PathVariable Long id, @Valid @RequestBody RobotOrderTradePeriodDTO dto) {
+        orderImportConfigService.updatePeriod(id, dto);
+        return Result.ok();
+    }
+
+    @Operation(summary = "删除交易单号时间段")
+    @DeleteMapping("/order-trade-periods/{id}")
+    @RequiresPermission("robot:order-config:edit")
+    @Log(title = "交易单号时间段", businessType = 3)
+    public Result<Void> deleteOrderTradePeriod(@PathVariable Long id) {
+        orderImportConfigService.deletePeriod(id);
         return Result.ok();
     }
 

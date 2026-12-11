@@ -1,6 +1,7 @@
 package com.base.admin.robot.order;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -23,6 +24,9 @@ public class OrderImportService {
     private final OrderInboxService orderInboxService;
     private final OrderTextAiAssist textAiAssist;
     private final OrderGoodsCodeService goodsCodeService;
+
+    @Autowired(required = false)
+    private OrderTradeNoService tradeNoService;
 
     public record GeneratedFiles(
             OrderBatch batch,
@@ -126,6 +130,7 @@ public class OrderImportService {
         if (needAi && textAiAssist != null && textAiAssist.available()) {
             Optional<OrderBatch> ai = textAiAssist.parse(text);
             if (ai.isPresent() && !ai.get().getLines().isEmpty()) {
+                copyRemarks(rule, ai.get());
                 return ai.get();
             }
         }
@@ -137,10 +142,45 @@ public class OrderImportService {
         if (textAiAssist != null && textAiAssist.available()) {
             Optional<OrderBatch> ai = textAiAssist.parse(text);
             if (ai.isPresent() && !ai.get().getLines().isEmpty()) {
+                copyRemarks(parseOne(text), ai.get());
                 return ai.get();
             }
         }
         return parseOne(text);
+    }
+
+    private static void copyRemarks(OrderBatch from, OrderBatch to) {
+        if (from == null || to == null || from.getLines().isEmpty()) {
+            return;
+        }
+        if (!StringUtils.hasText(to.getFooterRemark()) && StringUtils.hasText(from.getFooterRemark())) {
+            to.setFooterRemark(from.getFooterRemark());
+        }
+        for (OrderLine target : to.getLines()) {
+            if (target == null || StringUtils.hasText(target.getRemark())) {
+                continue;
+            }
+            for (OrderLine src : from.getLines()) {
+                if (src == null || !StringUtils.hasText(src.getRemark())) {
+                    continue;
+                }
+                if (sameReceiver(src, target) && sameProduct(src, target)) {
+                    target.setRemark(src.getRemark());
+                    break;
+                }
+            }
+        }
+    }
+
+    private static boolean sameReceiver(OrderLine a, OrderLine b) {
+        return nullToEmpty(a.getReceiverName()).equals(nullToEmpty(b.getReceiverName()))
+                && nullToEmpty(a.getReceiverMobile()).equals(nullToEmpty(b.getReceiverMobile()));
+    }
+
+    private static boolean sameProduct(OrderLine a, OrderLine b) {
+        String left = nullToEmpty(a.getProductName());
+        String right = nullToEmpty(b.getProductName());
+        return left.equals(right) || left.contains(right) || right.contains(left);
     }
 
     private GeneratedFiles finish(OrderBatch batch) throws Exception {
@@ -161,6 +201,11 @@ public class OrderImportService {
             } else {
                 boutique.add(line);
             }
+        }
+        if (tradeNoService != null) {
+            tradeNoService.assign(boutique, cold);
+        } else {
+            OrderTradeNoService.assignLocal(boutique, cold);
         }
         byte[] ship = excelWriter.writeShipSheet(batch);
         byte[] boutiqueErp = boutique.isEmpty() ? new byte[0] : excelWriter.writeBoutiqueErp(batch, boutique);
@@ -200,7 +245,7 @@ public class OrderImportService {
         }
 
         StringBuilder sb = new StringBuilder();
-        sb.append("### 生成发货单需处理\n\n");
+        sb.append("### 生成导入文件需处理\n\n");
         if (noImportable) {
             sb.append("- 无可导入地址行，ERP 表未生成数据行\n");
         }
@@ -209,7 +254,7 @@ public class OrderImportService {
             for (String b : blocks) {
                 sb.append(b).append("\n");
             }
-            sb.append("补全后把完整订单再发到本群，然后 @我「生成发货单」。\n");
+            sb.append("补全后把完整订单再发到本群，然后 @我「生成导入文件」。\n");
         }
         if (!missingCodes.isEmpty()) {
             sb.append("**缺商品编码：**\n");

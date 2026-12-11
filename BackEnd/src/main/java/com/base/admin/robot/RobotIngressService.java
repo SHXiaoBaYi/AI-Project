@@ -96,7 +96,8 @@ public class RobotIngressService {
         }
 
         boolean mentioned = isMentioned(message, text);
-        if ("2".equals(conversationType) && StringUtils.hasText(text) && StringUtils.hasText(conversationId)) {
+        if (StringUtils.hasText(text) && StringUtils.hasText(conversationId)
+                && ("2".equals(conversationType) || "1".equals(conversationType))) {
             String nick = blank(message.getSenderNick());
             String senderType = (nick.contains("小灵通") || nick.contains("机器人")) ? "bot" : "user";
             orderGroupMessageStore.remember(conversationId, message.getMsgId(), staffId, nick,
@@ -136,7 +137,9 @@ public class RobotIngressService {
         if (!StringUtils.hasText(text)) {
             if (fileRef != null) {
                 if (fileBlocks > 0) {
-                    assistant.replyPlain(webhook, "已解析文件或截图内容。出表请发送「生成发货单」。");
+                    assistant.replyPlain(webhook, "2".equals(conversationType)
+                            ? "已记下文件或截图中的订单。"
+                            : "已记下文件或截图中的订单。生成发货单请发送「生成发货单」。");
                 } else {
                     assistant.replyPlain(webhook, StringUtils.hasText(fileError) ? fileError : "文件或截图未解析出订单内容。");
                 }
@@ -146,7 +149,7 @@ public class RobotIngressService {
                 assistant.replyPlain(webhook, groupCapabilityHint());
             } else {
                 assistant.replyPlain(webhook,
-                        "请发文字。可说：生成发货单 / 导入ERP / 查某人闲忙 / 帮我监控一个链接 / 帮助");
+                        "请发文字。可说：生成发货单 / 查某人闲忙 / 帮我监控一个链接 / 帮助");
             }
             return;
         }
@@ -212,7 +215,9 @@ public class RobotIngressService {
             sessionService.appendTurn(session.sessionKey(), "user", text, intent);
             RobotReply collected = RobotReply.text(correction
                     ? correctionText
-                    : "已记下本条。粘贴订单请 @我；出表请 @我 发送「生成发货单」。");
+                    : ("2".equals(conversationType)
+                    ? "已记下本条订单。"
+                    : "已记下本条。生成发货单请发送「生成发货单」。"));
             sessionService.appendTurn(session.sessionKey(), "assistant",
                     collected.markdown() == null ? "" : collected.markdown(), intent);
             return collected;
@@ -270,7 +275,7 @@ public class RobotIngressService {
         for (String line : lines) {
             sb.append(line).append("\n");
         }
-        sb.append("\n下单群：粘贴订单请 @我；@我 发「生成发货单」出表，核对后 @我 发「已核对发货单」，按 ERP 表写入企得宝。")
+        sb.append("\n下单群：发送已确认的订单文字或发货单文件并 @我；@我 发「生成导入文件」生成 ERP 导入表。发货单请在单聊发送「生成发货单」。")
                 .append("\n其它能力请 @ 我发起；添加链接监控后请点卡片填写。")
                 .append("群内添加的监控，告警会推回该群。每天 09:30 探测。");
         return RobotReply.text(sb.toString());
@@ -281,16 +286,14 @@ public class RobotIngressService {
         return """
                 本群可对我说：
 
-                1）生成发货单
-                   汇总「上次生成成功 → 现在」（从未成功则从我进群起）的群内订单，按模板发出发货单 / ERP 精品表（有冷鲜再加冷鲜顺丰表）。
-                   示例：@我 生成发货单
+                1）记录订单
+                   群里发来的已确认订单文字或发货单文件会记下来。请 @我，未 @ 的消息机器人收不到。
 
-                2）导入ERP
-                   先核对发货单。核对无误后 @我 发送「已核对发货单」。
-                   机器人按 ERP-精品门店订单导入表格.xls、ERP-冷鲜顺丰导入表格.xls 里的数据写入企得宝。
-                   示例：@我 已核对发货单
+                2）生成导入文件
+                   汇总「上次生成成功 → 现在」（从未成功则从我进群起）的订单，发出 ERP-精品门店订单导入表格.xls（有冷鲜再加 ERP-冷鲜顺丰导入表格.xls）。
+                   示例：@我 生成导入文件
 
-                粘贴订单请 @我，未 @ 的消息机器人收不到。""";
+                群里不生成发货单，也不导入 ERP。发货单请在单聊里发送「生成发货单」。""";
     }
 
     private static String firstSample(String samples) {

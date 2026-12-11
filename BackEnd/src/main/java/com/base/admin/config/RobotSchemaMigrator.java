@@ -9,6 +9,9 @@ import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+import java.util.Map;
+
 /**
  * 机器人多意图：会话 / 意图注册 / 消息流水 / 链接监控。
  */
@@ -289,8 +292,97 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                   PRIMARY KEY (open_conversation_id)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单群状态（汇总窗口起点）'
                 """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_trade_period (
+                  id           BIGINT       NOT NULL AUTO_INCREMENT,
+                  period_code  VARCHAR(8)   NOT NULL COMMENT '一天内时间段代号，如 B',
+                  start_time   VARCHAR(8)   NOT NULL COMMENT '开始时刻 HH:mm',
+                  end_time     VARCHAR(8)   NOT NULL COMMENT '结束时刻 HH:mm',
+                  enabled      TINYINT      NOT NULL DEFAULT 1,
+                  sort_order   INT          NOT NULL DEFAULT 0,
+                  create_by    VARCHAR(50)  DEFAULT '',
+                  create_time  DATETIME     DEFAULT CURRENT_TIMESTAMP,
+                  update_by    VARCHAR(50)  DEFAULT '',
+                  update_time  DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                  is_active    TINYINT      NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  KEY idx_robot_order_trade_period (enabled, is_active, sort_order)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='ERP 交易单号的一天内时间段'
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_trade_seq (
+                  biz_date     VARCHAR(10)  NOT NULL COMMENT 'yyyy-MM-dd',
+                  period_code  VARCHAR(8)   NOT NULL,
+                  next_seq     INT          NOT NULL DEFAULT 1,
+                  update_time  DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                  PRIMARY KEY (biz_date, period_code)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='交易单号在日期+时间段内的序号'
+                """);
         seedOrderImportConfig();
+        seedTradePeriods();
         refreshOrderHintWording();
+    }
+
+    private void seedTradePeriods() {
+        List<Map<String, Object>> rows;
+        try {
+            rows = jdbc.queryForList("""
+                    SELECT period_code, start_time, end_time, create_by, update_by
+                      FROM robot_order_trade_period
+                     WHERE is_active = 1
+                     ORDER BY sort_order ASC, id ASC
+                    """);
+        } catch (Exception ex) {
+            log.debug("load trade periods for seed skipped: {}", ex.getMessage());
+            return;
+        }
+        if (rows.isEmpty()) {
+            insertDefaultTradePeriods();
+            return;
+        }
+        if (isMistakenThreePeriodDefault(rows) || isPreviousTwoPeriodDefault(rows)) {
+            jdbc.update("""
+                    UPDATE robot_order_trade_period
+                       SET is_active = 0, update_by = 'system'
+                     WHERE is_active = 1 AND create_by = 'system'
+                    """);
+            insertDefaultTradePeriods();
+        }
+    }
+
+    private void insertDefaultTradePeriods() {
+        jdbc.update("""
+                INSERT INTO robot_order_trade_period
+                  (period_code, start_time, end_time, enabled, sort_order, create_by, update_by, is_active)
+                VALUES
+                  ('A', '00:00', '14:00', 1, 10, 'system', 'system', 1),
+                  ('B', '14:00', '23:59', 1, 20, 'system', 'system', 1)
+                """);
+    }
+
+    private static boolean isMistakenThreePeriodDefault(List<Map<String, Object>> rows) {
+        if (rows.size() != 3) {
+            return false;
+        }
+        return samePeriod(rows.get(0), "A", "00:00", "12:00")
+                && samePeriod(rows.get(1), "B", "12:00", "18:00")
+                && samePeriod(rows.get(2), "C", "18:00", "23:59");
+    }
+
+    private static boolean isPreviousTwoPeriodDefault(List<Map<String, Object>> rows) {
+        if (rows.size() != 2) {
+            return false;
+        }
+        return samePeriod(rows.get(0), "A", "00:00", "12:00")
+                && samePeriod(rows.get(1), "B", "12:00", "23:59");
+    }
+
+    private static boolean samePeriod(Map<String, Object> row, String code, String start, String end) {
+        return code.equals(String.valueOf(row.get("period_code")))
+                && start.equals(String.valueOf(row.get("start_time")))
+                && end.equals(String.valueOf(row.get("end_time")))
+                && "system".equals(String.valueOf(row.get("create_by")))
+                && "system".equals(String.valueOf(row.get("update_by")));
     }
 
     private void refreshOrderHintWording() {
@@ -306,6 +398,11 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                            '核对发货单后 @「已核对发货单」，按 ERP 精品表和冷鲜顺丰表写入企得宝')
                      WHERE id = 1 AND result_hint LIKE '%核对后 @「导入ERP」%'
                     """);
+            jdbc.update("""
+                    UPDATE robot_order_import_config
+                       SET result_hint = ?
+                     WHERE id = 1 AND (result_hint LIKE '%生成发货单%' OR result_hint LIKE '%写入企得宝%')
+                    """, OrderImportConfigDefaults.RESULT_HINT);
         } catch (Exception ex) {
             log.debug("refresh order hint wording skipped: {}", ex.getMessage());
         }

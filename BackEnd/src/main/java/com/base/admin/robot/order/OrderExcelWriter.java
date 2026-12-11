@@ -177,11 +177,11 @@ public class OrderExcelWriter {
     }
 
     public byte[] writeBoutiqueErp(OrderBatch batch, List<OrderLine> lines) throws Exception {
-        return writeErpFromTemplate(ERP_BOUTIQUE_TPL, batch, lines, "XLTB");
+        return writeErpFromTemplate(ERP_BOUTIQUE_TPL, batch, lines, OrderTradeNoService.BOUTIQUE_PREFIX);
     }
 
     public byte[] writeColdSfErp(OrderBatch batch, List<OrderLine> lines) throws Exception {
-        return writeErpFromTemplate(ERP_COLD_TPL, batch, lines, "XLTSF");
+        return writeErpFromTemplate(ERP_COLD_TPL, batch, lines, OrderTradeNoService.COLD_PREFIX);
     }
 
     private byte[] writeErpFromTemplate(String classpath, OrderBatch batch, List<OrderLine> lines, String prefix)
@@ -196,6 +196,7 @@ public class OrderExcelWriter {
             Row proto = sheet.getRow(1);
             CellStyle[] styles = captureRowStyles(proto, 26);
             short height = proto != null ? proto.getHeight() : 300;
+            int lastCol = lastHeadedColumn(sheet.getRow(0));
 
             for (int r = sheet.getLastRowNum(); r >= 1; r--) {
                 Row row = sheet.getRow(r);
@@ -207,22 +208,24 @@ public class OrderExcelWriter {
             String payTime = StringUtils.hasText(batch.getPayTime())
                     ? normalizePayTime(batch.getPayTime())
                     : LocalDateTime.now().format(PAY_FMT);
-            String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS"));
             int r = 1;
-            int seq = 1;
+            int fallbackSeq = 1;
             for (OrderLine line : lines) {
                 if (!line.importable()) {
                     continue;
                 }
                 Row row = sheet.createRow(r++);
                 row.setHeight(height);
-                for (int c = 0; c < 26; c++) {
+                for (int c = 0; c <= lastCol; c++) {
                     Cell cell = row.createCell(c);
-                    if (styles[c] != null) {
+                    if (c < styles.length && styles[c] != null) {
                         cell.setCellStyle(styles[c]);
                     }
                 }
-                String tradeNo = prefix + stamp + String.format("%03d", seq++);
+                String tradeNo = StringUtils.hasText(line.getTradeNo())
+                        ? line.getTradeNo()
+                        : OrderTradeNoService.format(prefix, java.time.LocalDate.now(),
+                        OrderTradeNoService.defaultPeriod(java.time.LocalTime.now()), fallbackSeq++);
                 setString(row.getCell(0), tradeNo);
                 setString(row.getCell(1), firstNonBlank(batch.getMemberName(), line.getSenderName()));
                 setString(row.getCell(2), firstNonBlank(batch.getMemberMobile(), line.getSenderMobile(), DEFAULT_SENDER_MOBILE));
@@ -234,7 +237,7 @@ public class OrderExcelWriter {
                 setString(row.getCell(7), firstNonBlank(line.getSenderMobile(), DEFAULT_SENDER_MOBILE));
                 setString(row.getCell(8), line.getGoodsCode());
                 setString(row.getCell(9), line.getProductName());
-                setString(row.getCell(10), nullToEmpty(line.getGoodsSpec()));
+                setString(row.getCell(10), "");
                 if (line.getQuantity() != null) {
                     row.getCell(11).setCellValue(line.getQuantity().doubleValue());
                 }
@@ -246,7 +249,7 @@ public class OrderExcelWriter {
                 if (price != null) {
                     setString(row.getCell(12), price.stripTrailingZeros().toPlainString());
                 }
-                row.getCell(13).setCellValue(0);
+                setString(row.getCell(13), "");
                 setString(row.getCell(14), payTime);
                 BigDecimal payAmount = line.getAmount();
                 if (payAmount == null && price != null && line.getQuantity() != null) {
@@ -256,16 +259,48 @@ public class OrderExcelWriter {
                     row.getCell(15).setCellValue(payAmount.doubleValue());
                 }
                 setString(row.getCell(16), "线下支付");
-                String sellerMsg = line.getRemark();
-                if (line.getAddressStatus() == OrderAddressStatus.FIXED && StringUtils.hasText(line.getAddressNote())) {
-                    sellerMsg = (StringUtils.hasText(sellerMsg) ? sellerMsg + "；" : "") + line.getAddressNote();
-                }
+                String sellerMsg = StringUtils.hasText(line.getRemark())
+                        ? line.getRemark().trim()
+                        : nullToEmpty(batch.getFooterRemark());
                 setString(row.getCell(17), sellerMsg);
                 setString(row.getCell(18), "");
-                setString(row.getCell(25), nullToEmpty(batch.getSalesperson()));
             }
+            stripUnheadedColumns(sheet, lastCol);
             wb.write(out);
             return out.toByteArray();
+        }
+    }
+
+    /** 最后一个有表头的列。没有表头的末列不进入导入文件。 */
+    private static int lastHeadedColumn(Row header) {
+        if (header == null) {
+            return 24;
+        }
+        int last = -1;
+        short n = header.getLastCellNum();
+        for (int c = 0; c < n; c++) {
+            Cell cell = header.getCell(c);
+            String v = cell == null ? "" : cell.toString().trim();
+            if (StringUtils.hasText(v)) {
+                last = c;
+            }
+        }
+        return last < 0 ? 24 : last;
+    }
+
+    private static void stripUnheadedColumns(Sheet sheet, int lastCol) {
+        for (int r = 0; r <= sheet.getLastRowNum(); r++) {
+            Row row = sheet.getRow(r);
+            if (row == null) {
+                continue;
+            }
+            short n = row.getLastCellNum();
+            for (int c = n - 1; c > lastCol; c--) {
+                Cell cell = row.getCell(c);
+                if (cell != null) {
+                    row.removeCell(cell);
+                }
+            }
         }
     }
 

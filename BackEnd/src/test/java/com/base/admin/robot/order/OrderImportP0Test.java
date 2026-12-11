@@ -181,8 +181,7 @@ class OrderImportP0Test {
         assertEquals(2, parsed.batch().getLines().size());
         assertEquals("金福军", parsed.batch().getLines().get(0).getReceiverName());
         assertEquals("13757595010", parsed.batch().getLines().get(0).getReceiverMobile());
-        assertTrue(parsed.batch().getLines().get(0).getTradeNo().startsWith("XLTB"));
-        assertTrue(parsed.batch().getLines().get(0).getTradeNo().length() > "XLTB202612110001".length());
+        assertTrue(parsed.batch().getLines().get(0).getTradeNo().matches("kfb\\d{4}-\\d{2}-\\d{2}[A-Z0-9]+-\\d{3}"));
         assertFalse(parsed.batch().getLines().get(0).getTradeNo()
                 .equals(parsed.batch().getLines().get(1).getTradeNo()));
         assertEquals(Boolean.FALSE, parsed.batch().getLines().get(0).getColdFresh());
@@ -191,7 +190,63 @@ class OrderImportP0Test {
         OrderErpSheetParser.ParsedErp coldParsed = new OrderErpSheetParser().parse(cold.boutiqueErp(), cold.coldErp());
         assertEquals(1, coldParsed.coldRows());
         assertEquals(Boolean.TRUE, coldParsed.batch().getLines().get(0).getColdFresh());
-        assertTrue(coldParsed.batch().getLines().get(0).getTradeNo().startsWith("XLTSF"));
+        assertTrue(coldParsed.batch().getLines().get(0).getTradeNo().matches("kfSF\\d{4}-\\d{2}-\\d{2}[A-Z0-9]+-\\d{3}"));
+    }
+
+    @Test
+    void erpImportKeepsRealRemarkAndLeavesSpecFreightBlank() throws Exception {
+        String sample = """
+                发件人：杨继军13970080919
+                收件人1：金福军13757595010
+                地址：浙江省-杭州市-萧山区瓜沥镇党山路182号
+                产品：
+                冰碴驹俐全羊 1件
+                备注：11月22日发货
+
+                款已付：16:18
+                积分到：13970080919
+                营业员：小雪
+                """;
+        OrderImportService.GeneratedFiles files = newService().generateFromText(sample);
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(files.boutiqueErp()))) {
+            Sheet sheet = wb.getSheet("导入模板");
+            assertEquals("卖家备注", sheet.getRow(0).getCell(17).getStringCellValue());
+            assertEquals("11月22日发货", sheet.getRow(1).getCell(17).getStringCellValue());
+            assertFalse(sheet.getRow(1).getCell(17).getStringCellValue().contains("补全"));
+            String spec = sheet.getRow(1).getCell(10) == null ? "" : sheet.getRow(1).getCell(10).toString();
+            String freight = sheet.getRow(1).getCell(13) == null ? "" : sheet.getRow(1).getCell(13).toString();
+            assertTrue(spec.isBlank());
+            assertTrue(freight.isBlank());
+            assertTrue(sheet.getRow(0).getCell(25) == null
+                    || sheet.getRow(0).getCell(25).toString().isBlank());
+            assertTrue(sheet.getRow(1).getCell(25) == null);
+            assertEquals("发票金额", sheet.getRow(0).getCell(24).getStringCellValue());
+        }
+    }
+
+    @Test
+    void tradePeriodLetterFollowsConfiguredRange() {
+        assertEquals("A", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(13, 59)));
+        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(14, 0)));
+        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(19, 0)));
+        assertEquals("A", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(13, 30),
+                List.of(period("A", "00:00", "14:00"), period("B", "14:00", "23:59"))));
+        assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(16, 30),
+                List.of(period("A", "00:00", "14:00"), period("B", "14:00", "23:59"))));
+        assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(19, 0),
+                List.of(period("A", "00:00", "14:00"), period("B", "14:00", "23:59"))));
+        assertEquals("kfb2026-12-11B-001",
+                OrderTradeNoService.format("kfb", java.time.LocalDate.of(2026, 12, 11), "B", 1));
+        assertEquals("G001", OrderGoodsCodeService.parseGoodsCode("{\"goodsCode\":\"G001\"}"));
+    }
+
+    private static com.base.admin.domain.vo.RobotOrderTradePeriodVO period(String code, String start, String end) {
+        var vo = new com.base.admin.domain.vo.RobotOrderTradePeriodVO();
+        vo.setPeriodCode(code);
+        vo.setStartTime(start);
+        vo.setEndTime(end);
+        vo.setEnabled(1);
+        return vo;
     }
 
     @Test
