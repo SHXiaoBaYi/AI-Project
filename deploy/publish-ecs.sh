@@ -63,7 +63,7 @@ if [[ ! -f "$UNIT_SRC" ]]; then
 fi
 
 REMOTE="${ECS_USER}@${ECS_HOST}"
-SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20 -o ServerAliveInterval=5 -o ServerAliveCountMax=2)
+SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 if [[ -n "${ECS_IDENTITY:-}" ]]; then
   SSH_OPTS+=(-o IdentitiesOnly=yes -i "$ECS_IDENTITY")
 elif [[ -n "${SSHPASS:-}" ]]; then
@@ -130,8 +130,9 @@ if [[ "$ENV_NAME" == "prod" ]]; then
   fi
 fi
 
-echo "==> 上传后端 jar"
-scp_file "$JAR" "$REMOTE:$ECS_DIR/base-admin-1.0.0.jar"
+echo "==> 上传后端 jar（先传 .tmp 再原子替换）"
+scp_file "$JAR" "$REMOTE:$ECS_DIR/base-admin-1.0.0.jar.tmp"
+ssh_run "mv -f '$ECS_DIR/base-admin-1.0.0.jar.tmp' '$ECS_DIR/base-admin-1.0.0.jar'"
 
 echo "==> 上传 nginx / systemd"
 scp_file "$NGINX_SRC" "$REMOTE:/etc/nginx/conf.d/xby-admin.conf"
