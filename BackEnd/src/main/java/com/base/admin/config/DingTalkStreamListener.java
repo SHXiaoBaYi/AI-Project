@@ -1,5 +1,6 @@
 package com.base.admin.config;
 
+import com.base.admin.robot.order.OrderShipRobotService;
 import com.base.admin.service.DingTalkAppService;
 import com.base.admin.service.DingTalkRobotAssistantService;
 import com.dingtalk.open.app.api.OpenDingTalkClient;
@@ -32,8 +33,10 @@ public class DingTalkStreamListener implements ApplicationRunner {
     private final DingTalkProperties dingTalkProperties;
     private final DingTalkAppService dingTalkAppService;
     private final DingTalkRobotAssistantService robotAssistantService;
+    private final OrderShipRobotService orderShipRobotService;
 
     private volatile OpenDingTalkClient client;
+    private volatile OpenDingTalkClient shipClient;
 
     @Override
     public void run(ApplicationArguments args) {
@@ -47,30 +50,52 @@ public class DingTalkStreamListener implements ApplicationRunner {
             return;
         }
         try {
-            OpenDingTalkClient streamClient = OpenDingTalkStreamClientBuilder.custom()
-                    .credential(new AuthClientCredential(credential.clientId(), credential.clientSecret()))
-                    .registerCallbackListener(
-                            DingTalkStreamTopics.BOT_MESSAGE_TOPIC,
-                            (OpenDingTalkCallbackListener<ChatbotMessage, Map<String, Object>>) message -> {
-                                try {
-                                    robotAssistantService.handleBotMessage(message);
-                                } catch (Exception ex) {
-                                    log.warn("钉钉机器人消息处理异常: {}", ex.getMessage(), ex);
-                                }
-                                return new HashMap<>();
-                            })
-                    .build();
-            streamClient.start();
-            this.client = streamClient;
+            this.client = startStream(credential.clientId(), credential.clientSecret(), credential.clientId());
             log.info("钉钉机器人 Stream 已连接（topic={}），单聊消息将转日程助手", DingTalkStreamTopics.BOT_MESSAGE_TOPIC);
         } catch (Exception ex) {
             log.error("钉钉机器人 Stream 启动失败: {}", ex.getMessage(), ex);
         }
+        DingTalkAppService.Credential ship = orderShipRobotService.credential();
+        if (ship == null) {
+            log.warn("生成发货单机器人 {} 未配置 Client Secret，无法接入该机器人的消息", orderShipRobotService.robotCode());
+            return;
+        }
+        if (ship.clientId().equalsIgnoreCase(credential.clientId())) {
+            return;
+        }
+        try {
+            this.shipClient = startStream(ship.clientId(), ship.clientSecret(), ship.clientId());
+            log.info("生成发货单机器人 Stream 已连接 robotCode={}", ship.clientId());
+        } catch (Exception ex) {
+            log.error("生成发货单机器人 Stream 启动失败: {}", ex.getMessage(), ex);
+        }
+    }
+
+    private OpenDingTalkClient startStream(String clientId, String clientSecret, String streamRobotCode) throws Exception {
+        OpenDingTalkClient streamClient = OpenDingTalkStreamClientBuilder.custom()
+                .credential(new AuthClientCredential(clientId, clientSecret))
+                .registerCallbackListener(
+                        DingTalkStreamTopics.BOT_MESSAGE_TOPIC,
+                        (OpenDingTalkCallbackListener<ChatbotMessage, Map<String, Object>>) message -> {
+                            try {
+                                robotAssistantService.handleBotMessage(message, streamRobotCode);
+                            } catch (Exception ex) {
+                                log.warn("钉钉机器人消息处理异常: {}", ex.getMessage(), ex);
+                            }
+                            return new HashMap<>();
+                        })
+                .build();
+        streamClient.start();
+        return streamClient;
     }
 
     @PreDestroy
     public void stop() {
-        OpenDingTalkClient c = this.client;
+        stopOne(this.client);
+        stopOne(this.shipClient);
+    }
+
+    private void stopOne(OpenDingTalkClient c) {
         if (c == null) {
             return;
         }

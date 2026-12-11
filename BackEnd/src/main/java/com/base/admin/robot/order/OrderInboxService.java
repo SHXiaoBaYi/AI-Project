@@ -28,6 +28,7 @@ public class OrderInboxService {
     private final OrderGroupChatPullService groupChatPullService;
     private final OrderGroupMessageStore groupMessageStore;
     private final OrderCorrectionAiAssist correctionAiAssist;
+    private final OrderImportConfigService orderImportConfigService;
 
     public void collect(String openConversationId, String staffId, String content) {
         if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
@@ -182,6 +183,67 @@ public class OrderInboxService {
     }
 
     public record WindowLoad(List<String> texts, LocalDateTime windowStart, String pullNote, boolean pullOk) {
+    }
+
+    public record PeriodLoad(List<String> texts, OrderShipPeriod.Range range) {
+    }
+
+    /**
+     * 单聊：取当前时刻上一个配置时间段内已记录的订单。
+     */
+    public PeriodLoad loadPreviousPeriodTexts(String conversationId) {
+        OrderShipPeriod.Range range = OrderShipPeriod.previous(LocalDateTime.now(),
+                orderImportConfigService == null ? List.of() : orderImportConfigService.listPeriods());
+        List<String> chron = new ArrayList<>();
+        if (!StringUtils.hasText(conversationId)) {
+            return new PeriodLoad(chron, range);
+        }
+        try {
+            if (groupMessageStore != null) {
+                for (String stored : groupMessageStore.listRangeContents(
+                        conversationId, range.start(), range.endExclusive())) {
+                    addWindowText(chron, stored, true);
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("load private period messages failed: {}", ex.getMessage());
+        }
+        Timestamp startTs = Timestamp.valueOf(range.start());
+        Timestamp endTs = Timestamp.valueOf(range.endExclusive());
+        try {
+            List<String> inbox = jdbc.query("""
+                    SELECT content FROM robot_order_inbox
+                     WHERE open_conversation_id = ? AND is_active = 1
+                       AND create_time >= ? AND create_time < ?
+                     ORDER BY id ASC
+                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
+            for (String c : inbox) {
+                addWindowText(chron, c, false);
+            }
+        } catch (Exception ex) {
+            log.warn("load private period inbox failed: {}", ex.getMessage());
+        }
+        return new PeriodLoad(chron, range);
+    }
+
+    public void markPeriodConsumed(String conversationId, LocalDateTime start, LocalDateTime endExclusive) {
+        if (!StringUtils.hasText(conversationId) || start == null || endExclusive == null) {
+            return;
+        }
+        jdbc.update("""
+                UPDATE robot_order_inbox SET consumed = 1
+                 WHERE open_conversation_id = ? AND consumed = 0 AND is_active = 1
+                   AND create_time >= ? AND create_time < ?
+                """, conversationId, Timestamp.valueOf(start), Timestamp.valueOf(endExclusive));
+        jdbc.update("""
+                INSERT INTO robot_order_group_state
+                  (open_conversation_id, last_success_at, last_success_msg, is_active)
+                VALUES (?, NOW(), ?, 1)
+                ON DUPLICATE KEY UPDATE
+                  last_success_at = NOW(),
+                  last_success_msg = VALUES(last_success_msg),
+                  is_active = 1
+                """, conversationId, "private period");
     }
 
     /**

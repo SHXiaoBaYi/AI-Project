@@ -104,7 +104,11 @@ public class DingTalkRobotAssistantService {
 
     /** Stream 入站入口：交给多意图 Ingress（支持群 @ + 单聊）。 */
     public void handleBotMessage(ChatbotMessage message) {
-        robotIngressService.getObject().handle(message);
+        handleBotMessage(message, "");
+    }
+
+    public void handleBotMessage(ChatbotMessage message, String streamRobotCode) {
+        robotIngressService.getObject().handle(message, streamRobotCode);
     }
 
     public void replyPlain(String sessionWebhook, String body) {

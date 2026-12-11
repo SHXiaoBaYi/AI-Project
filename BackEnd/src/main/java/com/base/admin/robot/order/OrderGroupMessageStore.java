@@ -63,6 +63,37 @@ public class OrderGroupMessageStore {
         }
     }
 
+    /** 指定时间段内已记录的消息正文，含起点、不含终点。 */
+    public List<String> listRangeContents(String openConversationId, LocalDateTime start, LocalDateTime endExclusive) {
+        List<String> out = new ArrayList<>();
+        if (!StringUtils.hasText(openConversationId) || start == null || endExclusive == null) {
+            return out;
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT sender_nick, sender_type, content
+                  FROM robot_order_group_msg
+                 WHERE open_conversation_id = ? AND is_active = 1
+                   AND create_time >= ? AND create_time < ?
+                 ORDER BY create_time ASC, id ASC
+                """, openConversationId.trim(), Timestamp.valueOf(start), Timestamp.valueOf(endExclusive));
+        for (Map<String, Object> row : rows) {
+            String nick = String.valueOf(row.getOrDefault("sender_nick", ""));
+            String type = String.valueOf(row.getOrDefault("sender_type", "user"));
+            String content = String.valueOf(row.getOrDefault("content", "")).trim();
+            if (!StringUtils.hasText(content)) {
+                continue;
+            }
+            String nickLower = nick.toLowerCase();
+            String typeLower = type.toLowerCase();
+            if (typeLower.contains("bot") || typeLower.contains("robot")
+                    || nick.contains("小灵通") || nick.contains("机器人") || nickLower.contains("webhook")) {
+                continue;
+            }
+            out.add(content);
+        }
+        return out;
+    }
+
     /**
      * 时间窗内机器人已收到的 @ 消息正文，按入库顺序返回。
      * 每日定时采集与「生成发货单」都从这里取上次成功之后的全部记录。

@@ -475,7 +475,7 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 "目前监控的笔记是否有异常;监控的链接哪些有异常;监控有没有问题",
                 "linkMonitorHandler", 1, 1, 26);
         upsertIntent("link_monitor.delete", "删除链接监控", 1, "删掉监控链接;取消监控", "linkMonitorHandler", 1, 1, 30);
-        upsertIntent("order.import", "生成发货单", 1, "生成发货单;发货单;导单", "orderImportHandler", 1, 0, 15);
+        upsertIntent("order.import", "生成发货单", 1, "生成发货单;发货单;导单", "orderImportHandler", 1, 1, 15);
         upsertIntent("order.erp_import", "导入ERP", 1, "导入ERP;导入企得宝;确认导入ERP", "orderErpImportHandler", 1, 0, 16);
         upsertIntent("robot.help", "帮助/菜单", 1, "你能做什么;帮助;菜单", "helpHandler", 1, 1, 1);
     }

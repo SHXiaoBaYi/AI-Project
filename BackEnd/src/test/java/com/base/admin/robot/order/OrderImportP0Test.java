@@ -139,6 +139,43 @@ class OrderImportP0Test {
     }
 
     @Test
+    void shipSheetOnlyCompletesAddressQuietly() throws Exception {
+        String sample = """
+                发件人：杨继军13970080919
+                收件人1：金福军13757595010
+                地址：福建宁化县中沙镇政府办公1楼
+                产品：
+                冰碴驹俐全羊 1件
+                备注：11月22日发货
+
+                款已付：16:18
+                积分到：13970080919
+                营业员：小雪
+                """;
+        OrderImportService.GeneratedFiles files = newService().generateShipFromTexts(List.of(sample));
+        assertEquals(1, files.batch().getLines().size());
+        assertTrue(files.shipSheet().length > 100);
+        assertEquals(0, files.boutiqueErp().length);
+        assertEquals(0, files.coldErp().length);
+        assertFalse(files.hasBoutique());
+        assertFalse(files.hasCold());
+        assertTrue(files.summaryMarkdown() == null || files.summaryMarkdown().isBlank());
+        String full = files.batch().getLines().get(0).getFullAddress();
+        assertTrue(full.contains("三明市"), full);
+        assertTrue(full.contains("宁化县"), full);
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(files.shipSheet()))) {
+            Sheet sheet = wb.getSheet("Sheet3");
+            String address = sheet.getRow(2).getCell(5).getStringCellValue();
+            assertTrue(address.contains("三明市"), address);
+            assertTrue(address.contains("宁化县"), address);
+            String remark = sheet.getRow(2).getCell(10) == null ? "" : sheet.getRow(2).getCell(10).getStringCellValue();
+            assertEquals("11月22日发货", remark);
+            assertFalse(remark.contains("已补"));
+            assertFalse(remark.contains("已按"));
+        }
+    }
+
+    @Test
     void yangSampleGeneratesTemplateStyledSheets() throws Exception {
         OrderImportService service = newService();
         OrderImportService.GeneratedFiles files = service.generateFromText(YANG_SAMPLE);
@@ -235,6 +272,18 @@ class OrderImportP0Test {
                 List.of(period("A", "00:00", "14:00"), period("B", "14:00", "23:59"))));
         assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(19, 0),
                 List.of(period("A", "00:00", "14:00"), period("B", "14:00", "23:59"))));
+        var periods = List.of(period("A", "00:00", "14:00"), period("B", "14:00", "23:59"));
+        var afternoon = OrderShipPeriod.previous(java.time.LocalDateTime.of(2026, 12, 11, 15, 0), periods);
+        assertEquals("A", afternoon.code());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 0, 0), afternoon.start());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), afternoon.endExclusive());
+        var morning = OrderShipPeriod.previous(java.time.LocalDateTime.of(2026, 12, 11, 10, 0), periods);
+        assertEquals("B", morning.code());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 14, 0), morning.start());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 0, 0), morning.endExclusive());
+        var atSplit = OrderShipPeriod.previous(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), periods);
+        assertEquals("A", atSplit.code());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), atSplit.endExclusive());
         assertEquals("kfb2026-12-11B-001",
                 OrderTradeNoService.format("kfb", java.time.LocalDate.of(2026, 12, 11), "B", 1));
         assertEquals("G001", OrderGoodsCodeService.parseGoodsCode("{\"goodsCode\":\"G001\"}"));
@@ -324,7 +373,7 @@ class OrderImportP0Test {
                 new OrderExcelWriter(),
                 new OrderProductClassifier(),
                 config,
-                new OrderInboxService(null, parser, pull, null, null) {
+                new OrderInboxService(null, parser, pull, null, null, null) {
                     @Override
                     public WindowLoad loadWindowTexts(String openConversationId) {
                         return new WindowLoad(List.of(), java.time.LocalDateTime.now().minusHours(1),

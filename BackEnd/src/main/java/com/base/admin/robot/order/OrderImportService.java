@@ -95,6 +95,28 @@ public class OrderImportService {
         return finish(batch);
     }
 
+    /** 单聊：把上一个时间段内已记录的订单生成发货单。 */
+    public GeneratedFiles generateForPrivatePeriod(String conversationId) throws Exception {
+        OrderInboxService.PeriodLoad loaded = orderInboxService.loadPreviousPeriodTexts(conversationId);
+        GeneratedFiles files = generateShipFromTexts(loaded.texts());
+        if (files.batch().getLines().isEmpty()) {
+            String note = "上个时间段（" + loaded.range().label() + "）内没有已记录的订单。";
+            return new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
+                    files.hasBoutique(), files.hasCold(), note);
+        }
+        return files;
+    }
+
+    /** 只生成发货单，地址按原规则补全后写入，不生成导入文件。 */
+    GeneratedFiles generateShipFromTexts(List<String> texts) throws Exception {
+        OrderBatch merged = OrderWindowMerger.merge(texts, this::parseOnePreferAi);
+        return finishShip(merged);
+    }
+
+    public OrderInboxService.PeriodLoad previousPeriodOf(String conversationId) {
+        return orderInboxService.loadPreviousPeriodTexts(conversationId);
+    }
+
     /**
      * 汇总本群窗口内订单并出表（上次成功 → 现在；无成功则从进群时间起）。
      * 主动拉取群聊消息，不依赖销售 @ 粘贴；拉群后做 AI 结构化与企得宝商品编码回填。
@@ -181,6 +203,12 @@ public class OrderImportService {
         String left = nullToEmpty(a.getProductName());
         String right = nullToEmpty(b.getProductName());
         return left.equals(right) || left.contains(right) || right.contains(left);
+    }
+
+    private GeneratedFiles finishShip(OrderBatch batch) throws Exception {
+        addressEngine.enrichAll(batch);
+        byte[] ship = excelWriter.writeShipSheet(batch);
+        return new GeneratedFiles(batch, ship, new byte[0], new byte[0], false, false, "");
     }
 
     private GeneratedFiles finish(OrderBatch batch) throws Exception {

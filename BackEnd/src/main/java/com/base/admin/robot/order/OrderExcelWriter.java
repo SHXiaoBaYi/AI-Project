@@ -109,13 +109,7 @@ public class OrderExcelWriter {
                 }
                 int excelRow = r + 1;
                 row.getCell(9).setCellFormula("H" + excelRow + "*I" + excelRow);
-                String remark = line.getRemark();
-                if (line.getAddressStatus() == OrderAddressStatus.BLOCK && StringUtils.hasText(line.getAddressNote())) {
-                    remark = (StringUtils.hasText(remark) ? remark + "；" : "") + "[地址待补]" + line.getAddressNote();
-                } else if (line.getAddressStatus() == OrderAddressStatus.FIXED && StringUtils.hasText(line.getAddressNote())) {
-                    remark = (StringUtils.hasText(remark) ? remark + "；" : "") + line.getAddressNote();
-                }
-                setString(row.getCell(10), remark);
+                setString(row.getCell(10), line.getRemark());
                 r++;
             }
             if (seqMergeStart >= 0 && r - 1 > seqMergeStart) {

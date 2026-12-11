@@ -30,6 +30,7 @@ public class OrderDingTalkFileClient {
     private final DingTalkAppService dingTalkAppService;
     private final DingTalkProperties dingTalkProperties;
     private final ObjectMapper objectMapper;
+    private final OrderShipRobotService orderShipRobotService;
 
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -47,6 +48,13 @@ public class OrderDingTalkFileClient {
             return new Download(null, "文件下载码为空");
         }
         DingTalkAppService.Credential cred = credential();
+        if (orderShipRobotService.isShipRobot(robotCode)) {
+            DingTalkAppService.Credential ship = orderShipRobotService.credential();
+            if (ship == null) {
+                return new Download(null, "生成发货单机器人未配置密钥，无法下载消息文件");
+            }
+            cred = ship;
+        }
         if (cred == null) {
             return new Download(null, "钉钉应用未配置，无法下载消息文件");
         }

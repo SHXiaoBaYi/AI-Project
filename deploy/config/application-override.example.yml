@@ -22,3 +22,6 @@
 #   h5-base-url: https://47.117.113.28/shxby
 #   robot:
 #     stream-enabled: true
+#   ship-robot:
+#     client-id: dingnx93bzawd1ufgfkk
+#     client-secret: your_ship_robot_secret

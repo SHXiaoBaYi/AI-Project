@@ -29,15 +29,17 @@ public class OrderImportRobotHandler {
     private final RobotSessionService sessionService;
     private final ObjectProvider<DingTalkCalendarClient> dingTalkCalendarClient;
     private final OrderErpFileStore erpFileStore;
+    private final OrderShipRobotService orderShipRobotService;
 
     public RobotReply handle(RobotSessionService.Session session, String text, String utteranceType,
                              String conversationType, String conversationId, String staffId,
                              String sessionWebhook) {
         String t = text == null ? "" : text.trim();
         boolean group = "2".equals(conversationType);
+        boolean shipChat = orderShipRobotService.generatesShipSheet(group);
         if ("cancel".equals(utteranceType) || "取消".equals(t) || "算了".equals(t)) {
             sessionService.clear(session.sessionKey());
-            return RobotReply.text(group ? "已取消生成导入文件。" : "已退出生成发货单。");
+            return RobotReply.text(shipChat ? "已退出生成发货单。" : "已取消生成导入文件。");
         }
 
         if (RobotProductRules.STATE_WAIT_ORDER.equals(session.state())
@@ -46,9 +48,9 @@ public class OrderImportRobotHandler {
             if (StringUtils.hasText(conversationId)) {
                 orderInboxService.collect(conversationId, staffId, t);
             }
-            return RobotReply.text(group
-                    ? "已记下本条订单。"
-                    : "已记下本条。生成发货单请发送「生成发货单」。");
+            return RobotReply.text(shipChat
+                    ? "已记下本条。生成发货单请发送「生成发货单」。"
+                    : "已记下本条订单。");
         }
 
         boolean export = "export".equals(utteranceType) || isTriggerOnly(t) || "prompt".equals(utteranceType);
@@ -70,27 +72,38 @@ public class OrderImportRobotHandler {
                 if (correction) {
                     return RobotReply.text(reply);
                 }
-                return RobotReply.text(group ? "已记下本条订单。" : "已记下本条。生成发货单请发送「生成发货单」。");
+                return RobotReply.text(shipChat ? "已记下本条。生成发货单请发送「生成发货单」。" : "已记下本条订单。");
             }
-            return RobotReply.text(group
-                    ? "请把已确认的订单文字或发货单文件发到群里并 @我。生成导入文件请 @我 发送「生成导入文件」。"
-                    : "请发送已确认的订单。生成发货单请发送「生成发货单」。");
+            return RobotReply.text(shipChat
+                    ? "请发送已确认的订单。生成发货单请发送「生成发货单」。"
+                    : "请把已确认的订单文字或发货单文件发到群里并 @我。生成导入文件请 @我 发送「生成导入文件」。");
         }
 
         if (!StringUtils.hasText(conversationId)) {
-            return RobotReply.text(group
-                    ? "无法识别会话，请在下单群内 @我 发送「生成导入文件」。"
-                    : "无法识别会话，请发送「生成发货单」。");
+            return RobotReply.text(shipChat
+                    ? "无法识别会话，请发送「生成发货单」。"
+                    : "无法识别会话，请在下单群内 @我 发送「生成导入文件」。");
+        }
+
+        if (!group && !shipChat) {
+            return RobotReply.text("生成发货单请在发货单机器人单聊中发送「生成发货单」。");
         }
 
         try {
             if (orderImportService.looksLikeOrderText(t) && !isTriggerOnly(t)) {
                 orderInboxService.collect(conversationId, staffId, t);
             }
-            OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupWindow(conversationId);
+            OrderImportService.GeneratedFiles generated = shipChat
+                    ? orderImportService.generateForPrivatePeriod(conversationId)
+                    : orderImportService.generateForGroupWindow(conversationId);
             if (generated.batch().getLines().isEmpty()) {
                 sessionService.clear(session.sessionKey());
                 String detail = generated.summaryMarkdown();
+                if (shipChat) {
+                    return RobotReply.text(StringUtils.hasText(detail)
+                            ? detail
+                            : "上个时间段内没有已记录的订单。");
+                }
                 if (StringUtils.hasText(detail) && (detail.contains("拉取") || detail.contains("dws")
                         || detail.contains("失败") || detail.contains("异常") || detail.contains("超时"))) {
                     return RobotReply.text("汇总窗口内未识别到订单。\n" + detail);
@@ -98,15 +111,20 @@ public class OrderImportRobotHandler {
                 return RobotReply.text("汇总窗口内未识别到订单（上次生成成功 → 现在；从未成功则从会话开始时间起）。"
                         + (StringUtils.hasText(detail) ? "\n" + detail : ""));
             }
-            String summary = deliverFiles(generated, conversationType, conversationId, staffId, group);
-            orderInboxService.markSuccess(conversationId,
-                    "lines=" + generated.batch().getLines().size()
-                            + ",ok=" + generated.batch().importableCount());
+            String summary = deliverFiles(generated, conversationType, conversationId, staffId, !shipChat);
+            if (shipChat) {
+                OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(conversationId);
+                orderInboxService.markPeriodConsumed(conversationId, period.range().start(), period.range().endExclusive());
+            } else {
+                orderInboxService.markSuccess(conversationId,
+                        "lines=" + generated.batch().getLines().size()
+                                + ",ok=" + generated.batch().importableCount());
+            }
             sessionService.clear(session.sessionKey());
             return RobotReply.text(summary == null ? "" : summary);
         } catch (Exception ex) {
             log.warn("order import failed: {}", ex.getMessage(), ex);
-            return RobotReply.text((group ? "生成导入文件失败：" : "生成发货单失败：")
+            return RobotReply.text((shipChat ? "生成发货单失败：" : "生成导入文件失败：")
                     + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
         }
     }

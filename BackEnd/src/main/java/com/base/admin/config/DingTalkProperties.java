@@ -22,6 +22,9 @@ public class DingTalkProperties {
     /** 机器人 Stream 入站（单聊日程助手） */
     private Robot robot = new Robot();
 
+    /** 生成发货单专用机器人 */
+    private ShipRobot shipRobot = new ShipRobot();
+
     /**
      * 面试邀约简历上传的企业钉盘 spaceId（强烈建议配置）。
      * 留空则尝试自动选用企业盘 org space；不再回退 APP 空间（APP 授权仅约 1 小时）。
@@ -44,5 +47,13 @@ public class DingTalkProperties {
     public static class Robot {
         /** 是否启动 Stream 长连接；本地可关，生产常驻服务建议开 */
         private boolean streamEnabled = true;
+    }
+
+    @Data
+    public static class ShipRobot {
+        /** 生成发货单机器人的 ClientId / robotCode */
+        private String clientId = "dingnx93bzawd1ufgfkk";
+        /** 该机器人的 Client Secret，用于 Stream、下载文件和发送发货单 */
+        private String clientSecret = "";
     }
 }

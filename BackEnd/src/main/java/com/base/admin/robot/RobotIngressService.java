@@ -6,6 +6,7 @@ import com.base.admin.robot.order.OrderGroupMessageStore;
 import com.base.admin.robot.order.OrderImportRobotHandler;
 import com.base.admin.robot.order.OrderImportService;
 import com.base.admin.robot.order.OrderInboxService;
+import com.base.admin.robot.order.OrderShipRobotService;
 import com.base.admin.robot.order.OrderWindowMerger;
 import com.base.admin.service.DingTalkRobotAssistantService;
 import com.dingtalk.open.app.api.models.bot.ChatbotMessage;
@@ -39,6 +40,7 @@ public class RobotIngressService {
     private final OrderInboxService orderInboxService;
     private final OrderGroupMessageStore orderGroupMessageStore;
     private final OrderFileIngestService orderFileIngestService;
+    private final OrderShipRobotService orderShipRobotService;
     private final JdbcTemplate jdbc;
     private final ObjectProvider<DingTalkRobotAssistantService> dingTalkRobotAssistantService;
 
@@ -49,9 +51,26 @@ public class RobotIngressService {
     });
 
     public void handle(ChatbotMessage message) {
+        handle(message, "");
+    }
+
+    public void handle(ChatbotMessage message, String streamRobotCode) {
         if (message == null) {
             return;
         }
+        String incomingRobot = blank(readString(message, "getRobotCode", "robotCode"));
+        if (!StringUtils.hasText(incomingRobot)) {
+            incomingRobot = blank(streamRobotCode);
+        }
+        RobotCallContext.set(incomingRobot);
+        try {
+            handleMessage(message, incomingRobot);
+        } finally {
+            RobotCallContext.clear();
+        }
+    }
+
+    private void handleMessage(ChatbotMessage message, String streamRobotCode) {
         String conversationType = blank(message.getConversationType());
         if (!"1".equals(conversationType) && !"2".equals(conversationType)) {
             conversationType = "1";
@@ -64,8 +83,12 @@ public class RobotIngressService {
         FileRef fileRef = extractFile(message);
         String fileError = "";
         int fileBlocks = 0;
-        String robotCode = blank(readString(message, "getRobotCode", "robotCode"));
-        if (fileRef != null && StringUtils.hasText(conversationId)) {
+        String robotCode = blank(streamRobotCode);
+        boolean shipRobot = orderShipRobotService.isShipRobot(robotCode);
+        boolean shipOwnsGroupImport = shipRobot && orderShipRobotService.sameAsMainRobot();
+        boolean recordOrders = (shipRobot && !"2".equals(conversationType))
+                || ("2".equals(conversationType) && (!shipRobot || shipOwnsGroupImport));
+        if (recordOrders && fileRef != null && StringUtils.hasText(conversationId)) {
             OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
                     conversationId, message.getMsgId(), staffId, blank(message.getSenderNick()),
                     fileRef.downloadCode(), fileRef.fileName(), robotCode, message.getCreateAt());
@@ -75,7 +98,7 @@ public class RobotIngressService {
                     conversationId, fileRef.fileName(), fileBlocks, fileError);
         }
         java.util.List<FileRef> pictures = extractPictures(message);
-        for (int i = 0; i < pictures.size(); i++) {
+        for (int i = 0; recordOrders && i < pictures.size(); i++) {
             if (!StringUtils.hasText(conversationId)) {
                 break;
             }
@@ -96,7 +119,7 @@ public class RobotIngressService {
         }
 
         boolean mentioned = isMentioned(message, text);
-        if (StringUtils.hasText(text) && StringUtils.hasText(conversationId)
+        if (recordOrders && StringUtils.hasText(text) && StringUtils.hasText(conversationId)
                 && ("2".equals(conversationType) || "1".equals(conversationType))) {
             String nick = blank(message.getSenderNick());
             String senderType = (nick.contains("小灵通") || nick.contains("机器人")) ? "bot" : "user";
@@ -108,7 +131,7 @@ public class RobotIngressService {
                     && sessionService.hasActiveMultiTurn(conversationType, conversationId, staffId);
             if (!mentioned && !multiTurn) {
                 // 群消息回调若投递了未 @ 的消息，先收录订单文本，供「生成发货单」汇总
-                if (StringUtils.hasText(text) && StringUtils.hasText(conversationId)) {
+                if (recordOrders && StringUtils.hasText(text) && StringUtils.hasText(conversationId)) {
                     orderInboxService.collect(conversationId, staffId, text);
                     messageLogService.logIn(staffId, conversationId, conversationType, "", text);
                 }
@@ -137,9 +160,11 @@ public class RobotIngressService {
         if (!StringUtils.hasText(text)) {
             if (fileRef != null) {
                 if (fileBlocks > 0) {
-                    assistant.replyPlain(webhook, "2".equals(conversationType)
-                            ? "已记下文件或截图中的订单。"
-                            : "已记下文件或截图中的订单。生成发货单请发送「生成发货单」。");
+                    assistant.replyPlain(webhook, fileRecordedReply(conversationType, shipRobot, shipOwnsGroupImport));
+                } else if (shipRobot && "2".equals(conversationType) && !shipOwnsGroupImport) {
+                    assistant.replyPlain(webhook, "发货单请在与我的单聊中发送「生成发货单」。");
+                } else if (!shipRobot && "1".equals(conversationType)) {
+                    assistant.replyPlain(webhook, "生成发货单请在发货单机器人单聊中发送订单，并发送「生成发货单」。");
                 } else {
                     assistant.replyPlain(webhook, StringUtils.hasText(fileError) ? fileError : "文件或截图未解析出订单内容。");
                 }
@@ -147,9 +172,11 @@ public class RobotIngressService {
             }
             if ("2".equals(conversationType)) {
                 assistant.replyPlain(webhook, groupCapabilityHint());
+            } else if (shipRobot) {
+                assistant.replyPlain(webhook, "请发文字。单聊可说：生成发货单 / 帮助");
             } else {
                 assistant.replyPlain(webhook,
-                        "请发文字。可说：生成发货单 / 查某人闲忙 / 帮我监控一个链接 / 帮助");
+                        "请发文字。可说：查某人闲忙 / 帮我监控一个链接 / 帮助");
             }
             return;
         }
@@ -158,10 +185,12 @@ public class RobotIngressService {
         String finalType = conversationType;
         String finalText = text.trim();
         String finalWebhook = webhook;
+        String finalRobot = robotCode;
         worker.execute(() -> {
+            RobotCallContext.set(finalRobot);
             DingTalkRobotAssistantService asst = dingTalkRobotAssistantService.getObject();
             try {
-                RobotReply reply = process(finalType, conversationId, staffId, finalText, finalWebhook);
+                RobotReply reply = process(finalType, conversationId, staffId, finalText, finalWebhook, finalRobot);
                 asst.replyRobot(webhook, reply);
                 messageLogService.logOut(staffId, conversationId, finalType, "",
                         reply.markdown(), true, "");
@@ -170,12 +199,29 @@ public class RobotIngressService {
                 asst.replyPlain(webhook,
                         "处理失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
                 messageLogService.logOut(staffId, conversationId, finalType, "", "", false, ex.getMessage());
+            } finally {
+                RobotCallContext.clear();
             }
         });
     }
 
+    private static String fileRecordedReply(String conversationType, boolean shipRobot, boolean shipOwnsGroupImport) {
+        if ("2".equals(conversationType) && (!shipRobot || shipOwnsGroupImport)) {
+            return "已记下文件或截图中的订单。";
+        }
+        if (shipRobot) {
+            return "已记下文件或截图中的订单。生成发货单请发送「生成发货单」。";
+        }
+        return "已记下文件或截图中的订单。生成发货单请在发货单机器人单聊中发送「生成发货单」。";
+    }
+
     private RobotReply process(String conversationType, String conversationId, String staffId, String text,
-                               String sessionWebhook) {
+                               String sessionWebhook, String robotCode) {
+        boolean shipRobot = orderShipRobotService.isShipRobot(robotCode);
+        boolean group = "2".equals(conversationType);
+        boolean shipOwnsGroupImport = shipRobot && orderShipRobotService.sameAsMainRobot();
+        boolean shipPrivate = shipRobot && !group;
+        boolean groupImportRobot = group && (!shipRobot || shipOwnsGroupImport);
         DingTalkRobotAssistantService assistant = dingTalkRobotAssistantService.getObject();
         RobotReply del = linkMonitorRobotHandler.handleDeleteCommand(text, staffId);
         if (del != null) {
@@ -190,7 +236,15 @@ public class RobotIngressService {
         String intent = route.intentCode();
         Long userId = findUserIdByStaff(staffId);
 
-        if (intentRouter.isIntentEnabled(RobotProductRules.INTENT_ORDER_IMPORT)
+        if (shipRobot && group && !shipOwnsGroupImport) {
+            return RobotReply.text("发货单请在与我的单聊中发送「生成发货单」。");
+        }
+        if (!shipRobot && !group && isShipPrivateRequest(text, intent)) {
+            return RobotReply.text("生成发货单请在发货单机器人单聊中发送订单，并发送「生成发货单」。");
+        }
+
+        if ((shipPrivate || groupImportRobot)
+                && intentRouter.isIntentEnabled(RobotProductRules.INTENT_ORDER_IMPORT)
                 && StringUtils.hasText(conversationId)) {
             String corrected = orderInboxService.tryCorrect(conversationId, staffId, text);
             if (corrected != null) {
@@ -207,7 +261,8 @@ public class RobotIngressService {
                 && (orderImportService.looksLikeOrderText(text) || OrderWindowMerger.isCorrectionMessage(text)
                 || OrderWindowMerger.looksLikeCorrection(text))
                 && intentRouter.isIntentEnabled(RobotProductRules.INTENT_ORDER_IMPORT)
-                && StringUtils.hasText(conversationId)) {
+                && StringUtils.hasText(conversationId)
+                && (shipPrivate || groupImportRobot)) {
             boolean correction = OrderWindowMerger.isCorrectionMessage(text);
             String correctionText = correction ? orderInboxService.correctionReply(conversationId, text) : "";
             orderInboxService.collect(conversationId, staffId, text);
@@ -234,12 +289,22 @@ public class RobotIngressService {
                 reply = RobotReply.text("已退出当前多轮对话。");
             } else if ("2".equals(conversationType)) {
                 reply = RobotReply.text(groupCapabilityHint());
+            } else if (shipPrivate) {
+                reply = RobotReply.text("我是发货单机器人。请发送已确认的订单文字或发货单文件，然后发送「生成发货单」。");
             } else {
                 reply = helpReply();
             }
         } else if (RobotProductRules.INTENT_ORDER_IMPORT.equals(intent)) {
-            reply = orderImportRobotHandler.handle(session, text, route.utteranceType(),
-                    conversationType, conversationId, staffId, sessionWebhook);
+            if (shipPrivate || groupImportRobot) {
+                reply = orderImportRobotHandler.handle(session, text, route.utteranceType(),
+                        conversationType, conversationId, staffId, sessionWebhook);
+            } else if (shipRobot) {
+                reply = RobotReply.text("发货单请在与我的单聊中发送「生成发货单」。");
+            } else {
+                reply = RobotReply.text(group
+                        ? "请把已确认的订单文字或发货单文件发到群里并 @我。生成导入文件请 @我 发送「生成导入文件」。"
+                        : "生成发货单请在发货单机器人单聊中发送「生成发货单」。");
+            }
         } else if (RobotProductRules.INTENT_ORDER_ERP.equals(intent)) {
             reply = orderErpImportRobotHandler.handle(session, text, route.utteranceType(),
                     conversationType, conversationId);
@@ -263,6 +328,15 @@ public class RobotIngressService {
         sessionService.appendTurn(session.sessionKey(), "assistant",
                 reply.markdown() == null ? "" : reply.markdown(), intent);
         return reply;
+    }
+
+    private boolean isShipPrivateRequest(String text, String intent) {
+        if (RobotProductRules.INTENT_ORDER_IMPORT.equals(intent)) {
+            return true;
+        }
+        return orderImportService.looksLikeOrderText(text)
+                || OrderWindowMerger.isCorrectionMessage(text)
+                || OrderWindowMerger.looksLikeCorrection(text);
     }
 
     private RobotReply helpReply() {

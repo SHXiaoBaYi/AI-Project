@@ -1,6 +1,8 @@
 package com.base.admin.service;
 
 import com.base.admin.config.DingTalkProperties;
+import com.base.admin.robot.RobotCallContext;
+import com.base.admin.robot.order.OrderShipRobotService;
 import com.base.admin.domain.vo.DingTalkDirectoryUserVO;
 import com.base.admin.exception.BusinessException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -51,6 +53,7 @@ public class DingTalkCalendarClient {
 
     private final DingTalkProperties properties;
     private final DingTalkAppService dingTalkAppService;
+    private final OrderShipRobotService orderShipRobotService;
     private final ObjectMapper objectMapper;
     private final JdbcTemplate jdbc;
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
@@ -371,6 +374,14 @@ public class DingTalkCalendarClient {
         }
         try {
             DingTalkAppService.Credential cred = credential();
+            if (orderShipRobotService.isShipRobot(RobotCallContext.get())
+                    || orderShipRobotService.currentIsShipRobot()) {
+                DingTalkAppService.Credential ship = orderShipRobotService.credential();
+                if (ship == null) {
+                    return NoticeCall.fail("生成发货单机器人未配置密钥，无法发送发货单");
+                }
+                cred = ship;
+            }
             if (cred == null || !StringUtils.hasText(cred.clientId())) {
                 return NoticeCall.fail("钉钉 ClientId 未配置，无法发单聊文件");
             }
