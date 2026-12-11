@@ -50,6 +50,13 @@ public class OrderImportRobotHandler {
         }
 
         if (!"export".equals(utteranceType) && !isTriggerOnly(t) && !"prompt".equals(utteranceType)) {
+            if (StringUtils.hasText(conversationId)) {
+                String corrected = orderInboxService.tryCorrect(conversationId, staffId, t);
+                if (corrected != null) {
+                    sessionService.clear(session.sessionKey());
+                    return RobotReply.text(corrected);
+                }
+            }
             if ((orderImportService.looksLikeOrderText(t) || OrderWindowMerger.isCorrectionMessage(t)
                     || OrderWindowMerger.looksLikeCorrection(t))
                     && StringUtils.hasText(conversationId)) {

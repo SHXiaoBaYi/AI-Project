@@ -187,6 +187,18 @@ public class RobotIngressService {
         String intent = route.intentCode();
         Long userId = findUserIdByStaff(staffId);
 
+        if (intentRouter.isIntentEnabled(RobotProductRules.INTENT_ORDER_IMPORT)
+                && StringUtils.hasText(conversationId)) {
+            String corrected = orderInboxService.tryCorrect(conversationId, staffId, text);
+            if (corrected != null) {
+                sessionService.appendTurn(session.sessionKey(), "user", text, RobotProductRules.INTENT_ORDER_IMPORT);
+                RobotReply reply = RobotReply.text(corrected);
+                sessionService.appendTurn(session.sessionKey(), "assistant",
+                        reply.markdown() == null ? "" : reply.markdown(), RobotProductRules.INTENT_ORDER_IMPORT);
+                return reply;
+            }
+        }
+
         // 订单正文：收录待汇总，不走闲忙/帮助误触出表
         if (!RobotProductRules.INTENT_ORDER_IMPORT.equals(intent)
                 && (orderImportService.looksLikeOrderText(text) || OrderWindowMerger.isCorrectionMessage(text)

@@ -29,6 +29,12 @@ public final class OrderWindowMerger {
             "收件人\\s*" + CHANGE + "\\s*[:：]?\\s*([^，,。\\n]+)");
     private static final Pattern REMARK_CHANGE = Pattern.compile(
             "备注\\s*" + CHANGE + "\\s*[:：]?\\s*(.+)");
+    private static final Pattern PIECE_CHANGE = Pattern.compile(
+            CHANGE + "\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)\\s*件");
+    private static final Pattern ORDINAL_RECEIVER = Pattern.compile(
+            "第\\s*([一二三四五六七八九十两\\d]+)\\s*个?\\s*收件人");
+    private static final Pattern RECEIVER_LINE = Pattern.compile(
+            "收件人\\s*\\d*\\s*[:：]\\s*([^\\n]+)");
 
     private OrderWindowMerger() {
     }
@@ -54,9 +60,12 @@ public final class OrderWindowMerger {
             return false;
         }
         String body = text.trim();
-        boolean fullOrder = body.contains("收件人") && (body.contains("地址") || body.contains("产品"))
+        boolean completeOrder = body.contains("发件人") && body.contains("收件人") && body.contains("地址")
                 && (body.contains("产品") || body.contains("件"));
-        return !fullOrder || containsQuotedOrder(body);
+        if (!completeOrder) {
+            return true;
+        }
+        return containsQuotedOrder(body);
     }
 
     private static boolean containsQuotedOrder(String text) {
@@ -66,6 +75,7 @@ public final class OrderWindowMerger {
 
     public static OrderBatch merge(List<String> texts, Function<String, OrderBatch> parser) {
         List<OrderLine> current = new ArrayList<>();
+        List<String> lastOrderIds = new ArrayList<>();
         OrderBatch footer = new OrderBatch();
         if (texts == null || parser == null) {
             return footer;
@@ -75,21 +85,28 @@ public final class OrderWindowMerger {
                 continue;
             }
             String body = text.trim();
-            boolean fullOrder = body.contains("收件人") && (body.contains("地址") || body.contains("产品"))
-                    && (body.contains("产品") || body.contains("件"));
-            if (looksLikeCorrection(body) && (!fullOrder || containsQuotedOrder(body))) {
-                applyCorrection(current, body);
+            if (body.startsWith(OrderCorrectionAiAssist.MARK)) {
+                applyInstruction(current, body.substring(OrderCorrectionAiAssist.MARK.length()), lastOrderIds);
+                continue;
+            }
+            if (isCorrectionMessage(body)) {
+                applyCorrection(current, body, lastOrderIds);
                 continue;
             }
             OrderBatch part = parser.apply(body);
             if (part == null || part.getLines().isEmpty()) {
                 if (looksLikeCorrection(body)) {
-                    applyCorrection(current, body);
+                    applyCorrection(current, body, lastOrderIds);
                 }
                 continue;
             }
             copyFooter(footer, part);
+            lastOrderIds.clear();
             for (OrderLine line : part.getLines()) {
+                String id = identity(line);
+                if (!lastOrderIds.contains(id)) {
+                    lastOrderIds.add(id);
+                }
                 int idx = findSameOrder(current, line);
                 if (idx >= 0) {
                     current.set(idx, line);
@@ -159,20 +176,253 @@ public final class OrderWindowMerger {
         if (current.isEmpty()) {
             return new CorrectionReply(false, "没有找到要修改的已记录订单，请说明收件人或引用原订单消息后再改。");
         }
-        List<String> changed = applyCorrection(current, message == null ? "" : message.trim());
+        List<String> changed = applyCorrection(current, message == null ? "" : message.trim(), lastOrderIds(before, parser));
         if (changed.isEmpty()) {
             return new CorrectionReply(false, "没有找到要修改的已记录订单，请说明收件人或引用原订单消息后再改。");
         }
         return new CorrectionReply(true, String.join("；", changed) + "。出表请 @我 发送「生成发货单」。");
     }
 
-    private static List<String> applyCorrection(List<OrderLine> current, String text) {
+    /** 按 AI 给出的修改指令更新已记录订单，并返回改动说明。 */
+    public static CorrectionReply applyInstruction(List<OrderLine> current, String json, List<String> lastOrderIds) {
+        List<String> changed = applyInstructionChanges(current, json, lastOrderIds);
+        if (changed.isEmpty()) {
+            return new CorrectionReply(false, "没有找到要修改的已记录订单，请说明收件人或引用原订单消息后再改。");
+        }
+        return new CorrectionReply(true, String.join("；", changed) + "。出表请 @我 发送「生成发货单」。");
+    }
+
+    public static List<OrderLine> snapshot(List<String> before, Function<String, OrderBatch> parser) {
+        return new ArrayList<>(merge(before, parser).getLines());
+    }
+
+    public static List<String> latestOrderIds(List<String> before, Function<String, OrderBatch> parser) {
+        return lastOrderIds(before, parser);
+    }
+
+    /** 根据 AI 意图选出要改的订单行。 */
+    public static List<OrderLine> selectTargets(List<OrderLine> current, OrderCorrectionAiAssist.Intent intent,
+                                                List<String> lastOrderIds) {
+        List<OrderLine> out = new ArrayList<>();
+        if (current == null || current.isEmpty() || intent == null) {
+            return out;
+        }
+        if (StringUtils.hasText(intent.receiverMobile())) {
+            for (OrderLine line : current) {
+                if (intent.receiverMobile().equals(line.getReceiverMobile())) {
+                    out.add(line);
+                }
+            }
+            if (!out.isEmpty()) {
+                return out;
+            }
+        }
+        if (StringUtils.hasText(intent.receiverName())) {
+            for (OrderLine line : current) {
+                if (intent.receiverName().equals(line.getReceiverName())) {
+                    out.add(line);
+                }
+            }
+            if (!out.isEmpty()) {
+                return out;
+            }
+        }
+        List<String> ids = lastOrderIds == null ? List.of() : lastOrderIds;
+        if (intent.receiverIndex() > 0 && intent.receiverIndex() <= ids.size()) {
+            String id = ids.get(intent.receiverIndex() - 1);
+            for (OrderLine line : current) {
+                if (id.equals(identity(line))) {
+                    out.add(line);
+                }
+            }
+            return out;
+        }
+        boolean senderChange = intent.wholeOrder() || intent.changes().stream()
+                .anyMatch(c -> "senderName".equals(c.field()) || "senderMobile".equals(c.field()));
+        if (!ids.isEmpty() && (senderChange || ids.size() == 1 || intent.receiverIndex() <= 0)) {
+            for (OrderLine line : current) {
+                if (ids.contains(identity(line))) {
+                    out.add(line);
+                }
+            }
+            if (!out.isEmpty() && (senderChange || ids.size() == 1 || current.stream()
+                    .map(OrderWindowMerger::identity).distinct().count() == 1)) {
+                return out;
+            }
+            if (!out.isEmpty() && senderChange) {
+                return out;
+            }
+            if (ids.size() == 1) {
+                return out;
+            }
+            if (!out.isEmpty() && intent.receiverIndex() <= 0 && ids.size() > 1 && !senderChange) {
+                // 引用内容只有一笔订单、且未指定收件人时，改这一笔订单的对应信息。
+                return out;
+            }
+        }
+        if (current.stream().map(OrderWindowMerger::identity).distinct().count() == 1) {
+            return new ArrayList<>(current);
+        }
+        return out;
+    }
+
+    private static List<String> applyInstructionChanges(List<OrderLine> current, String json, List<String> lastOrderIds) {
         List<String> changed = new ArrayList<>();
-        List<OrderLine> targets = findTargets(current, text);
+        if (!StringUtils.hasText(json) || current == null) {
+            return changed;
+        }
+        try {
+            var root = new com.fasterxml.jackson.databind.ObjectMapper().readTree(json.trim());
+            List<OrderLine> targets = new ArrayList<>();
+            var targetsNode = root.path("targets");
+            if (targetsNode.isArray()) {
+                for (var t : targetsNode) {
+                    String mobile = t.path("receiverMobile").asText("");
+                    String name = t.path("receiverName").asText("");
+                    for (OrderLine line : current) {
+                        if (targets.contains(line)) {
+                            continue;
+                        }
+                        if (StringUtils.hasText(mobile) && mobile.equals(line.getReceiverMobile())) {
+                            targets.add(line);
+                        } else if (!StringUtils.hasText(mobile) && StringUtils.hasText(name)
+                                && name.equals(line.getReceiverName())) {
+                            targets.add(line);
+                        }
+                    }
+                }
+            }
+            if (targets.isEmpty() && lastOrderIds != null) {
+                for (OrderLine line : current) {
+                    if (lastOrderIds.contains(identity(line))) {
+                        targets.add(line);
+                    }
+                }
+            }
+            if (targets.isEmpty()) {
+                return changed;
+            }
+            var changes = root.path("changes");
+            if (!changes.isArray()) {
+                return changed;
+            }
+            for (var c : changes) {
+                String field = c.path("field").asText("");
+                String value = c.path("value").asText("").trim();
+                if (!StringUtils.hasText(value)) {
+                    continue;
+                }
+                switch (field) {
+                    case "address" -> {
+                        for (OrderLine line : targets) {
+                            line.setRawAddress(value);
+                            line.setFullAddress(value);
+                        }
+                        changed.add("地址改成了" + value);
+                    }
+                    case "receiverName" -> {
+                        String name = value.replaceAll("1\\d{10}", "").trim();
+                        for (OrderLine line : targets) {
+                            line.setReceiverName(StringUtils.hasText(name) ? name : value);
+                        }
+                        changed.add("收件人改成了" + value);
+                    }
+                    case "receiverMobile" -> {
+                        String phone = digitsMobile(value);
+                        for (OrderLine line : targets) {
+                            line.setReceiverMobile(phone);
+                        }
+                        changed.add("手机改成了" + phone);
+                    }
+                    case "senderName" -> {
+                        for (OrderLine line : targets) {
+                            line.setSenderName(value.replaceAll("1\\d{10}", "").trim());
+                        }
+                        changed.add("发件人改成了" + value);
+                    }
+                    case "senderMobile" -> {
+                        String phone = digitsMobile(value);
+                        for (OrderLine line : targets) {
+                            line.setSenderMobile(phone);
+                        }
+                        changed.add("发件人手机改成了" + phone);
+                    }
+                    case "quantity" -> {
+                        String num = value.replaceAll("[^0-9.]", "");
+                        if (StringUtils.hasText(num)) {
+                            java.math.BigDecimal qty = new java.math.BigDecimal(num);
+                            for (OrderLine line : targets) {
+                                line.setQuantity(qty);
+                            }
+                            changed.add("数量改成了" + num + "件");
+                        }
+                    }
+                    case "productName" -> {
+                        for (OrderLine line : targets) {
+                            line.setProductName(value);
+                        }
+                        changed.add("商品改成了" + value);
+                    }
+                    case "remark" -> {
+                        for (OrderLine line : targets) {
+                            line.setRemark(value);
+                        }
+                        changed.add("备注改成了" + value);
+                    }
+                    default -> {
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            return changed;
+        }
+        return changed;
+    }
+
+    private static String digitsMobile(String value) {
+        Matcher m = MOBILE.matcher(value == null ? "" : value);
+        return m.find() ? m.group(1) : value.trim();
+    }
+
+    private static List<String> lastOrderIds(List<String> before, Function<String, OrderBatch> parser) {
+        List<String> ids = new ArrayList<>();
+        if (before == null || parser == null) {
+            return ids;
+        }
+        for (String text : before) {
+            if (!StringUtils.hasText(text) || isCorrectionMessage(text)) {
+                continue;
+            }
+            OrderBatch part = parser.apply(text.trim());
+            if (part == null || part.getLines().isEmpty()) {
+                continue;
+            }
+            ids.clear();
+            for (OrderLine line : part.getLines()) {
+                String id = identity(line);
+                if (!ids.contains(id)) {
+                    ids.add(id);
+                }
+            }
+        }
+        return ids;
+    }
+
+    private static List<String> applyCorrection(List<OrderLine> current, String text, List<String> lastOrderIds) {
+        List<String> changed = new ArrayList<>();
+        List<OrderLine> targets = findTargets(current, text, lastOrderIds);
         if (targets.isEmpty()) {
             return changed;
         }
         String clause = correctionClause(text);
+        Matcher pieces = PIECE_CHANGE.matcher(text);
+        if (pieces.find()) {
+            BigDecimal value = new BigDecimal(pieces.group(1));
+            for (OrderLine line : targets) {
+                line.setQuantity(value);
+            }
+            changed.add("数量改成了" + pieces.group(1) + "件");
+        }
         Matcher address = ADDRESS_CHANGE.matcher(clause);
         if (address.find()) {
             String value = address.group(1).trim();
@@ -199,7 +449,7 @@ public final class OrderWindowMerger {
             changed.add("数量改成了" + qty.group(1));
         }
         Matcher product = PRODUCT_CHANGE.matcher(clause);
-        if (product.find()) {
+        if (product.find() && changed.stream().noneMatch(s -> s.startsWith("数量改成了"))) {
             String value = product.group(1).trim();
             for (OrderLine line : targets) {
                 line.setProductName(value);
@@ -254,12 +504,25 @@ public final class OrderWindowMerger {
         return text.substring(start);
     }
 
-    private static List<OrderLine> findTargets(List<OrderLine> current, String text) {
+    private static List<OrderLine> findTargets(List<OrderLine> current, String text, List<String> lastOrderIds) {
+        Integer ordinal = ordinalOf(text);
         String quoted = quotedOrderText(text);
         if (StringUtils.hasText(quoted)) {
             List<OrderLine> byQuote = matchQuoted(current, quoted);
+            if (ordinal != null) {
+                List<OrderLine> picked = pickOrdinal(byQuote.isEmpty() ? current : byQuote, quoted, ordinal, lastOrderIds);
+                if (!picked.isEmpty()) {
+                    return picked;
+                }
+            }
             if (!byQuote.isEmpty()) {
                 return byQuote;
+            }
+        }
+        if (ordinal != null) {
+            List<OrderLine> picked = pickOrdinal(current, quoted, ordinal, lastOrderIds);
+            if (!picked.isEmpty()) {
+                return picked;
             }
         }
         List<OrderLine> byPhone = new ArrayList<>();
@@ -290,7 +553,7 @@ public final class OrderWindowMerger {
             return byName;
         }
         boolean referPrevious = text.contains("之前") || text.contains("刚才") || text.contains("上一条")
-                || text.contains("这条") || text.contains("该订单") || text.contains("引用")
+                || text.contains("这条") || text.contains("这里") || text.contains("该订单") || text.contains("引用")
                 || StringUtils.hasText(quoted);
         if (referPrevious && !current.isEmpty()) {
             String lastName = current.get(current.size() - 1).getReceiverName();
@@ -309,6 +572,78 @@ public final class OrderWindowMerger {
             return new ArrayList<>(current);
         }
         return byName;
+    }
+
+    private static Integer ordinalOf(String text) {
+        Matcher m = ORDINAL_RECEIVER.matcher(text == null ? "" : text);
+        if (!m.find()) {
+            return null;
+        }
+        return chineseNumber(m.group(1));
+    }
+
+    private static Integer chineseNumber(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        String s = raw.trim();
+        if (s.matches("\\d+")) {
+            return Integer.parseInt(s);
+        }
+        return switch (s) {
+            case "一" -> 1;
+            case "二", "两" -> 2;
+            case "三" -> 3;
+            case "四" -> 4;
+            case "五" -> 5;
+            case "六" -> 6;
+            case "七" -> 7;
+            case "八" -> 8;
+            case "九" -> 9;
+            case "十" -> 10;
+            default -> null;
+        };
+    }
+
+    private static List<OrderLine> pickOrdinal(List<OrderLine> current, String quoted, int ordinal,
+                                               List<String> lastOrderIds) {
+        List<OrderLine> out = new ArrayList<>();
+        if (ordinal <= 0 || current == null || current.isEmpty()) {
+            return out;
+        }
+        if (StringUtils.hasText(quoted)) {
+            Matcher heads = RECEIVER_LINE.matcher(quoted);
+            List<String> headsText = new ArrayList<>();
+            while (heads.find()) {
+                headsText.add(heads.group(1).trim());
+            }
+            if (ordinal <= headsText.size()) {
+                String head = headsText.get(ordinal - 1);
+                Matcher mobile = MOBILE.matcher(head);
+                String phone = mobile.find() ? mobile.group(1) : "";
+                String name = head.replaceAll("1\\d{10}", "").trim();
+                for (OrderLine line : current) {
+                    if ((StringUtils.hasText(phone) && phone.equals(line.getReceiverMobile()))
+                            || (!StringUtils.hasText(phone) && StringUtils.hasText(name)
+                            && name.equals(line.getReceiverName()))) {
+                        out.add(line);
+                    }
+                }
+                if (!out.isEmpty()) {
+                    return out;
+                }
+            }
+        }
+        List<String> ids = lastOrderIds == null ? List.of() : lastOrderIds;
+        if (ordinal <= ids.size()) {
+            String id = ids.get(ordinal - 1);
+            for (OrderLine line : current) {
+                if (id.equals(identity(line))) {
+                    out.add(line);
+                }
+            }
+        }
+        return out;
     }
 
     private static String quotedOrderText(String text) {

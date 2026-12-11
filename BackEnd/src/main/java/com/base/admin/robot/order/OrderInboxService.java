@@ -27,6 +27,7 @@ public class OrderInboxService {
     private final OrderTextParser textParser;
     private final OrderGroupChatPullService groupChatPullService;
     private final OrderGroupMessageStore groupMessageStore;
+    private final OrderCorrectionAiAssist correctionAiAssist;
 
     public void collect(String openConversationId, String staffId, String content) {
         if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
@@ -37,6 +38,82 @@ public class OrderInboxService {
                 || OrderWindowMerger.isCorrectionMessage(content)
                 || OrderWindowMerger.looksLikeCorrection(content);
         if (!orderLike) {
+            return;
+        }
+        String body = content.trim();
+        if (body.length() > 20000) {
+            body = body.substring(0, 20000);
+        }
+        jdbc.update("""
+                INSERT INTO robot_order_inbox
+                  (open_conversation_id, staff_id, content, consumed, create_time, is_active)
+                VALUES (?, ?, ?, 0, NOW(), 1)
+                """, openConversationId.trim(),
+                staffId == null ? "" : staffId.trim(),
+                body);
+    }
+
+    /**
+     * 先让 AI 判断是否在修改已记录订单。确认是修改时保存修改指令并返回改动说明。
+     * 不是修改时返回 null，交给原来的收录流程。
+     */
+    public String tryCorrect(String openConversationId, String staffId, String text) {
+        if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(text)) {
+            return null;
+        }
+        boolean completeOrder = textParser.looksLikeOrderText(text)
+                && !OrderWindowMerger.isCorrectionMessage(text)
+                && !OrderWindowMerger.looksLikeCorrection(text);
+        if (completeOrder && (correctionAiAssist == null || !correctionAiAssist.available())) {
+            return null;
+        }
+        List<String> before = windowBefore(openConversationId, text);
+        List<OrderLine> recorded = OrderWindowMerger.snapshot(before, body -> textParser.parse(body));
+        if (correctionAiAssist != null && correctionAiAssist.available()) {
+            var analyzed = correctionAiAssist.analyze(text, recorded);
+            if (analyzed.isPresent() && analyzed.get().correct()) {
+                List<String> ids = OrderWindowMerger.latestOrderIds(before, body -> textParser.parse(body));
+                List<OrderLine> targets = OrderWindowMerger.selectTargets(recorded, analyzed.get(), ids);
+                if (targets.isEmpty()) {
+                    return "没有找到要修改的已记录订单，请说明收件人或引用原订单消息后再改。";
+                }
+                String instruction = correctionAiAssist.toInstruction(analyzed.get(), targets);
+                List<OrderLine> copy = OrderWindowMerger.snapshot(before, body -> textParser.parse(body));
+                OrderWindowMerger.CorrectionReply applied = OrderWindowMerger.applyInstruction(
+                        copy, instruction.substring(OrderCorrectionAiAssist.MARK.length()), ids);
+                collectRaw(openConversationId, staffId, instruction);
+                return applied.message();
+            }
+            if (analyzed.isPresent() && !"correct".equals(analyzed.get().intent())
+                    && !OrderWindowMerger.isCorrectionMessage(text)) {
+                return null;
+            }
+        }
+        if (OrderWindowMerger.isCorrectionMessage(text) || OrderWindowMerger.looksLikeCorrection(text)) {
+            return correctionReply(openConversationId, text);
+        }
+        return null;
+    }
+
+    private List<String> windowBefore(String openConversationId, String text) {
+        List<String> before = new ArrayList<>();
+        try {
+            LocalDateTime start = windowStart(openConversationId);
+            if (groupMessageStore != null) {
+                for (String stored : groupMessageStore.listWindowContents(openConversationId, start)) {
+                    addWindowText(before, stored, true);
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("load stored messages for correction failed: {}", ex.getMessage());
+        }
+        String key = text.trim().replaceAll("\\s+", "");
+        before.removeIf(item -> item != null && key.equals(item.replaceAll("\\s+", "")));
+        return before;
+    }
+
+    private void collectRaw(String openConversationId, String staffId, String content) {
+        if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
             return;
         }
         String body = content.trim();
@@ -179,7 +256,8 @@ public class OrderInboxService {
             return;
         }
         String text = content.trim();
-        boolean keep = textParser.looksLikeOrderText(text)
+        boolean keep = text.startsWith(OrderCorrectionAiAssist.MARK)
+                || textParser.looksLikeOrderText(text)
                 || (text.contains("收件人") && text.contains("地址"))
                 || OrderWindowMerger.isCorrectionMessage(text)
                 || OrderWindowMerger.looksLikeCorrection(text);

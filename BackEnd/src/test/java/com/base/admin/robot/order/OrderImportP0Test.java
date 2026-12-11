@@ -269,7 +269,7 @@ class OrderImportP0Test {
                 new OrderExcelWriter(),
                 new OrderProductClassifier(),
                 config,
-                new OrderInboxService(null, parser, pull, null) {
+                new OrderInboxService(null, parser, pull, null, null) {
                     @Override
                     public WindowLoad loadWindowTexts(String openConversationId) {
                         return new WindowLoad(List.of(), java.time.LocalDateTime.now().minusHours(1),
@@ -375,6 +375,54 @@ class OrderImportP0Test {
         assertTrue(quotedMerged.getLines().stream().anyMatch(line ->
                 "乙".equals(line.getReceiverName()) && line.getRawAddress().contains("宁化县")));
         assertTrue(quotedMerged.getLines().stream().anyMatch(line -> "丙".equals(line.getReceiverName())));
+    }
+
+    @Test
+    void quotedSecondReceiverPieceChangeUpdatesQuantity() {
+        String correction = "这里的第二个收件人的产品 改成2件";
+        assertTrue(OrderWindowMerger.isCorrectionMessage(correction));
+        OrderBatch merged = OrderWindowMerger.merge(List.of(YANG_SAMPLE, correction), new OrderTextParser()::parse);
+        assertEquals(2, merged.getLines().size());
+        assertEquals("金福军", merged.getLines().get(0).getReceiverName());
+        assertEquals(0, BigDecimal.ONE.compareTo(merged.getLines().get(0).getQuantity()));
+        assertEquals("王文", merged.getLines().get(1).getReceiverName());
+        assertEquals(0, new BigDecimal("2").compareTo(merged.getLines().get(1).getQuantity()));
+        assertEquals("冰碴驹俐全羊", merged.getLines().get(1).getProductName());
+        OrderWindowMerger.CorrectionReply reply = OrderWindowMerger.previewCorrection(
+                List.of(YANG_SAMPLE), correction, new OrderTextParser()::parse);
+        assertTrue(reply.applied());
+        assertTrue(reply.message().contains("数量改成了2件"));
+    }
+
+    @Test
+    void aiCorrectionInstructionUpdatesAddressAndSender() {
+        var intent = OrderCorrectionAiAssist.parseResponse("""
+                {"intent":"correct","receiverIndex":0,"receiverName":"","receiverMobile":"",
+                 "wholeOrder":true,"changes":[{"field":"senderName","value":"李雷"},
+                 {"field":"address","value":"福建宁化县中沙镇政府办公1楼"}]}
+                """);
+        assertTrue(intent.isPresent());
+        assertTrue(intent.get().correct());
+        List<OrderLine> lines = OrderWindowMerger.snapshot(List.of(YANG_SAMPLE), new OrderTextParser()::parse);
+        List<String> ids = OrderWindowMerger.latestOrderIds(List.of(YANG_SAMPLE), new OrderTextParser()::parse);
+        List<OrderLine> targets = OrderWindowMerger.selectTargets(lines, intent.get(), ids);
+        assertEquals(2, targets.size());
+        String json = """
+                {"wholeOrder":true,"targets":[
+                  {"receiverName":"金福军","receiverMobile":"13757595010"},
+                  {"receiverName":"王文","receiverMobile":"17770002626"}],
+                 "changes":[{"field":"senderName","value":"李雷"},
+                  {"field":"address","value":"福建宁化县中沙镇政府办公1楼"}]}
+                """;
+        OrderBatch merged = OrderWindowMerger.merge(
+                List.of(YANG_SAMPLE, OrderCorrectionAiAssist.MARK + json), new OrderTextParser()::parse);
+        assertEquals(2, merged.getLines().size());
+        assertTrue(merged.getLines().stream().allMatch(line -> "李雷".equals(line.getSenderName())));
+        assertTrue(merged.getLines().stream().allMatch(line -> line.getRawAddress().contains("宁化县")));
+        OrderWindowMerger.CorrectionReply reply = OrderWindowMerger.applyInstruction(lines, json, ids);
+        assertTrue(reply.applied());
+        assertTrue(reply.message().contains("发件人改成了李雷"));
+        assertTrue(reply.message().contains("地址改成了"));
     }
 
     @Test
