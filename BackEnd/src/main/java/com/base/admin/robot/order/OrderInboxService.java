@@ -26,13 +26,15 @@ public class OrderInboxService {
     private final JdbcTemplate jdbc;
     private final OrderTextParser textParser;
     private final OrderGroupChatPullService groupChatPullService;
+    private final OrderGroupMessageStore groupMessageStore;
 
     public void collect(String openConversationId, String staffId, String content) {
         if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
             return;
         }
         boolean orderLike = textParser.looksLikeOrderText(content)
-                || (content.contains("收件人") && content.contains("地址"));
+                || (content.contains("收件人") && content.contains("地址"))
+                || OrderWindowMerger.looksLikeCorrection(content);
         if (!orderLike) {
             return;
         }
@@ -81,18 +83,33 @@ public class OrderInboxService {
     public record WindowLoad(List<String> texts, LocalDateTime windowStart, String pullNote, boolean pullOk) {
     }
 
-    /** 优先主动拉群消息，本地 inbox/流水作兜底合并；同客户以最后出现的文本为准。 */
+    /**
+     * 汇总上次生成成功之后、到本次采集或生成之前的全部 @ 机器人订单消息。
+     * 每日定时采集与手动「生成发货单」共用这一窗口。
+     * 不同订单全部保留；修改消息留给汇总时覆盖原订单。
+     */
     public WindowLoad loadWindowTexts(String openConversationId) {
         LocalDateTime start = windowStart(openConversationId);
         List<String> chron = new ArrayList<>();
         String pullNote = "";
         boolean pullOk = false;
         try {
+            if (groupMessageStore != null) {
+                for (String stored : groupMessageStore.listWindowContents(openConversationId, start)) {
+                    addWindowText(chron, stored, true);
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("load stored @ messages failed: {}", ex.getMessage());
+        }
+        try {
             OrderGroupChatPullService.PullResult pull = groupChatPullService.pullOrderTexts(openConversationId, start);
             pullNote = pull.note() == null ? "" : pull.note();
             pullOk = pull.ok();
             if (pull.orderTexts() != null) {
-                chron.addAll(pull.orderTexts());
+                for (String text : pull.orderTexts()) {
+                    addWindowText(chron, text, false);
+                }
             }
         } catch (Exception ex) {
             pullNote = "拉群消息异常：" + ex.getMessage();
@@ -108,9 +125,7 @@ public class OrderInboxService {
                      ORDER BY id ASC
                     """, (rs, i) -> rs.getString(1), openConversationId, startTs);
             for (String c : inbox) {
-                if (StringUtils.hasText(c) && textParser.looksLikeOrderText(c)) {
-                    chron.add(c.trim());
-                }
+                addWindowText(chron, c, false);
             }
         } catch (Exception ex) {
             log.warn("load order inbox failed: {}", ex.getMessage());
@@ -123,14 +138,45 @@ public class OrderInboxService {
                      ORDER BY id ASC
                     """, (rs, i) -> rs.getString(1), openConversationId, startTs);
             for (String c : logs) {
-                if (StringUtils.hasText(c) && textParser.looksLikeOrderText(c)) {
-                    chron.add(c.trim());
-                }
+                addWindowText(chron, c, false);
             }
         } catch (Exception ex) {
             log.warn("load order message log failed: {}", ex.getMessage());
         }
-        return new WindowLoad(keepLastPerCustomer(chron), start, pullNote, pullOk);
+        return new WindowLoad(chron, start, pullNote, pullOk);
+    }
+
+    /**
+     * @param keepRepeat 群消息库里的重复 @ 要保留，便于修改之后再次发回原文时覆盖回去；
+     *                   其他来源的相同正文视为同一条 @ 的副本，只留一次。
+     */
+    private void addWindowText(List<String> chron, String content, boolean keepRepeat) {
+        if (!StringUtils.hasText(content)) {
+            return;
+        }
+        String text = content.trim();
+        boolean keep = textParser.looksLikeOrderText(text)
+                || (text.contains("收件人") && text.contains("地址"))
+                || OrderWindowMerger.looksLikeCorrection(text);
+        if (!keep) {
+            return;
+        }
+        if (!keepRepeat) {
+            String key = text.replaceAll("\\s+", "");
+            for (String existing : chron) {
+                if (existing == null) {
+                    continue;
+                }
+                String existKey = existing.replaceAll("\\s+", "");
+                if (key.equals(existKey)) {
+                    return;
+                }
+                if (key.length() >= 1900 && existKey.startsWith(key)) {
+                    return;
+                }
+            }
+        }
+        chron.add(text);
     }
 
     /** 同客户（积分/发件人/收件人手机）只保留列表中最后一条。 */

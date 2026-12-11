@@ -211,7 +211,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
           type='info'
           showIcon
           message='汇总规则可配置多条'
-          description='每条规则独立设置「群名包含关键字」与「每日汇总时刻」。到点后机器人会匹配已建档群并开统一变更窗口；例如可同时配置「下单@16:00」与「精品下单@20:00」。'
+          description='每条规则独立设置「群名包含关键字」与「每日汇总时刻」。到点后匹配已建档群，采集上次生成成功到本次采集时刻之间全部 @机器人 的订单，去重并套用修改后出表；例如可同时配置「下单@16:00」与「精品下单@20:00」。'
         />
         <BaseProTable<RobotOrderImportRule>
           actionRef={actionRef}

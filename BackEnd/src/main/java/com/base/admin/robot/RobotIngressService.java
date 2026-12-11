@@ -6,6 +6,7 @@ import com.base.admin.robot.order.OrderGroupMessageStore;
 import com.base.admin.robot.order.OrderImportRobotHandler;
 import com.base.admin.robot.order.OrderImportService;
 import com.base.admin.robot.order.OrderInboxService;
+import com.base.admin.robot.order.OrderWindowMerger;
 import com.base.admin.service.DingTalkRobotAssistantService;
 import com.dingtalk.open.app.api.models.bot.ChatbotMessage;
 import lombok.RequiredArgsConstructor;
@@ -188,13 +189,16 @@ public class RobotIngressService {
 
         // 订单正文：收录待汇总，不走闲忙/帮助误触出表
         if (!RobotProductRules.INTENT_ORDER_IMPORT.equals(intent)
-                && orderImportService.looksLikeOrderText(text)
+                && (orderImportService.looksLikeOrderText(text) || OrderWindowMerger.looksLikeCorrection(text))
                 && intentRouter.isIntentEnabled(RobotProductRules.INTENT_ORDER_IMPORT)
                 && StringUtils.hasText(conversationId)) {
             orderInboxService.collect(conversationId, staffId, text);
             intent = RobotProductRules.INTENT_ORDER_IMPORT;
             sessionService.appendTurn(session.sessionKey(), "user", text, intent);
-            RobotReply collected = RobotReply.text("已记下本条。粘贴订单请 @我；出表请 @我 发送「生成发货单」。");
+            RobotReply collected = RobotReply.text(OrderWindowMerger.looksLikeCorrection(text)
+                    && !orderImportService.looksLikeOrderText(text)
+                    ? "已记下修改，生成发货单时会更新对应订单。出表请 @我 发送「生成发货单」。"
+                    : "已记下本条。粘贴订单请 @我；出表请 @我 发送「生成发货单」。");
             sessionService.appendTurn(session.sessionKey(), "assistant",
                     collected.markdown() == null ? "" : collected.markdown(), intent);
             return collected;

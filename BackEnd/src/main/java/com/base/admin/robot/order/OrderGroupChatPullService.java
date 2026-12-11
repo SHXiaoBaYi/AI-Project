@@ -106,7 +106,7 @@ public class OrderGroupChatPullService {
                     }
                 }
             }
-            texts = keepLastTextPerCustomer(texts);
+            // 窗口内全部订单和修改消息都保留，去重与覆盖在汇总时按收件人处理。
             boolean missingApi = apiError.toLowerCase().contains("api is not found")
                     || apiError.toLowerCase().contains("not found");
             if (!apiOk && !missingApi && texts.isEmpty() && StringUtils.hasText(apiError) && !StringUtils.hasText(fileNote)) {
@@ -116,7 +116,7 @@ public class OrderGroupChatPullService {
                     && !fileNote.toLowerCase().contains("convfile.space.read")) {
                 return new PullResult(List.of(), fileNote, false);
             }
-            String note = "已通过钉钉接口读取员工订单 " + texts.size() + " 段（仅正常员工；同客户取最后一条）";
+            String note = "已通过钉钉接口读取员工订单 " + texts.size() + " 段（仅正常员工；窗口内全部保留）";
             if (fileOk && StringUtils.hasText(fileNote)) {
                 note = note + "；" + fileNote;
             }
@@ -248,12 +248,17 @@ public class OrderGroupChatPullService {
             if (!isStaffSender(msg)) {
                 continue;
             }
-            if (!StringUtils.hasText(msg.text()) || !usableOrderText(msg.text())) {
+            if (!StringUtils.hasText(msg.text())
+                    || (!usableOrderText(msg.text()) && !OrderWindowMerger.looksLikeCorrection(msg.text()))) {
                 continue;
             }
             staffOrders.add(msg);
         }
-        return dedupeByCustomerLast(staffOrders);
+        List<String> texts = new ArrayList<>();
+        for (ChatMsg msg : staffOrders) {
+            texts.add(msg.text());
+        }
+        return texts;
     }
 
     /** 解析 dws JSON → 消息列表（供测试）。 */

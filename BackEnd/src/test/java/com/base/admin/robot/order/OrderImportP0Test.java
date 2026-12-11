@@ -266,7 +266,7 @@ class OrderImportP0Test {
                 new OrderExcelWriter(),
                 new OrderProductClassifier(),
                 config,
-                new OrderInboxService(null, parser, pull) {
+                new OrderInboxService(null, parser, pull, null) {
                     @Override
                     public WindowLoad loadWindowTexts(String openConversationId) {
                         return new WindowLoad(List.of(), java.time.LocalDateTime.now().minusHours(1),
@@ -330,9 +330,37 @@ class OrderImportP0Test {
                 ]}
                 """.formatted(orderV1, orderV2);
         List<String> texts = pull.extractOrderTexts(json);
-        assertEquals(1, texts.size());
-        assertTrue(texts.get(0).contains("党山路182号"));
-        assertTrue(texts.get(0).contains("2件"));
+        assertEquals(2, texts.size());
+        OrderBatch merged = OrderWindowMerger.merge(texts, new OrderTextParser()::parse);
+        assertEquals(1, merged.getLines().size());
+        assertTrue(merged.getLines().get(0).getRawAddress().contains("党山路182号"));
+        assertEquals(0, new BigDecimal("2").compareTo(merged.getLines().get(0).getQuantity()));
+    }
+
+    @Test
+    void windowKeepsDifferentOrdersAndAppliesCorrection() {
+        String first = """
+                发件人：甲13900000001
+                收件人1：乙13800000001
+                地址：浙江省杭州市萧山区瓜沥镇党山路1号
+                产品：
+                全羊 1件
+                积分到：13900000001
+                """;
+        String second = """
+                发件人：甲13900000001
+                收件人1：丙13700000001
+                地址：江西省南昌市东湖区紫金城9幢1单元903室
+                产品：
+                全羊 1件
+                积分到：13900000001
+                """;
+        String correction = "把乙13800000001的地址改成浙江省杭州市萧山区瓜沥镇党山路182号";
+        OrderBatch merged = OrderWindowMerger.merge(List.of(first, second, first, correction), new OrderTextParser()::parse);
+        assertEquals(2, merged.getLines().size());
+        assertTrue(merged.getLines().stream().anyMatch(line ->
+                "乙".equals(line.getReceiverName()) && line.getRawAddress().contains("党山路182号")));
+        assertTrue(merged.getLines().stream().anyMatch(line -> "丙".equals(line.getReceiverName())));
     }
 
     @Test

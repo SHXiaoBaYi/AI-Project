@@ -50,9 +50,13 @@ public class OrderImportRobotHandler {
         }
 
         if (!"export".equals(utteranceType) && !isTriggerOnly(t) && !"prompt".equals(utteranceType)) {
-            if (orderImportService.looksLikeOrderText(t) && StringUtils.hasText(conversationId)) {
+            if ((orderImportService.looksLikeOrderText(t) || OrderWindowMerger.looksLikeCorrection(t))
+                    && StringUtils.hasText(conversationId)) {
                 orderInboxService.collect(conversationId, staffId, t);
                 sessionService.clear(session.sessionKey());
+                if (OrderWindowMerger.looksLikeCorrection(t) && !orderImportService.looksLikeOrderText(t)) {
+                    return RobotReply.text("已记下修改，生成发货单时会更新对应订单。出表请 @我 发送「生成发货单」。");
+                }
                 return RobotReply.text("已记下本条。出表请 @我 发送「生成发货单」。");
             }
             return RobotReply.text("粘贴订单请 @我。出表请 @我 发送「生成发货单」。核对发货单后，请 @我 发送「已核对发货单」。");
@@ -92,7 +96,7 @@ public class OrderImportRobotHandler {
         }
     }
 
-    /** 每日定时：对单个群执行窗口汇总出表。 */
+    /** 每日定时：采集上次生成成功到此刻之间全部 @ 机器人订单，去重并套用修改后出表。 */
     public String exportGroupWindow(String openConversationId) {
         try {
             OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupWindow(openConversationId);

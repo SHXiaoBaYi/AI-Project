@@ -11,6 +11,7 @@ import org.springframework.util.StringUtils;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -60,6 +61,40 @@ public class OrderGroupMessageStore {
         } catch (Exception ex) {
             log.warn("store group message failed cid={}: {}", openConversationId, ex.getMessage());
         }
+    }
+
+    /**
+     * 时间窗内机器人已收到的 @ 消息正文，按入库顺序返回。
+     * 每日定时采集与「生成发货单」都从这里取上次成功之后的全部记录。
+     */
+    public List<String> listWindowContents(String openConversationId, LocalDateTime windowStart) {
+        List<String> out = new ArrayList<>();
+        if (!StringUtils.hasText(openConversationId) || windowStart == null) {
+            return out;
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT sender_nick, sender_type, content
+                  FROM robot_order_group_msg
+                 WHERE open_conversation_id = ? AND is_active = 1
+                   AND create_time >= ?
+                 ORDER BY create_time ASC, id ASC
+                """, openConversationId.trim(), Timestamp.valueOf(windowStart));
+        for (Map<String, Object> row : rows) {
+            String nick = String.valueOf(row.getOrDefault("sender_nick", ""));
+            String type = String.valueOf(row.getOrDefault("sender_type", "user"));
+            String content = String.valueOf(row.getOrDefault("content", "")).trim();
+            if (!StringUtils.hasText(content)) {
+                continue;
+            }
+            String nickLower = nick.toLowerCase();
+            String typeLower = type.toLowerCase();
+            if (typeLower.contains("bot") || typeLower.contains("robot")
+                    || nick.contains("小灵通") || nick.contains("机器人") || nickLower.contains("webhook")) {
+                continue;
+            }
+            out.add(content);
+        }
+        return out;
     }
 
     /** 时间窗内机器人已收到的群消息，转成与拉群解析一致的 JSON。 */

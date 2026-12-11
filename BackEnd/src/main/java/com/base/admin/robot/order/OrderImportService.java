@@ -80,6 +80,12 @@ public class OrderImportService {
         return finish(merged);
     }
 
+    /** 窗口内多条订单合并：不同收件人都保留，同一收件人以后来的完整订单或修改为准。 */
+    GeneratedFiles generateFromWindow(List<String> texts) throws Exception {
+        OrderBatch merged = OrderWindowMerger.merge(texts, this::parseOnePreferAi);
+        return finish(merged);
+    }
+
     public GeneratedFiles generateFromShipSheet(byte[] xlsxBytes) throws Exception {
         OrderBatch batch = shipSheetParser.parse(xlsxBytes);
         return finish(batch);
@@ -91,7 +97,7 @@ public class OrderImportService {
      */
     public GeneratedFiles generateForGroupWindow(String openConversationId) throws Exception {
         OrderInboxService.WindowLoad loaded = orderInboxService.loadWindowTexts(openConversationId);
-        GeneratedFiles files = generateFromTexts(loaded.texts(), true);
+        GeneratedFiles files = generateFromWindow(loaded.texts());
         // 拉群失败时把原因带到结果里，避免被「未识别到订单」盖住
         if (!loaded.pullOk() && StringUtils.hasText(loaded.pullNote())
                 && !loaded.pullNote().toLowerCase().contains("api is not found")) {
