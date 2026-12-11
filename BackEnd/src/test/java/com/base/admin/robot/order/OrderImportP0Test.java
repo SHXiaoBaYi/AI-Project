@@ -182,6 +182,9 @@ class OrderImportP0Test {
         assertEquals("金福军", parsed.batch().getLines().get(0).getReceiverName());
         assertEquals("13757595010", parsed.batch().getLines().get(0).getReceiverMobile());
         assertTrue(parsed.batch().getLines().get(0).getTradeNo().startsWith("XLTB"));
+        assertTrue(parsed.batch().getLines().get(0).getTradeNo().length() > "XLTB202612110001".length());
+        assertFalse(parsed.batch().getLines().get(0).getTradeNo()
+                .equals(parsed.batch().getLines().get(1).getTradeNo()));
         assertEquals(Boolean.FALSE, parsed.batch().getLines().get(0).getColdFresh());
 
         OrderImportService.GeneratedFiles cold = service.generateFromText(COLD_SAMPLE);

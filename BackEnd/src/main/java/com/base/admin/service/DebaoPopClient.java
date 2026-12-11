@@ -280,10 +280,16 @@ public class DebaoPopClient {
         if (root == null) {
             return OrderSaveResult.fail("空响应", call.body());
         }
-        boolean ok = root.path("success").asBoolean(false)
-                || (call.httpStatus() >= 200 && call.httpStatus() < 300
-                && !root.has("errorCode"));
+        boolean ok;
+        if (root.has("success")) {
+            ok = root.path("success").asBoolean(false);
+        } else {
+            ok = call.httpStatus() >= 200 && call.httpStatus() < 300 && !root.has("errorCode");
+        }
         String msg = root.path("msg").asText(root.path("message").asText(""));
+        if (ok && StringUtils.hasText(msg) && (msg.contains("已存在") || msg.contains("重复"))) {
+            ok = false;
+        }
         if (!ok) {
             if (!StringUtils.hasText(msg)) {
                 msg = root.path("errorCode").asText("网关拒绝");

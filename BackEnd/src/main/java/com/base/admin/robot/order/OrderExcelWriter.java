@@ -28,7 +28,6 @@ import java.util.List;
 public class OrderExcelWriter {
 
     private static final DateTimeFormatter PAY_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final String SHIP_TPL = "order-templates/ship-sheet3.xlsx";
     private static final String ERP_BOUTIQUE_TPL = "order-templates/erp-boutique.xls";
     private static final String ERP_COLD_TPL = "order-templates/erp-cold-sf.xls";
@@ -208,7 +207,7 @@ public class OrderExcelWriter {
             String payTime = StringUtils.hasText(batch.getPayTime())
                     ? normalizePayTime(batch.getPayTime())
                     : LocalDateTime.now().format(PAY_FMT);
-            String day = LocalDateTime.now().format(DAY);
+            String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS"));
             int r = 1;
             int seq = 1;
             for (OrderLine line : lines) {
@@ -223,7 +222,7 @@ public class OrderExcelWriter {
                         cell.setCellStyle(styles[c]);
                     }
                 }
-                String tradeNo = prefix + day + String.format("%04d", seq++);
+                String tradeNo = prefix + stamp + String.format("%03d", seq++);
                 setString(row.getCell(0), tradeNo);
                 setString(row.getCell(1), firstNonBlank(batch.getMemberName(), line.getSenderName()));
                 setString(row.getCell(2), firstNonBlank(batch.getMemberMobile(), line.getSenderMobile(), DEFAULT_SENDER_MOBILE));

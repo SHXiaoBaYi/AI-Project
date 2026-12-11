@@ -25,7 +25,6 @@ import java.util.Map;
 public class OrderErpImportService {
 
     private static final DateTimeFormatter PAY_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
 
     private final OrderImportService orderImportService;
     private final DebaoAppService debaoAppService;
@@ -138,7 +137,7 @@ public class OrderErpImportService {
             return new ImportResult(0, 0, List.of(),
                     StringUtils.hasText(shopLookupError) ? shopLookupError : "未能从企得宝取得店铺，无法导入。");
         }
-        String day = LocalDateTime.now().format(DAY);
+        String stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS"));
         int seq = 1;
         int ok = 0;
         int fail = 0;
@@ -151,12 +150,28 @@ public class OrderErpImportService {
             String prefix = productClassifier.isColdFresh(line) ? "XLTSF" : "XLTB";
             String tradeNo = StringUtils.hasText(line.getTradeNo())
                     ? line.getTradeNo().trim()
-                    : prefix + day + String.format("%04d", seq++);
+                    : prefix + stamp + String.format("%03d", seq);
             seq++;
             line.setTradeNo(tradeNo);
             groups.computeIfAbsent(tradeNo, k -> new ArrayList<>()).add(line);
         }
+        int uniqueSeq = 1;
+        Map<String, List<OrderLine>> uniqueGroups = new LinkedHashMap<>();
         for (Map.Entry<String, List<OrderLine>> entry : groups.entrySet()) {
+            String tradeNo = entry.getKey();
+            List<OrderLine> lines = entry.getValue();
+            // 旧表按「日期 + 当日序号」编号，同一天再次导入会撞上已写入的交易单号，企得宝会当作成功但不新增订单。
+            if (tradeNo.matches("(XLTB|XLTSF)\\d{12}")) {
+                String prefix = tradeNo.startsWith("XLTSF") ? "XLTSF" : "XLTB";
+                tradeNo = prefix + stamp + String.format("%03d", uniqueSeq);
+            }
+            uniqueSeq++;
+            uniqueGroups.computeIfAbsent(tradeNo, k -> new ArrayList<>()).addAll(lines);
+            for (OrderLine line : lines) {
+                line.setTradeNo(tradeNo);
+            }
+        }
+        for (Map.Entry<String, List<OrderLine>> entry : uniqueGroups.entrySet()) {
             String tradeNo = entry.getKey();
             List<OrderLine> lines = entry.getValue();
             OrderLine head = lines.get(0);
