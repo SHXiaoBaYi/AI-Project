@@ -57,6 +57,11 @@ public class OrderImportRobotHandler {
             return RobotReply.text("已记下本条订单。");
         }
 
+        if (shipChat && OrderErpAssistRobotHandler.isCapabilityQuestion(t)) {
+            sessionService.clear(session.sessionKey());
+            return shipCapabilityReply();
+        }
+
         boolean export = "export".equals(utteranceType) || isTriggerOnly(t) || "prompt".equals(utteranceType);
         if (!export) {
             if (shipChat && orderImportService.looksLikeOrderText(t)
@@ -87,9 +92,9 @@ public class OrderImportRobotHandler {
                 }
                 return RobotReply.text("已记下本条订单。");
             }
-            return RobotReply.text(shipChat
-                    ? "请把订单文字发过来，我会补全产品和地址后回给你，可直接复制到下单群。"
-                    : "请把已确认的订单文字或发货单文件发到群里并 @我。生成导入文件请 @我 发送「生成导入文件」。");
+            return shipChat
+                    ? shipCapabilityReply()
+                    : RobotReply.text("请把已确认的订单文字或发货单文件发到群里并 @我。生成导入文件请 @我 发送「生成导入文件」。");
         }
 
         if (!StringUtils.hasText(conversationId)) {
@@ -143,6 +148,25 @@ public class OrderImportRobotHandler {
             return RobotReply.text((shipChat ? "生成发货单失败：" : "生成导入文件失败：")
                     + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
         }
+    }
+
+    /** 发货单机器人：功能说明与建议用法。 */
+    public static RobotReply shipCapabilityReply() {
+        return RobotReply.text("""
+                我是发货单机器人，只在单聊使用。
+
+                【能做什么】
+                1）补全订单 — 发订单文字 / 发货单文件 / 截图，自动补产品和地址，回可复制正文
+                2）生成发货单 — 汇总上一段 A/B 内已记下的订单，发出货单 Excel（不出 ERP 导入表）
+                3）时段自动推送 — A（14:00–20:00）、B（20:00–次日14:00）到点后，把上一段发货单推给你
+
+                【建议怎么用】
+                · 先把确认好的订单发过来（可多笔），核对补全后的文字
+                · 需要表格时发「生成发货单」
+                · 改地址/收件人/产品等，直接说改哪一项即可
+                · 补全后的文字可复制到下单群；群里 @小灵通收录，A/B 时段再出 ERP 导入表
+
+                也可直接发：帮助 / 你会什么 / 怎么用""");
     }
 
     /** 补全后把可复制正文回给发货单单聊，并记下补全结果。 */

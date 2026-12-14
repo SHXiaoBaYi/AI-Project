@@ -228,7 +228,7 @@ public class RobotIngressService {
                 } else if (shipRobot && "2".equals(conversationType) && !shipOwnsGroupImport) {
                     assistant.replyPlain(webhook, "发货单请在与我的单聊中发送「生成发货单」。");
                 } else if (erpRobot) {
-                    assistant.replyPlain(webhook, "请发文字。可说：下载ERP / 查物流 / 帮助");
+                    assistant.replyRobot(webhook, OrderErpAssistRobotHandler.capabilityReply());
                 } else if (!shipRobot && "1".equals(conversationType)) {
                     assistant.replyPlain(webhook, "生成发货单请在发货单机器人单聊中发送订单，并发送「生成发货单」。");
                 } else {
@@ -240,9 +240,9 @@ public class RobotIngressService {
                 // 群内纯 @ 也不回导单说明，避免干扰；闲忙多轮除外由后续文字路径处理
                 return;
             } else if (shipRobot) {
-                assistant.replyPlain(webhook, "请把订单文字发过来，我会补全产品和地址后回给你。");
+                assistant.replyRobot(webhook, OrderImportRobotHandler.shipCapabilityReply());
             } else if (erpRobot) {
-                assistant.replyPlain(webhook, "请发文字。可说：下载ERP / 查物流 / 物流话术 / 帮助");
+                assistant.replyRobot(webhook, OrderErpAssistRobotHandler.capabilityReply());
             } else {
                 assistant.replyPlain(webhook,
                         "请发文字。可说：查某人闲忙 / 帮我监控一个链接 / 帮助");
@@ -422,6 +422,10 @@ public class RobotIngressService {
                 intent = routeErpAssistIntent(text, intent);
             }
         }
+        // 发货单单聊只回答发货单能力，不进闲忙/链接
+        if (shipPrivate && !isShipIntent(intent)) {
+            intent = RobotProductRules.INTENT_HELP;
+        }
 
         // 发货单单聊里的完整订单是新单：核对产品/地址并回补全正文，不走改单。
         if (shipPrivate
@@ -502,9 +506,9 @@ public class RobotIngressService {
             } else if ("2".equals(conversationType)) {
                 reply = RobotReply.text(groupCapabilityHint());
             } else if (shipPrivate) {
-                reply = RobotReply.text("我是发货单机器人。把订单文字发过来，我会补全产品和地址，再把可复制到下单群的订单回给你。");
+                reply = OrderImportRobotHandler.shipCapabilityReply();
             } else if (erpRobot) {
-                reply = orderErpAssistRobotHandler.handle(session, text, RobotProductRules.INTENT_HELP, staffId);
+                reply = OrderErpAssistRobotHandler.capabilityReply();
             } else {
                 reply = helpReply();
             }
@@ -607,6 +611,13 @@ public class RobotIngressService {
                 || t.contains("时段汇总") || t.contains("日汇总") || t.contains("全天汇总")
                 || t.contains("物流") || t.contains("轨迹") || t.contains("快递")
                 || t.contains("话术") || t.contains("回客户");
+    }
+
+    private static boolean isShipIntent(String intent) {
+        return RobotProductRules.INTENT_HELP.equals(intent)
+                || RobotProductRules.INTENT_ORDER_IMPORT.equals(intent)
+                || RobotProductRules.INTENT_ORDER_SHIP_EXPORT.equals(intent)
+                || RobotProductRules.INTENT_ORDER_SHIP_INGEST.equals(intent);
     }
 
     private static boolean isErpAssistIntent(String intent) {

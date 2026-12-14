@@ -106,23 +106,33 @@ public class OrderErpAssistRobotHandler {
             return false;
         }
         String lower = t.toLowerCase();
-        return "帮助".equals(t) || "菜单".equals(t) || "help".equals(lower)
+        return "帮助".equals(t) || "菜单".equals(t) || "功能".equals(t) || "help".equals(lower)
                 || t.contains("你能做") || t.contains("你会什么") || t.contains("你会啥") || t.contains("你会做")
-                || t.contains("能干啥") || t.contains("能做什么")
+                || t.contains("能干啥") || t.contains("能做什么") || t.contains("有什么功能")
                 || t.contains("做什么") || t.contains("做啥") || t.contains("什么功能") || t.contains("哪些功能")
-                || t.contains("怎么用") || t.contains("有啥用");
+                || t.contains("怎么用") || t.contains("怎么使用") || t.contains("如何使用") || t.contains("使用说明")
+                || t.contains("使用方法") || t.contains("有啥用") || t.contains("介绍一下") || t.contains("说下功能");
     }
 
-    private static RobotReply capabilityReply() {
+    public static RobotReply capabilityReply() {
         return RobotReply.text("""
-                我是 ERP 订单助手。可以说：
-                1）下载ERP — 列出有订单的下单群，选一个或「全部」后发导入表
-                2）一天汇总 / 产品汇总 — 选群后在聊天里直接看产品维竖图，并附 Excel
-                3）时段汇总 — 选群后看上一时段产品维竖图
-                4）订单快照 — 选群后在聊天里直接看图片
-                5）查物流 13800138000 — 按手机号查轨迹
-                6）直接粘贴跟单话术（含 SO 订单号）— 查企得宝并给对客话术
-                选群时请回复序号、群名或「全部」。对不上的名字不会代选。""");
+                我是 ERP 订单助手，只在单聊使用。
+
+                【能做什么】
+                1）下载 ERP 导入表（精品门店；有冷鲜再加冷鲜顺丰）
+                2）一天汇总 / 产品汇总 — 业务日产品维竖图 + Excel
+                3）时段汇总 — 上一时段 A/B 的产品维竖图
+                4）订单快照 — 聊天里直接看图
+                5）查物流 — 按收件手机号查轨迹
+                6）物流话术 — 粘贴跟单话术（含 SO 单号），查企得宝后给可对客回复
+
+                【建议怎么用】
+                · 先说意图，例如：「下载ERP」「一天汇总」「订单快照」「查物流 13800138000」
+                · 需要选群时，会列出下单群；回复序号、群名或「全部」即可
+                · 群名对不上不会代选，可再发一次「帮助」看菜单
+                · 下单群里的导入表由小灵通在 A/B 时段自动推；这里适合补下、看汇总、查物流
+
+                也可直接发：帮助 / 菜单""");
     }
 
     private RobotReply askGroup(RobotSessionService.Session session, String action, boolean daily,
