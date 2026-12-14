@@ -31,6 +31,11 @@ public class OrderInboxService {
     private final OrderCorrectionAiAssist correctionAiAssist;
     private final OrderImportConfigService orderImportConfigService;
 
+    /** 文件/表格已解析出的订单块：不再二次用话术规则过滤。 */
+    public void collectParsed(String openConversationId, String staffId, String content) {
+        collectRaw(openConversationId, staffId, content);
+    }
+
     public void collect(String openConversationId, String staffId, String content) {
         if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
             return;

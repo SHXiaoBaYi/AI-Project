@@ -172,6 +172,7 @@ public class OrderErpAssistRobotHandler {
         if (orderImportService == null || orderSnapshotService == null) {
             return List.of();
         }
+        int ok = 0;
         List<Map<String, Object>> groups = configService.listMatchedGroups("下单");
         for (Map<String, Object> g : groups) {
             String cid = str(g.get("open_conversation_id"));
@@ -198,12 +199,12 @@ public class OrderErpAssistRobotHandler {
                             bizDate, periodCode, orderSnapshotService.pngFileName(label),
                             "image/png", snap.png(), "ERP_DM");
                 }
-                return loadLatestOrderSnapshotArtifacts();
+                ok++;
             } catch (Exception ex) {
                 log.warn("on-demand order snapshot failed cid={}: {}", cid, ex.getMessage());
             }
         }
-        return List.of();
+        return ok == 0 ? List.of() : loadLatestOrderSnapshotArtifacts();
     }
 
     private static boolean isDailyProductSummaryRequest(String t) {
@@ -220,11 +221,15 @@ public class OrderErpAssistRobotHandler {
         if (client == null) {
             return RobotReply.text("钉钉未配置，无法发送产品汇总。");
         }
+        // 一天汇总：始终按当前业务日现场重算，避免 20:00 仅含 A 的半成品 DAY 挡住
         List<Map<String, Object>> arts = daily
-                ? loadLatestProductArtifacts(true)
+                ? generateAndPersistDailyArtifacts()
                 : loadLatestProductArtifacts(false);
-        if (arts.isEmpty()) {
-            arts = daily ? generateAndPersistDailyArtifacts() : generateAndPersistPeriodArtifacts();
+        if (!daily && arts.isEmpty()) {
+            arts = generateAndPersistPeriodArtifacts();
+        }
+        if (daily && arts.isEmpty()) {
+            arts = loadLatestProductArtifacts(true);
         }
         if (arts.isEmpty()) {
             return RobotReply.text(daily
@@ -306,6 +311,7 @@ public class OrderErpAssistRobotHandler {
         if (orderImportService == null || productSummaryService == null) {
             return List.of();
         }
+        int ok = 0;
         List<Map<String, Object>> groups = configService.listMatchedGroups("下单");
         for (Map<String, Object> g : groups) {
             String cid = str(g.get("open_conversation_id"));
@@ -321,12 +327,12 @@ public class OrderErpAssistRobotHandler {
                 String bizDate = period.range().start().toLocalDate().toString();
                 String periodCode = period.range().code();
                 persistSummary(cid, bizDate, periodCode, generated);
-                return loadLatestProductArtifacts(false);
+                ok++;
             } catch (Exception ex) {
                 log.warn("on-demand period product summary failed cid={}: {}", cid, ex.getMessage());
             }
         }
-        return List.of();
+        return ok == 0 ? List.of() : loadLatestProductArtifacts(false);
     }
 
     private List<Map<String, Object>> generateAndPersistDailyArtifacts() {
@@ -334,7 +340,8 @@ public class OrderErpAssistRobotHandler {
             return List.of();
         }
         // 业务日：当前所属 D（<14:00 仍算昨日起的 A+B 周期）
-        LocalDate day = OrderShipPeriod.businessDayOf(java.time.LocalDateTime.now());
+        LocalDate day = OrderShipPeriod.businessDayOf(java.time.LocalDateTime.now(OrderPeriodExportScheduler.ZONE));
+        int ok = 0;
         List<Map<String, Object>> groups = configService.listMatchedGroups("下单");
         for (Map<String, Object> g : groups) {
             String cid = str(g.get("open_conversation_id"));
@@ -342,22 +349,23 @@ public class OrderErpAssistRobotHandler {
                 continue;
             }
             try {
-                OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupDay(cid, day);
+                LocalDate useDay = day;
+                OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupDay(cid, useDay);
                 if (generated.batch().getLines().isEmpty()) {
                     // 当前业务日尚空，回退上一完整业务日
-                    day = day.minusDays(1);
-                    generated = orderImportService.generateForGroupDay(cid, day);
+                    useDay = day.minusDays(1);
+                    generated = orderImportService.generateForGroupDay(cid, useDay);
                 }
                 if (generated.batch().getLines().isEmpty()) {
                     continue;
                 }
-                persistSummary(cid, day.toString(), "DAY", generated);
-                return loadLatestProductArtifacts(true);
+                persistSummary(cid, useDay.toString(), "DAY", generated);
+                ok++;
             } catch (Exception ex) {
                 log.warn("on-demand daily product summary failed cid={}: {}", cid, ex.getMessage());
             }
         }
-        return List.of();
+        return ok == 0 ? List.of() : loadLatestProductArtifacts(true);
     }
 
     private void persistSummary(String cid, String bizDate, String periodCode,

@@ -804,4 +804,14 @@ class OrderImportP0Test {
         assertEquals(java.time.LocalDateTime.of(2026, 12, 12, 14, 0), range.endExclusive());
         assertEquals("DAY", range.code());
     }
+
+    @Test
+    void periodExportSuccessRequiresNoSendFailure() {
+        assertTrue(OrderPeriodExportScheduler.isExportSuccess(null));
+        assertTrue(OrderPeriodExportScheduler.isExportSuccess("已生成导入表"));
+        assertFalse(OrderPeriodExportScheduler.isExportSuccess("失败：钉钉未配置"));
+        assertFalse(OrderPeriodExportScheduler.isExportSuccess("### 需处理\n**文件发送失败：** 精品门店导入表=x；"));
+        assertTrue(OrderPeriodExportScheduler.isEmptyWindow("窗口内无订单"));
+        assertFalse(OrderPeriodExportScheduler.isEmptyWindow("失败：x"));
+    }
 }

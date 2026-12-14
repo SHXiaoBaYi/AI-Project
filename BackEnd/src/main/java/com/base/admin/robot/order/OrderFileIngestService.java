@@ -20,7 +20,6 @@ public class OrderFileIngestService {
     private final OrderFileContentParser fileParser;
     private final OrderGroupMessageStore groupMessageStore;
     private final OrderInboxService orderInboxService;
-    private final OrderTextParser textParser;
     private final AiChatService aiChatService;
 
     public record IngestResult(int blocks, String error) {
@@ -57,9 +56,8 @@ public class OrderFileIngestService {
             }
             String id = (StringUtils.hasText(msgId) ? msgId.trim() : "file") + "-" + i;
             groupMessageStore.remember(conversationId, id, staffId, nick, senderType, text, createAt);
-            if (textParser.looksLikeOrderText(text) || (text.contains("收件人") && text.contains("地址"))) {
-                orderInboxService.collect(conversationId, staffId, text);
-            }
+            // 文件里解析出的块一律入库，供上一段 A/B 出表（不要求正文再命中话术规则）
+            orderInboxService.collectParsed(conversationId, staffId, text);
             n++;
         }
         log.info("ingested order file cid={} name={} blocks={}", conversationId, fileName, n);

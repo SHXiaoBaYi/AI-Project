@@ -115,17 +115,19 @@ public class OrderImportRobotHandler {
                         ? detail
                         : "上个时间段内没有已记录的订单。");
             }
-            String summary = deliverFiles(generated, conversationType, conversationId, staffId, !shipChat);
-            OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(conversationId);
-            orderInboxService.markPeriodConsumed(conversationId, period.range().start(), period.range().endExclusive());
-            if (!shipChat) {
-                orderInboxService.markSuccess(conversationId,
-                        "period=" + period.range().code()
-                                + ",lines=" + generated.batch().getLines().size()
-                                + ",ok=" + generated.batch().importableCount());
+            Delivery delivery = deliverFiles(generated, conversationType, conversationId, staffId, !shipChat);
+            if (delivery.ok()) {
+                OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(conversationId);
+                orderInboxService.markPeriodConsumed(conversationId, period.range().start(), period.range().endExclusive());
+                if (!shipChat) {
+                    orderInboxService.markSuccess(conversationId,
+                            "period=" + period.range().code()
+                                    + ",lines=" + generated.batch().getLines().size()
+                                    + ",ok=" + generated.batch().importableCount());
+                }
             }
             sessionService.clear(session.sessionKey());
-            return RobotReply.text(summary == null ? "" : summary);
+            return RobotReply.text(delivery.message());
         } catch (Exception ex) {
             log.warn("order import failed: {}", ex.getMessage(), ex);
             return RobotReply.text((shipChat ? "生成发货单失败：" : "生成导入文件失败：")
@@ -140,7 +142,7 @@ public class OrderImportRobotHandler {
 
     /**
      * 时段任务：群内仅推送 ERP 文件；产品汇总只落库供 ERP 助手单聊按需取用，不回群、不私聊推送。
-     * 空窗时不向群发任何消息。
+     * 空窗时不向群发任何消息。发文件失败返回「失败：…」，不消费 inbox，便于重试。
      */
     public String exportGroupWindowSilent(String openConversationId) {
         try {
@@ -153,32 +155,44 @@ public class OrderImportRobotHandler {
                     .format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
             String periodCode = period.range().code();
             persistProductSummaryArtifacts(generated, openConversationId, bizDate, periodCode);
-            persistDailyProductSummaryArtifacts(openConversationId, bizDate);
+            // 仅 B 段结束（业务日闭合）时落 DAY，避免 20:00 只有 A 的半成品挡住「一天汇总」
+            if ("B".equalsIgnoreCase(periodCode)) {
+                persistDailyProductSummaryArtifacts(openConversationId, bizDate);
+            }
             persistOrderSnapshotArtifacts(generated, openConversationId, bizDate, periodCode);
-            String summary = deliverFiles(generated, "2", openConversationId, "", true);
+            if (!generated.hasBoutique() && !generated.hasCold()) {
+                return "窗口内无订单";
+            }
+            Delivery delivery = deliverFiles(generated, "2", openConversationId, "", true);
+            if (!delivery.ok()) {
+                return "失败：" + delivery.message();
+            }
             orderInboxService.markPeriodConsumed(openConversationId, period.range().start(), period.range().endExclusive());
             orderInboxService.markSuccess(openConversationId,
                     "period=" + periodCode
                             + ",lines=" + generated.batch().getLines().size()
                             + ",ok=" + generated.batch().importableCount());
-            return summary == null ? "" : summary;
+            return delivery.message();
         } catch (Exception ex) {
             log.warn("period group erp export failed cid={}: {}", openConversationId, ex.getMessage(), ex);
             return "失败：" + (ex.getMessage() == null ? "unknown" : ex.getMessage());
         }
     }
 
-    /** 时段任务：发货单单聊上一段订单推给归属员工。 */
+    /** 时段任务：发货单单聊上一段订单推给归属员工。发文件失败不消费，可重试。 */
     public String exportPrivatePeriod(String conversationId, String staffId) {
         try {
             OrderImportService.GeneratedFiles generated = orderImportService.generateForPrivatePeriod(conversationId);
             if (generated.batch().getLines().isEmpty()) {
                 return "窗口内无订单";
             }
-            String summary = deliverFiles(generated, "1", conversationId, staffId, false);
+            Delivery delivery = deliverFiles(generated, "1", conversationId, staffId, false);
+            if (!delivery.ok()) {
+                return "失败：" + delivery.message();
+            }
             OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(conversationId);
             orderInboxService.markPeriodConsumed(conversationId, period.range().start(), period.range().endExclusive());
-            return summary == null ? "" : summary;
+            return delivery.message();
         } catch (Exception ex) {
             log.warn("period ship export failed cid={}: {}", conversationId, ex.getMessage(), ex);
             return "失败：" + (ex.getMessage() == null ? "unknown" : ex.getMessage());
@@ -272,9 +286,12 @@ public class OrderImportRobotHandler {
         }
     }
 
-    private String deliverFiles(OrderImportService.GeneratedFiles generated,
-                                String conversationType, String conversationId, String staffId,
-                                boolean group) throws Exception {
+    private record Delivery(boolean ok, String message) {
+    }
+
+    private Delivery deliverFiles(OrderImportService.GeneratedFiles generated,
+                                  String conversationType, String conversationId, String staffId,
+                                  boolean group) throws Exception {
         if (erpFileStore != null && StringUtils.hasText(conversationId) && group) {
             erpFileStore.save(conversationId,
                     generated.hasBoutique() ? generated.boutiqueErp() : null,
@@ -328,7 +345,8 @@ public class OrderImportRobotHandler {
                 fail.append(" 当前未配置钉钉单聊发文件。");
             }
         }
-        if (!fail.isEmpty()) {
+        boolean ok = fail.isEmpty();
+        if (!ok) {
             String prefix = group ? "### 生成导入文件需处理\n\n" : "### 生成发货单需处理\n\n";
             summary = (StringUtils.hasText(summary) ? summary + "\n\n" : prefix)
                     + "**文件发送失败：**" + fail + " 请检查机器人发文件权限。";
@@ -345,7 +363,7 @@ public class OrderImportRobotHandler {
         } catch (Exception ignored) {
             // best-effort
         }
-        return summary;
+        return new Delivery(ok, summary == null ? "" : summary);
     }
 
     public static boolean isTriggerOnly(String t) {

@@ -97,7 +97,12 @@ public class RobotIngressService {
         boolean shipRobot = agent == RobotAgentCode.SHIP;
         boolean erpRobot = agent == RobotAgentCode.ERP;
         boolean shipOwnsGroupImport = shipRobot && orderShipRobotService.sameAsMainRobot();
-        // C7：群内导单收集必须 @；发货单单聊可收
+        String groupTitleEarly = "2".equals(conversationType)
+                ? blank(readString(message, "getConversationTitle", "getTitle")) : "";
+        boolean orderGroup = agent == RobotAgentCode.COLLECT
+                && "2".equals(conversationType)
+                && isOrderGroup(conversationId, groupTitleEarly);
+        // C7：群内导单收集必须 @；发货单单聊可收。下单群里 @ 一律当导单（含文件）。
         boolean recordOrders = (shipRobot && !"2".equals(conversationType))
                 || (agent == RobotAgentCode.COLLECT && "2".equals(conversationType));
         boolean mentionedEarly = "2".equals(conversationType) && isMentioned(message, text);
@@ -173,15 +178,22 @@ public class RobotIngressService {
         DingTalkRobotAssistantService assistant = dingTalkRobotAssistantService.getObject();
         if (!StringUtils.hasText(text)) {
             if (fileRef != null) {
-                // COLLECT 群：文件已收录则静默（C1）
+                // 下单群 @ 文件：解析入库；解析失败回一句，避免当成已收下
                 if (agent == RobotAgentCode.COLLECT && "2".equals(conversationType) && mentioned) {
+                    messageLogService.logIn(staffId, conversationId, conversationType, "",
+                            "[file]" + blank(fileRef.fileName()));
                     if (fileBlocks > 0) {
                         orderStructuredStoreService.saveRawAndLines("COLLECT", "group_file", conversationType,
                                 conversationId, staffId, message.getMsgId(), "FILE",
                                 fileRef.fileName(), "[file]" + fileRef.fileName(), true);
+                        return;
                     }
-                    messageLogService.logIn(staffId, conversationId, conversationType, "",
-                            "[file]" + blank(fileRef.fileName()));
+                    if (orderGroup) {
+                        assistant.replyPlain(webhook, StringUtils.hasText(fileError)
+                                ? fileError
+                                : "文件未解析出订单内容，请确认是发货单或订单表后再 @ 我。");
+                        return;
+                    }
                     return;
                 }
                 if (fileBlocks > 0) {
@@ -213,19 +225,36 @@ public class RobotIngressService {
 
         messageLogService.logIn(staffId, conversationId, conversationType, "", text);
 
-        // COLLECT 群：订单/改单 @ 后静默落库，不回复
+        // 下单群：@ 一律当导单（文字/文件说明都入库，不进闲忙）。其它群仍只收像订单的话术。
+        boolean orderUtterance = isOrderCollectUtterance(text);
         if (agent == RobotAgentCode.COLLECT && "2".equals(conversationType) && mentioned
-                && isOrderCollectUtterance(text)) {
+                && (orderGroup || orderUtterance)) {
+            if (fileBlocks > 0 || (orderGroup && StringUtils.hasText(fileError))) {
+                messageLogService.logIn(staffId, conversationId, conversationType, "", text);
+                if (fileBlocks > 0) {
+                    orderStructuredStoreService.saveRawAndLines("COLLECT", "group_file", conversationType,
+                            conversationId, staffId, message.getMsgId(), "FILE",
+                            fileRef == null ? "" : fileRef.fileName(), text, true);
+                    if (StringUtils.hasText(text) && !OrderImportRobotHandler.isTriggerOnly(text)) {
+                        orderInboxService.collect(conversationId, staffId, text);
+                    }
+                    return;
+                }
+                assistant.replyPlain(webhook, fileError);
+                return;
+            }
             boolean change = OrderWindowMerger.isCorrectionMessage(text)
                     || OrderWindowMerger.looksLikeCorrection(text);
-            orderInboxService.collect(conversationId, staffId, text);
+            if (!OrderImportRobotHandler.isTriggerOnly(text)) {
+                orderInboxService.collect(conversationId, staffId, text);
+            }
             if (change) {
                 orderInboxService.tryCorrect(conversationId, staffId, text);
             }
             orderStructuredStoreService.saveRawAndLines("COLLECT",
                     change ? "group_change" : "group_text", conversationType,
                     conversationId, staffId, message.getMsgId(), "TEXT", "", text, true);
-            log.info("collect silent group order cid={} change={}", conversationId, change);
+            log.info("collect silent group order cid={} orderGroup={} change={}", conversationId, orderGroup, change);
             return;
         }
 
@@ -252,6 +281,26 @@ public class RobotIngressService {
                 RobotCallContext.clear();
             }
         });
+    }
+
+    /** 群标题含「下单」（当前消息或已建档群名）。 */
+    private boolean isOrderGroup(String conversationId, String title) {
+        if (StringUtils.hasText(title) && title.contains("下单")) {
+            return true;
+        }
+        if (!StringUtils.hasText(conversationId)) {
+            return false;
+        }
+        try {
+            String stored = jdbc.query("""
+                    SELECT title FROM robot_group_profile
+                     WHERE open_conversation_id = ? AND is_active = 1
+                    """, rs -> rs.next() ? rs.getString(1) : null, conversationId.trim());
+            return StringUtils.hasText(stored) && stored.contains("下单");
+        } catch (Exception ex) {
+            log.debug("load group title for order-group check failed: {}", ex.getMessage());
+            return false;
+        }
     }
 
     private boolean isOrderCollectUtterance(String text) {

@@ -318,6 +318,15 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                   PRIMARY KEY (biz_date, period_code)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='交易单号在日期+时间段内的序号'
                 """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_period_fire (
+                  fire_key     VARCHAR(32)  NOT NULL COMMENT '上一段结束时刻 yyyy-MM-ddTHH:mm',
+                  biz_date     VARCHAR(10)  NOT NULL DEFAULT '',
+                  period_code  VARCHAR(8)   NOT NULL DEFAULT '',
+                  fired_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  PRIMARY KEY (fire_key)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单 A/B 时段边界水位（补跑/防重）'
+                """);
         createOrderAgentHubTables();
         seedOrderImportConfig();
         seedTradePeriods();

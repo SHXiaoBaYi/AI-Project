@@ -1,7 +1,7 @@
 package com.base.admin.robot.order;
 
 import com.base.admin.domain.vo.RobotOrderImportRuleVO;
-import com.base.admin.domain.vo.RobotOrderTradePeriodVO;
+import com.base.admin.robot.RobotCallContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -10,69 +10,108 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
-import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 
 /**
  * A/B 时段边界任务：
- * 1）发货单机器人：上一段单聊订单 → 推给对应员工；
+ * 1）发货单机器人：上一段<strong>单聊</strong>订单 → 推给对应员工；
  * 2）下单群：上一段收集订单 → 仅回群推送 ERP 导入文件（群内唯一主动回复；不推指定人）。
+ * <p>
+ * 用 DB 水位认领 fire_key，错过整点分钟后在本段内仍可补跑；发文件失败不标 SENT，可重试。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class OrderPeriodExportScheduler {
 
+    static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+    private static final DateTimeFormatter FIRE = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm");
 
     private final OrderImportConfigService configService;
     private final OrderImportRobotHandler orderImportRobotHandler;
     private final OrderStructuredStoreService structuredStoreService;
+    private final OrderShipRobotService orderShipRobotService;
     private final JdbcTemplate jdbc;
-
-    private volatile String lastFireKey = "";
 
     @Scheduled(cron = "${robot.order-import.tick-cron:0 * * * * ?}",
             zone = "${robot.order-import.daily-zone:Asia/Shanghai}")
     public void tickPeriodEdges() {
-        LocalDateTime now = LocalDateTime.now();
-        String edge = matchPeriodEnd(now.toLocalTime());
-        if (!StringUtils.hasText(edge)) {
-            return;
-        }
-        String fireKey = now.toLocalDate() + "|" + edge;
-        if (fireKey.equals(lastFireKey)) {
-            return;
-        }
-        lastFireKey = fireKey;
+        LocalDateTime now = LocalDateTime.now(ZONE);
         OrderShipPeriod.Range previous = OrderShipPeriod.previous(now, configService.listPeriods());
+        LocalDateTime edgeAt = previous.endExclusive();
+        if (now.isBefore(edgeAt)) {
+            return;
+        }
+        String fireKey = FIRE.format(edgeAt);
+        if (!tryClaimFire(fireKey, previous)) {
+            // 已认领过：仍尝试未 SENT 的失败重试（不重复认领）
+            retryPending(previous);
+            return;
+        }
         String bizDate = previous.start().toLocalDate().format(DAY);
         String periodCode = previous.code();
-        log.info("order period export fire edge={} period={} {} ~ {}",
-                edge, periodCode, previous.start(), previous.endExclusive());
+        log.info("order period export fire key={} period={} {} ~ {}",
+                fireKey, periodCode, previous.start(), previous.endExclusive());
         runShipExports(previous, bizDate, periodCode);
         runGroupErpExports(bizDate, periodCode);
+    }
+
+    /** 同一时段内对未 SENT 的目标重试推送（发文件失败后）。 */
+    private void retryPending(OrderShipPeriod.Range previous) {
+        String bizDate = previous.start().toLocalDate().format(DAY);
+        String periodCode = previous.code();
+        runShipExports(previous, bizDate, periodCode);
+        runGroupErpExports(bizDate, periodCode);
+    }
+
+    /**
+     * INSERT 认领；已存在则返回 false。
+     */
+    private boolean tryClaimFire(String fireKey, OrderShipPeriod.Range previous) {
+        try {
+            int n = jdbc.update("""
+                    INSERT IGNORE INTO robot_order_period_fire
+                      (fire_key, biz_date, period_code, fired_at)
+                    VALUES (?, ?, ?, NOW())
+                    """, fireKey,
+                    previous.start().toLocalDate().format(DAY),
+                    previous.code());
+            return n > 0;
+        } catch (Exception ex) {
+            log.warn("claim period fire failed key={}: {}", fireKey, ex.getMessage());
+            // 表未就绪时退回内存不可靠；宁可本分钟再试
+            return false;
+        }
     }
 
     private void runShipExports(OrderShipPeriod.Range previous, String bizDate, String periodCode) {
         List<Map<String, Object>> rows;
         try {
+            // 排除已建档下单群：群订单只走 ERP 回群，不进发货单私聊推送
             rows = jdbc.queryForList("""
-                    SELECT DISTINCT open_conversation_id, staff_id
-                      FROM robot_order_inbox
-                     WHERE is_active = 1
-                       AND consumed = 0
-                       AND create_time >= ?
-                       AND create_time < ?
-                       AND staff_id <> ''
+                    SELECT DISTINCT i.open_conversation_id, i.staff_id
+                      FROM robot_order_inbox i
+                     WHERE i.is_active = 1
+                       AND i.consumed = 0
+                       AND i.create_time >= ?
+                       AND i.create_time < ?
+                       AND i.staff_id <> ''
+                       AND NOT EXISTS (
+                           SELECT 1 FROM robot_group_profile g
+                            WHERE g.open_conversation_id = i.open_conversation_id
+                              AND g.is_active = 1
+                       )
                     """, java.sql.Timestamp.valueOf(previous.start()),
                     java.sql.Timestamp.valueOf(previous.endExclusive()));
         } catch (Exception ex) {
             log.warn("list ship period inbox failed: {}", ex.getMessage());
             return;
         }
+        String shipCode = orderShipRobotService.robotCode();
         for (Map<String, Object> row : rows) {
             String cid = str(row.get("open_conversation_id"));
             String staffId = str(row.get("staff_id"));
@@ -83,18 +122,27 @@ public class OrderPeriodExportScheduler {
                 continue;
             }
             try {
+                RobotCallContext.set(shipCode);
                 String result = orderImportRobotHandler.exportPrivatePeriod(cid, staffId);
-                boolean ok = result == null || !result.startsWith("失败");
-                if (ok && result != null && result.startsWith("窗口内无订单")) {
+                if (isEmptyWindow(result)) {
+                    // 上一段无单：记完成，避免每分钟重算
+                    structuredStoreService.saveArtifact("SHIP_SHEET", cid, staffId, bizDate, periodCode,
+                            "发货单.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            new byte[0], staffId);
+                    structuredStoreService.markArtifactPushed("SHIP_SHEET", cid, staffId, bizDate, periodCode,
+                            true, "empty");
                     continue;
                 }
+                boolean ok = isExportSuccess(result);
                 structuredStoreService.saveArtifact("SHIP_SHEET", cid, staffId, bizDate, periodCode,
                         "发货单.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         new byte[0], staffId);
                 structuredStoreService.markArtifactPushed("SHIP_SHEET", cid, staffId, bizDate, periodCode,
-                        ok, ok ? "" : result);
+                        ok, ok ? "" : nullToEmpty(result));
             } catch (Exception ex) {
                 log.warn("ship period export failed cid={}: {}", cid, ex.getMessage());
+            } finally {
+                RobotCallContext.clear();
             }
         }
     }
@@ -115,21 +163,23 @@ public class OrderPeriodExportScheduler {
                 if (!StringUtils.hasText(cid)) {
                     continue;
                 }
-                if (structuredStoreService.artifactAlreadySent("ERP_BOUTIQUE", cid, "", bizDate, periodCode)
-                        || structuredStoreService.artifactAlreadySent("ERP_COLD", cid, "", bizDate, periodCode)) {
+                if (structuredStoreService.artifactAlreadySent("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode)) {
                     continue;
                 }
                 try {
                     String result = orderImportRobotHandler.exportGroupWindowSilent(cid);
-                    boolean empty = result != null && result.startsWith("窗口内无订单");
-                    boolean fail = result != null && result.startsWith("失败");
-                    if (empty) {
+                    if (isEmptyWindow(result)) {
+                        structuredStoreService.saveArtifact("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
+                                "ERP-period-push.marker", "text/plain", new byte[0], cid);
+                        structuredStoreService.markArtifactPushed("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
+                                true, "empty");
                         continue;
                     }
-                    structuredStoreService.saveArtifact("ERP_BOUTIQUE", cid, "", bizDate, periodCode,
-                            "ERP-精品门店订单导入表格.xls", "application/vnd.ms-excel", new byte[0], cid);
-                    structuredStoreService.markArtifactPushed("ERP_BOUTIQUE", cid, "", bizDate, periodCode,
-                            !fail, fail ? result : "");
+                    boolean ok = isExportSuccess(result);
+                    structuredStoreService.saveArtifact("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
+                            "ERP-period-push.marker", "text/plain", new byte[0], cid);
+                    structuredStoreService.markArtifactPushed("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
+                            ok, ok ? "" : nullToEmpty(result));
                     configService.markRuleRun(rule.getId(),
                             "period " + periodCode + " cid=" + cid + " result=" + nullToEmpty(result));
                 } catch (Exception ex) {
@@ -139,30 +189,18 @@ public class OrderPeriodExportScheduler {
         }
     }
 
-    /** 当前分钟是否落在某时段的结束边界（14:00 / 20:00）。 */
-    private String matchPeriodEnd(LocalTime now) {
-        String hm = String.format("%02d:%02d", now.getHour(), now.getMinute());
-        List<RobotOrderTradePeriodVO> periods = configService.listPeriods();
-        if (periods == null || periods.isEmpty()) {
-            periods = OrderTradeNoService.defaults();
+    static boolean isEmptyWindow(String result) {
+        return result != null && result.startsWith("窗口内无订单");
+    }
+
+    static boolean isExportSuccess(String result) {
+        if (result == null) {
+            return true;
         }
-        for (RobotOrderTradePeriodVO p : periods) {
-            if (p == null || p.getEnabled() == null || p.getEnabled() != 1) {
-                continue;
-            }
-            String end = p.getEndTime() == null ? "" : p.getEndTime().trim();
-            if (end.length() >= 5) {
-                end = end.substring(0, 5);
-            }
-            if (hm.equals(end)) {
-                return end;
-            }
+        if (result.startsWith("失败")) {
+            return false;
         }
-        // B 跨天：结束在次日 14:00，上面已能命中 A 的 end；同时兼容默认
-        if ("14:00".equals(hm) || "20:00".equals(hm)) {
-            return hm;
-        }
-        return "";
+        return !result.contains("文件发送失败");
     }
 
     private static String str(Object o) {
