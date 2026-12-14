@@ -111,16 +111,21 @@ public class OrderImportRobotHandler {
             if (orderImportService.looksLikeOrderText(t) && !isTriggerOnly(t)) {
                 orderInboxService.collect(conversationId, staffId, t);
             }
-            OrderImportService.GeneratedFiles generated = shipChat
-                    ? orderImportService.generateForPrivatePeriod(conversationId)
-                    : orderImportService.generateForGroupWindow(conversationId);
+            OrderImportService.PeriodGeneration collected = null;
+            OrderImportService.GeneratedFiles generated;
+            if (shipChat) {
+                collected = orderImportService.generateShipForCollectedPeriod(conversationId);
+                generated = collected.files();
+            } else {
+                generated = orderImportService.generateForGroupWindow(conversationId);
+            }
             if (generated.batch().getLines().isEmpty()) {
                 sessionService.clear(session.sessionKey());
                 String detail = generated.summaryMarkdown();
                 if (shipChat) {
                     return RobotReply.text(StringUtils.hasText(detail)
                             ? detail
-                            : "上个时间段内没有已记录的订单。");
+                            : "当前时段和上个时段都没有已记录的订单。");
                 }
                 if (StringUtils.hasText(detail) && (detail.contains("拉取") || detail.contains("dws")
                         || detail.contains("失败") || detail.contains("异常") || detail.contains("超时"))) {
@@ -132,9 +137,12 @@ public class OrderImportRobotHandler {
             }
             Delivery delivery = deliverFiles(generated, conversationType, conversationId, staffId, !shipChat);
             if (delivery.ok()) {
-                OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(conversationId);
-                orderInboxService.markPeriodConsumed(conversationId, period.range().start(), period.range().endExclusive());
-                if (!shipChat) {
+                if (shipChat && collected != null && collected.range() != null) {
+                    orderInboxService.markPeriodConsumed(conversationId,
+                            collected.range().start(), collected.range().endExclusive());
+                } else if (!shipChat) {
+                    OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(conversationId);
+                    orderInboxService.markPeriodConsumed(conversationId, period.range().start(), period.range().endExclusive());
                     orderInboxService.markSuccess(conversationId,
                             "period=" + period.range().code()
                                     + ",lines=" + generated.batch().getLines().size()
@@ -157,7 +165,7 @@ public class OrderImportRobotHandler {
 
                 【能做什么】
                 1）补全订单 — 发订单文字 / 发货单文件 / 截图，自动补产品和地址，回可复制正文
-                2）生成发货单 — 汇总上一段 A/B 内已记下的订单，发出货单 Excel（不出 ERP 导入表）
+                2）生成发货单 — 默认汇总当前时段已记下的订单；当前没有则用上一段。只出发货单 Excel
                 3）时段自动推送 — A（14:00–20:00）、B（20:00–次日14:00）到点后，把上一段发货单推给你
 
                 【建议怎么用】

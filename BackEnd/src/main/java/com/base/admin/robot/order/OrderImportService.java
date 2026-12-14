@@ -265,7 +265,61 @@ public class OrderImportService {
         return finish(batch);
     }
 
-    /** 单聊：把上一个时间段内已记录的订单生成发货单。 */
+    /**
+     * 手动出表用的时段结果。有订单时 fromCurrent 为 true 表示取的是当前时段。
+     * 两段都没有订单时 range 仍是上一段，正文为空。
+     */
+    public record PeriodGeneration(GeneratedFiles files, OrderShipPeriod.Range range, boolean fromCurrent) {
+    }
+
+    /**
+     * 下载 ERP、订单快照、时段产品汇总：先当前时段，没有订单再用上一段。
+     */
+    public PeriodGeneration generateForCollectedPeriod(String conversationId) throws Exception {
+        return generateCollected(conversationId, false);
+    }
+
+    /** 发货单单聊手动「生成发货单」：先当前时段，没有订单再用上一段。只出发货单。 */
+    public PeriodGeneration generateShipForCollectedPeriod(String conversationId) throws Exception {
+        return generateCollected(conversationId, true);
+    }
+
+    private PeriodGeneration generateCollected(String conversationId, boolean shipOnly) throws Exception {
+        OrderInboxService.PeriodLoad current = orderInboxService.loadCurrentPeriodTexts(conversationId);
+        if (current.range() != null) {
+            GeneratedFiles files = shipOnly
+                    ? generateShipFromTexts(current.texts())
+                    : generateFromWindow(current.texts());
+            if (!files.batch().getLines().isEmpty()) {
+                return new PeriodGeneration(files, current.range(), true);
+            }
+        }
+        OrderInboxService.PeriodLoad previous = orderInboxService.loadPreviousPeriodTexts(conversationId);
+        GeneratedFiles files = shipOnly
+                ? generateShipFromTexts(previous.texts())
+                : generateFromWindow(previous.texts());
+        if (files.batch().getLines().isEmpty()) {
+            files = new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
+                    files.hasBoutique(), files.hasCold(), "当前时段和上个时段都没有已记录的订单。");
+        } else if (!shipOnly) {
+            files = new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
+                    files.hasBoutique(), files.hasCold(),
+                    appendNote(files.summaryMarkdown(), "当前时段没有已记录的订单，已按上个时段生成。"));
+        } else {
+            files = new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
+                    files.hasBoutique(), files.hasCold(), "当前时段没有已记录的订单，已按上个时段生成。");
+        }
+        return new PeriodGeneration(files, previous.range(), false);
+    }
+
+    private static String appendNote(String summary, String note) {
+        if (!StringUtils.hasText(summary)) {
+            return note;
+        }
+        return summary.trim() + "\n" + note;
+    }
+
+    /** 单聊：把上一个时间段内已记录的订单生成发货单。时段调度专用。 */
     public GeneratedFiles generateForPrivatePeriod(String conversationId) throws Exception {
         OrderInboxService.PeriodLoad loaded = orderInboxService.loadPreviousPeriodTexts(conversationId);
         GeneratedFiles files = generateShipFromTexts(loaded.texts());

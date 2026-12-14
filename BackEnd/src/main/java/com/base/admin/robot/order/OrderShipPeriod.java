@@ -12,8 +12,8 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * 单聊生成发货单时，取当前时刻的上一个配置时间段。
- * 时段结束时刻不含在本段内，23:59 含在该段内。
+ * 配置时间段。手动出表先取 {@link #current}，没有订单再取 {@link #previous}。
+ * 时段调度仍只用上一段。时段结束时刻不含在本段内，23:59 含在该段内。
  * <p>
  * 业务日（一天汇总）：D 14:00（含）～ D+1 14:00（不含）= A 下午（14:00–20:00）+ B 上午（20:00–次日14:00）。
  */
@@ -48,6 +48,24 @@ public final class OrderShipPeriod {
         LocalDateTime endExclusive = d.plusDays(1).atTime(BUSINESS_DAY_EDGE);
         String label = "DAY " + LABEL.format(start) + " 至 " + BUSINESS_DAY_EDGE.format(HM);
         return new Range(start, endExclusive, "DAY", label);
+    }
+
+    /** 当前时刻所在时段。落在时段空隙时返回 null。 */
+    public static Range current(LocalDateTime now, List<RobotOrderTradePeriodVO> periods) {
+        LocalDateTime at = now == null ? LocalDateTime.now() : now;
+        List<Slot> slots = slots(periods);
+        int idx = currentIndex(at.toLocalTime(), slots);
+        if (idx < 0) {
+            return null;
+        }
+        Slot cur = slots.get(idx);
+        LocalDate day = cur.crossesMidnight() && at.toLocalTime().isBefore(cur.end())
+                ? at.toLocalDate().minusDays(1)
+                : at.toLocalDate();
+        LocalDateTime start = day.atTime(cur.start());
+        LocalDateTime endExclusive = endExclusive(day, cur);
+        String label = cur.code() + " " + LABEL.format(start) + " 至 " + cur.end().format(HM);
+        return new Range(start, endExclusive, cur.code(), label);
     }
 
     public static Range previous(LocalDateTime now, List<RobotOrderTradePeriodVO> periods) {

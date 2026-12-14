@@ -199,15 +199,31 @@ public class OrderInboxService {
     public record PeriodLoad(List<String> texts, OrderShipPeriod.Range range) {
     }
 
+    /** 当前时刻所在时段内已记录的订单。不在任何时段内时 range 为 null、正文为空。 */
+    public PeriodLoad loadCurrentPeriodTexts(String conversationId) {
+        OrderShipPeriod.Range range = OrderShipPeriod.current(LocalDateTime.now(), listPeriods());
+        if (range == null) {
+            return new PeriodLoad(List.of(), null);
+        }
+        return loadRange(conversationId, range);
+    }
+
     /**
      * 取当前时刻上一个配置时间段（上一段 A/B）内已记录的订单。
      * 发货单单聊与下单群时段导出共用。
      */
     public PeriodLoad loadPreviousPeriodTexts(String conversationId) {
-        OrderShipPeriod.Range range = OrderShipPeriod.previous(LocalDateTime.now(),
-                orderImportConfigService == null ? List.of() : orderImportConfigService.listPeriods());
+        OrderShipPeriod.Range range = OrderShipPeriod.previous(LocalDateTime.now(), listPeriods());
+        return loadRange(conversationId, range);
+    }
+
+    private List<com.base.admin.domain.vo.RobotOrderTradePeriodVO> listPeriods() {
+        return orderImportConfigService == null ? List.of() : orderImportConfigService.listPeriods();
+    }
+
+    private PeriodLoad loadRange(String conversationId, OrderShipPeriod.Range range) {
         List<String> chron = new ArrayList<>();
-        if (!StringUtils.hasText(conversationId)) {
+        if (!StringUtils.hasText(conversationId) || range == null) {
             return new PeriodLoad(chron, range);
         }
         try {

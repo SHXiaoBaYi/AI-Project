@@ -296,6 +296,21 @@ class OrderImportP0Test {
         assertEquals("B", atSplit.code());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 20, 0), atSplit.start());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), atSplit.endExclusive());
+        var curAfternoon = OrderShipPeriod.current(java.time.LocalDateTime.of(2026, 12, 11, 15, 0), periods);
+        assertEquals("A", curAfternoon.code());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), curAfternoon.start());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 20, 0), curAfternoon.endExclusive());
+        var curEvening = OrderShipPeriod.current(java.time.LocalDateTime.of(2026, 12, 11, 21, 0), periods);
+        assertEquals("B", curEvening.code());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 20, 0), curEvening.start());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 12, 14, 0), curEvening.endExclusive());
+        var curMorning = OrderShipPeriod.current(java.time.LocalDateTime.of(2026, 12, 11, 10, 0), periods);
+        assertEquals("B", curMorning.code());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 20, 0), curMorning.start());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), curMorning.endExclusive());
+        var curAtSplit = OrderShipPeriod.current(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), periods);
+        assertEquals("A", curAtSplit.code());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), curAtSplit.start());
         assertEquals("kfb2026-12-11B-001",
                 OrderTradeNoService.format("kfb", java.time.LocalDate.of(2026, 12, 11), "B", 1));
         assertEquals("G001", OrderGoodsCodeService.parseGoodsCode("{\"goodsCode\":\"G001\"}"));
@@ -407,17 +422,78 @@ class OrderImportP0Test {
         assertFalse(clf.isColdFresh(boutique));
     }
 
-    private static OrderImportService newService() {
+    @Test
+    void collectedPeriodUsesCurrentBeforePrevious() throws Exception {
+        String currentOrder = """
+                发件人：甲13900000001
+                收件人1：乙13800000001
+                地址：浙江省杭州市萧山区瓜沥镇党山路1号
+                产品：
+                全羊 1件
+                """;
+        String previousOrder = """
+                发件人：甲13900000001
+                收件人1：丙13700000002
+                地址：江西省南昌市东湖区紫金城9幢1单元903室
+                产品：
+                全羊 1件
+                """;
+        OrderShipPeriod.Range current = new OrderShipPeriod.Range(
+                java.time.LocalDateTime.of(2026, 12, 14, 14, 0),
+                java.time.LocalDateTime.of(2026, 12, 14, 20, 0), "A", "A current");
+        OrderShipPeriod.Range previous = new OrderShipPeriod.Range(
+                java.time.LocalDateTime.of(2026, 12, 13, 20, 0),
+                java.time.LocalDateTime.of(2026, 12, 14, 14, 0), "B", "B previous");
+        OrderImportService preferCurrent = serviceWithPeriods(
+                new OrderInboxService.PeriodLoad(List.of(currentOrder), current),
+                new OrderInboxService.PeriodLoad(List.of(previousOrder), previous));
+        OrderImportService.PeriodGeneration now = preferCurrent.generateForCollectedPeriod("cid");
+        assertTrue(now.fromCurrent());
+        assertEquals("乙", now.files().batch().getLines().get(0).getReceiverName());
+
+        OrderImportService fallback = serviceWithPeriods(
+                new OrderInboxService.PeriodLoad(List.of(), current),
+                new OrderInboxService.PeriodLoad(List.of(previousOrder), previous));
+        OrderImportService.PeriodGeneration back = fallback.generateForCollectedPeriod("cid");
+        assertFalse(back.fromCurrent());
+        assertEquals("丙", back.files().batch().getLines().get(0).getReceiverName());
+        assertTrue(back.files().summaryMarkdown().contains("已按上个时段"));
+
+        OrderImportService none = serviceWithPeriods(
+                new OrderInboxService.PeriodLoad(List.of(), current),
+                new OrderInboxService.PeriodLoad(List.of(), previous));
+        OrderImportService.PeriodGeneration empty = none.generateForCollectedPeriod("cid");
+        assertTrue(empty.files().batch().getLines().isEmpty());
+        assertTrue(empty.files().summaryMarkdown().contains("都没有"));
+    }
+
+    private static OrderImportService serviceWithPeriods(OrderInboxService.PeriodLoad current,
+                                                         OrderInboxService.PeriodLoad previous) {
+        OrderTextParser parser = new OrderTextParser();
+        OrderGroupChatPullService pull = new OrderGroupChatPullService(
+                new OrderImportProperties(), parser, new ObjectMapper(), null, null, null, null);
+        OrderInboxService inbox = new OrderInboxService(null, parser, pull, null, null, null) {
+            @Override
+            public PeriodLoad loadCurrentPeriodTexts(String conversationId) {
+                return current;
+            }
+
+            @Override
+            public PeriodLoad loadPreviousPeriodTexts(String conversationId) {
+                return previous;
+            }
+        };
+        return assemble(parser, inbox);
+    }
+
+    private static OrderImportService assemble(OrderTextParser parser, OrderInboxService inbox) {
         OrderImportConfigService config = new OrderImportConfigService(null) {
             @Override
             public String resolveResultHint() {
                 return "提示：群名含「下单」的下单群，每天 16:00 会统一复查";
             }
         };
-        OrderTextParser parser = new OrderTextParser();
-        OrderGroupChatPullService pull = new OrderGroupChatPullService(
-                new OrderImportProperties(), parser, new com.fasterxml.jackson.databind.ObjectMapper(), null, null, null, null);
-        OrderTextAiAssist ai = new OrderTextAiAssist(null, new com.fasterxml.jackson.databind.ObjectMapper()) {
+        OrderTextAiAssist ai = new OrderTextAiAssist(null, new ObjectMapper()) {
             @Override
             public boolean available() {
                 return false;
@@ -441,7 +517,16 @@ class OrderImportP0Test {
                 new OrderExcelWriter(),
                 new OrderProductClassifier(),
                 config,
-                new OrderInboxService(null, parser, pull, null, null, null) {
+                inbox,
+                ai,
+                goods);
+    }
+
+    private static OrderImportService newService() {
+        OrderTextParser parser = new OrderTextParser();
+        OrderGroupChatPullService pull = new OrderGroupChatPullService(
+                new OrderImportProperties(), parser, new ObjectMapper(), null, null, null, null);
+        return assemble(parser, new OrderInboxService(null, parser, pull, null, null, null) {
                     @Override
                     public PeriodLoad loadPreviousPeriodTexts(String conversationId) {
                         OrderShipPeriod.Range range = OrderShipPeriod.previous(
@@ -464,9 +549,7 @@ class OrderImportP0Test {
                     public void markSuccess(String openConversationId, String message) {
                         // no-op
                     }
-                },
-                ai,
-                goods);
+                });
     }
 
     @Test

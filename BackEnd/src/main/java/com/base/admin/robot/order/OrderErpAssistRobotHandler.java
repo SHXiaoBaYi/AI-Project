@@ -121,8 +121,8 @@ public class OrderErpAssistRobotHandler {
                 【能做什么】
                 1）下载 ERP 导入表（精品门店；有冷鲜再加冷鲜顺丰）
                 2）一天汇总 / 产品汇总 — 业务日产品维竖图 + Excel
-                3）时段汇总 — 上一时段 A/B 的产品维竖图
-                4）订单快照 — 聊天里直接看图
+                3）时段汇总 — 默认当前时段的产品维竖图；当前没有则用上一段
+                4）订单快照 — 同样先当前时段，聊天里直接看图
                 5）查物流 — 按收件手机号查轨迹
                 6）物流话术 — 粘贴跟单话术（含 SO 单号），查企得宝后给可对客回复
 
@@ -130,7 +130,7 @@ public class OrderErpAssistRobotHandler {
                 · 先说意图，例如：「下载ERP」「一天汇总」「订单快照」「查物流 13800138000」
                 · 需要选群时，会列出下单群；回复序号、群名或「全部」即可
                 · 群名对不上不会代选，可再发一次「帮助」看菜单
-                · 下单群里的导入表由小灵通在 A/B 时段自动推；这里适合补下、看汇总、查物流
+                · 下载 ERP、订单快照、时段汇总都先用当前时段；当前没有再用上一段
 
                 也可直接发：帮助 / 菜单""");
     }
@@ -249,20 +249,22 @@ public class OrderErpAssistRobotHandler {
             return RobotReply.text("钉钉未配置，无法发送订单快照。");
         }
         try {
-            OrderBatch batch = collectGroupBatches(cids, false).batch();
+            Collected collected = collectGroupBatches(cids, false);
+            OrderBatch batch = collected.batch();
             if (batch.getLines().isEmpty()) {
-                return RobotReply.text(scope + " 暂无订单快照。请确认该下单群已有订单。");
+                return RobotReply.text(scope + " 当前时段和上个时段都没有已记录的订单。");
             }
-            OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(cids.get(0));
-            String bizDate = period.range().start().toLocalDate().toString();
-            String periodCode = period.range().code();
+            String bizDate = collected.range() == null
+                    ? OrderShipPeriod.businessDayOf(java.time.LocalDateTime.now(OrderPeriodExportScheduler.ZONE)).toString()
+                    : collected.range().start().toLocalDate().toString();
+            String periodCode = collected.range() == null ? "" : collected.range().code();
             OrderSnapshotService.Files snap = orderSnapshotService.build(batch, bizDate, periodCode);
             String url = fileStorageService.saveRobotViewPng(snap.png());
             var sent = client.sendRobotPrivateImage(staffId, url);
             if (!sent.success()) {
                 return RobotReply.text("订单快照图片发送失败：" + sent.message());
             }
-            return RobotReply.text("订单快照（" + scope + "）已发到本单聊，图片可直接查看。");
+            return RobotReply.text("订单快照（" + scope + "，" + periodHint(collected) + "）已发到本单聊，图片可直接查看。");
         } catch (Exception ex) {
             log.warn("send order snapshot image failed: {}", ex.getMessage(), ex);
             return RobotReply.text("发送订单快照失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
@@ -288,18 +290,21 @@ public class OrderErpAssistRobotHandler {
             Collected collected = collectGroupBatches(cids, daily);
             OrderBatch batch = collected.batch();
             if (batch.getLines().isEmpty()) {
-                return RobotReply.text(scope + (daily ? " 暂无一天汇总。" : " 暂无时段汇总。")
-                        + "请确认该下单群已有订单。");
+                return RobotReply.text(scope + (daily
+                        ? " 暂无一天汇总。请确认该下单群已有订单。"
+                        : " 当前时段和上个时段都没有已记录的订单。"));
             }
             String bizDate;
             String periodCode;
             if (daily) {
                 bizDate = collected.day().toString();
                 periodCode = "DAY";
+            } else if (collected.range() != null) {
+                bizDate = collected.range().start().toLocalDate().toString();
+                periodCode = collected.range().code();
             } else {
-                OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(cids.get(0));
-                bizDate = period.range().start().toLocalDate().toString();
-                periodCode = period.range().code();
+                bizDate = collected.day().toString();
+                periodCode = "";
             }
             OrderProductSummaryService.Files product = productSummaryService.build(batch, bizDate, periodCode);
             String url = fileStorageService.saveRobotViewPng(product.png());
@@ -316,8 +321,9 @@ public class OrderErpAssistRobotHandler {
                 var file = client.sendRobotPrivateFile(staffId, f, scope + "-" + name);
                 excelNote = file.success() ? "明细 Excel 也发到本单聊了。" : "明细 Excel 发送失败：" + file.message();
             }
+            String when = daily ? collected.day().toString() : periodHint(collected);
             return RobotReply.text((daily ? "一天产品汇总" : "时段产品汇总")
-                    + "（" + scope + "）已发到本单聊，图片可直接查看。"
+                    + "（" + scope + "，" + when + "）已发到本单聊，图片可直接查看。"
                     + (excelNote.isEmpty() ? "" : "\n" + excelNote));
         } catch (Exception ex) {
             log.warn("send product summary image failed: {}", ex.getMessage(), ex);
@@ -325,22 +331,45 @@ public class OrderErpAssistRobotHandler {
         }
     }
 
-    private record Collected(OrderBatch batch, LocalDate day) {
+    private record Collected(OrderBatch batch, LocalDate day, OrderShipPeriod.Range range, String when) {
+        private Collected(OrderBatch batch, LocalDate day) {
+            this(batch, day, null, "");
+        }
     }
 
-    /** daily=false 取上一段 A/B；daily=true 取当前业务日，空则回退上一业务日。 */
+    private static String periodHint(Collected collected) {
+        if (collected == null || !StringUtils.hasText(collected.when())) {
+            return "当前时段";
+        }
+        return collected.when();
+    }
+
+    /** daily=false：各群先当前时段，没有订单再用上一段。daily=true：当前业务日，空则上一业务日。 */
     private Collected collectGroupBatches(List<String> cids, boolean daily) throws Exception {
         List<OrderBatch> parts = new ArrayList<>();
         LocalDate day = OrderShipPeriod.businessDayOf(java.time.LocalDateTime.now(OrderPeriodExportScheduler.ZONE));
         if (!daily) {
+            OrderShipPeriod.Range range = null;
+            boolean sawCurrent = false;
+            boolean sawPrevious = false;
             for (String cid : cids) {
-                OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupWindow(cid);
-                if (generated.batch().getLines().isEmpty()) {
+                OrderImportService.PeriodGeneration gen = orderImportService.generateForCollectedPeriod(cid);
+                if (gen.files().batch().getLines().isEmpty()) {
                     continue;
                 }
-                parts.add(generated.batch());
+                parts.add(gen.files().batch());
+                if (range == null) {
+                    range = gen.range();
+                }
+                if (gen.fromCurrent()) {
+                    sawCurrent = true;
+                } else {
+                    sawPrevious = true;
+                }
             }
-            return new Collected(OrderTextAiAssist.merge(parts), day);
+            String when = sawCurrent && sawPrevious ? "当前时段或上个时段"
+                    : sawPrevious ? "上个时段" : "当前时段";
+            return new Collected(OrderTextAiAssist.merge(parts), day, range, when);
         }
         parts = batchesForDay(cids, day);
         if (parts.isEmpty()) {
@@ -363,21 +392,31 @@ public class OrderErpAssistRobotHandler {
 
     private RobotReply downloadGroups(String staffId, List<String> cids, List<String> titles) {
         DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
+        if (client == null) {
+            return RobotReply.text("钉钉未配置，无法发送 ERP 导入表。");
+        }
         int sent = 0;
         StringBuilder detail = new StringBuilder();
         for (int i = 0; i < cids.size(); i++) {
             String cid = cids.get(i);
             String title = i < titles.size() ? titles.get(i) : "下单群";
-            OrderErpFileStore.StoredErpFiles stored = erpFileStore == null ? null : erpFileStore.load(cid);
-            if (stored == null) {
-                detail.append(title).append("还没有导入表；");
-                continue;
-            }
             try {
+                OrderImportService.PeriodGeneration gen = orderImportService.generateForCollectedPeriod(cid);
+                OrderImportService.GeneratedFiles files = gen.files();
+                if (files.batch().getLines().isEmpty() || (!files.hasBoutique() && !files.hasCold())) {
+                    detail.append(title).append("当前时段和上个时段都没有可导入的订单；");
+                    continue;
+                }
+                if (erpFileStore != null) {
+                    erpFileStore.save(cid,
+                            files.hasBoutique() ? files.boutiqueErp() : null,
+                            files.hasCold() ? files.coldErp() : null);
+                }
+                String which = gen.fromCurrent() ? "当前时段" : "上个时段";
                 Path dir = Files.createTempDirectory("erp-assist-");
-                if (stored.boutique() != null && stored.boutique().length > 0 && client != null) {
+                if (files.hasBoutique()) {
                     Path f = dir.resolve("ERP-精品门店订单导入表格.xls");
-                    Files.write(f, stored.boutique());
+                    Files.write(f, files.boutiqueErp());
                     var r = client.sendRobotPrivateFile(staffId, f, title + "-ERP-精品.xls");
                     if (r.success()) {
                         sent++;
@@ -385,9 +424,9 @@ public class OrderErpAssistRobotHandler {
                         detail.append(title).append("精品失败；");
                     }
                 }
-                if (stored.cold() != null && stored.cold().length > 0 && client != null) {
+                if (files.hasCold()) {
                     Path f = dir.resolve("ERP-冷鲜顺丰导入表格.xls");
-                    Files.write(f, stored.cold());
+                    Files.write(f, files.coldErp());
                     var r = client.sendRobotPrivateFile(staffId, f, title + "-ERP-冷鲜.xls");
                     if (r.success()) {
                         sent++;
@@ -395,13 +434,14 @@ public class OrderErpAssistRobotHandler {
                         detail.append(title).append("冷鲜失败；");
                     }
                 }
+                detail.append(title).append("（").append(which).append("）；");
             } catch (Exception ex) {
                 detail.append(title).append('=').append(ex.getMessage()).append(';');
             }
         }
         if (sent == 0) {
             return RobotReply.text("没有可下载的 ERP 导入表。"
-                    + (detail.isEmpty() ? "请等待下单群时段自动汇总。" : detail.toString()));
+                    + (detail.isEmpty() ? "当前时段和上个时段都没有已记录的订单。" : detail.toString()));
         }
         return RobotReply.text("已发送 " + sent + " 个导入文件到本单聊。"
                 + (detail.isEmpty() ? "" : "\n" + detail));
