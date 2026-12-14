@@ -291,28 +291,49 @@ public class OrderImportService {
                     ? generateShipFromTexts(current.texts())
                     : generateFromWindow(current.texts());
             if (!files.batch().getLines().isEmpty()) {
-                return new PeriodGeneration(files, current.range(), true);
+                return new PeriodGeneration(attachFileNote(files, current.fileNote()), current.range(), true);
             }
         }
         OrderInboxService.PeriodLoad previous = orderInboxService.loadPreviousPeriodTexts(conversationId);
+        String fileNote = firstFileNote(current.fileNote(), previous.fileNote());
         GeneratedFiles files = shipOnly
                 ? generateShipFromTexts(previous.texts())
                 : generateFromWindow(previous.texts());
         if (files.batch().getLines().isEmpty()) {
             files = new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
-                    files.hasBoutique(), files.hasCold(), "当前时段和上个时段都没有已记录的订单。");
+                    files.hasBoutique(), files.hasCold(),
+                    appendNote("当前时段和上个时段都没有已记录的订单。", fileNote));
         } else if (!shipOnly) {
             files = new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
                     files.hasBoutique(), files.hasCold(),
-                    appendNote(files.summaryMarkdown(), "当前时段没有已记录的订单，已按上个时段生成。"));
+                    appendNote(appendNote(files.summaryMarkdown(), "当前时段没有已记录的订单，已按上个时段生成。"), fileNote));
         } else {
             files = new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
-                    files.hasBoutique(), files.hasCold(), "当前时段没有已记录的订单，已按上个时段生成。");
+                    files.hasBoutique(), files.hasCold(),
+                    appendNote("当前时段没有已记录的订单，已按上个时段生成。", fileNote));
         }
         return new PeriodGeneration(files, previous.range(), false);
     }
 
+    private static GeneratedFiles attachFileNote(GeneratedFiles files, String fileNote) {
+        if (files == null || !StringUtils.hasText(fileNote)) {
+            return files;
+        }
+        return new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
+                files.hasBoutique(), files.hasCold(), appendNote(files.summaryMarkdown(), fileNote));
+    }
+
+    private static String firstFileNote(String current, String previous) {
+        if (StringUtils.hasText(current)) {
+            return current.trim();
+        }
+        return previous == null ? "" : previous.trim();
+    }
+
     private static String appendNote(String summary, String note) {
+        if (!StringUtils.hasText(note)) {
+            return summary == null ? "" : summary;
+        }
         if (!StringUtils.hasText(summary)) {
             return note;
         }

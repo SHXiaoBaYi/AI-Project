@@ -919,12 +919,16 @@ class OrderImportP0Test {
     }
 
     @Test
-    void groupFilePullKeepsCustomerShipSheets() {
+    void groupFilePullKeepsCustomerShipSheets() throws Exception {
         assertFalse(OrderGroupFilePullService.skipGenerated("发货单-202612141530.xlsx"));
         assertFalse(OrderGroupFilePullService.skipGenerated("大客户发货单.xlsx"));
         assertTrue(OrderGroupFilePullService.skipGenerated("ERP-精品门店订单导入表格.xls"));
         assertTrue(OrderGroupFilePullService.skipGenerated("ERP-冷鲜顺丰导入表格.xls"));
         assertTrue(OrderGroupFilePullService.skipGenerated("ERP精品导入-20261214.xls"));
+        assertTrue(OrderGroupFilePullService.missingConvFilePermission(new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree("{\"code\":\"Forbidden.AccessDenied\",\"message\":\"需要 ConvFile.Space.Read\"}")));
+        assertFalse(OrderGroupFilePullService.missingConvFilePermission(new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree("{\"code\":\"invalidParameter\",\"message\":\"用户不在群内\"}")));
     }
 
     @Test

@@ -62,6 +62,10 @@ public class DebaoPopClient {
     private static final int ORDER_PAGE_SIZE = 200;
     /** 订单查询最多翻页数，防止拉全量（5 × 200 = 1000） */
     private static final int MAX_ORDER_PAGES = 5;
+    /** 按单号查询用创建时间，单段不超过接口 31 天限制 */
+    private static final int ORDER_NO_WINDOW_DAYS = 31;
+    /** 按单号最多往前翻的时间段数（31 × 6 ≈ 半年） */
+    private static final int ORDER_NO_WINDOW_COUNT = 6;
     /** 最多查询轨迹的运单号数量 */
     private static final int MAX_WAYBILLS = 20;
     /** 系统商品单页（文档上限 50） */
@@ -141,7 +145,7 @@ public class DebaoPopClient {
 
     /**
      * 按手机号 / 订单号 / 交易单号查物流（机器人跟单话术用）。
-     * 有 orderNo/tradeNo 时优先按单号命中；否则按手机号。
+     * 有单号时按创建时间、只传 orderNo/tradeNo 往前翻约半年；没有单号时按修改时间查近 14 天手机号。
      */
     public OnlineKfDebaoTraceVO traceByKeys(Stored stored, String mobile, String orderNo, String tradeNo) {
         return traceByKeys(stored, mobile, orderNo, tradeNo, null, null, "1", null, false);
@@ -202,27 +206,17 @@ public class DebaoPopClient {
         }
 
         boolean byNo = StringUtils.hasText(orderNo) || StringUtils.hasText(tradeNo);
-        ScanOrders filtered = scanOrders(gateway, clientId, secret, partnerId,
-                beginDate, endDate, timeType, shopId, mobile, orderNo, tradeNo, true);
-        if (filtered.error() != null) {
-            vo.setError(filtered.error());
+        ScanOrders found = byNo
+                ? scanByOrderNo(gateway, clientId, secret, partnerId, shopId, mobile, orderNo, tradeNo)
+                : scanOrders(gateway, clientId, secret, partnerId,
+                beginDate, endDate, timeType, shopId, mobile, orderNo, tradeNo, false);
+        if (found.error() != null) {
+            vo.setError(found.error());
             vo.setElapsedMs(System.currentTimeMillis() - start);
             return vo;
         }
-        java.util.List<JsonNode> matched = filtered.matched();
-        int scanned = filtered.scanned();
-        // 网关常忽略 orderNo，或 SO 落在 tradeNo/平台单号上：带单号未命中时去掉单号条件再翻页本地匹配
-        if (matched.isEmpty() && byNo) {
-            ScanOrders wide = scanOrders(gateway, clientId, secret, partnerId,
-                    beginDate, endDate, timeType, shopId, mobile, orderNo, tradeNo, false);
-            if (wide.error() != null) {
-                vo.setError(wide.error());
-                vo.setElapsedMs(System.currentTimeMillis() - start);
-                return vo;
-            }
-            matched = wide.matched();
-            scanned = wide.scanned();
-        }
+        java.util.List<JsonNode> matched = found.matched();
+        int scanned = found.scanned();
         vo.setScannedOrders(scanned);
         vo.setMatchedOrders(matched.size());
 
@@ -231,8 +225,9 @@ public class DebaoPopClient {
             if (traced >= MAX_WAYBILLS) {
                 break;
             }
-            String logisticsNo = order.path("logisticsNo").asText("");
-            String companyCode = order.path("systemLogisticsCompanyCode").asText("");
+            String[] waybill = waybillOf(order);
+            String logisticsNo = waybill[0];
+            String companyCode = waybill[1];
             if (!StringUtils.hasText(logisticsNo)) {
                 if (!onlyDelivered) {
                     vo.getOrders().add(toOrderTrace(order, null, null));
@@ -245,6 +240,16 @@ public class DebaoPopClient {
             biz.put("systemLogisticsCompanyCode", companyCode);
             CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ROUTE_LIST, biz);
             OnlineKfDebaoTraceVO.OrderTrace trace = toOrderTrace(order, logisticsNo, companyCode);
+            if (StringUtils.hasText(orderNo) && !StringUtils.hasText(trace.getOrderNo())) {
+                trace.setOrderNo(orderNo);
+            }
+            if (!StringUtils.hasText(trace.getGoodsSummary())
+                    && !StringUtils.hasText(trace.getSalesperson())
+                    && !StringUtils.hasText(trace.getSenderName())
+                    && !StringUtils.hasText(trace.getBuyerContact())) {
+                log.info("debao order {} hit without sales/goods/sender/buyer, keys={}",
+                        trace.getOrderNo(), topLevelKeys(order));
+            }
             if (call.error() != null) {
                 trace.setError("路由查询失败：" + call.error());
             } else {
@@ -274,7 +279,75 @@ public class DebaoPopClient {
         return vo;
     }
 
-    private record ScanOrders(java.util.List<JsonNode> matched, int scanned, String error) {
+    private record ScanOrders(java.util.List<JsonNode> matched, int scanned, String error, boolean filterIgnored) {
+    }
+
+    /**
+     * 按单号查订单。
+     * 创建时间（timeType=0）按 31 天一段往前翻；请求里只放 orderNo / tradeNo。
+     * 不能把 SO 同时写成 platformOrderNo，否则网关按并且条件过滤，这一单会被滤掉。
+     * 若网关忽略单号，再在最近 31 天的创建时间、修改时间里翻页本地匹配。
+     */
+    private ScanOrders scanByOrderNo(String gateway, String clientId, String secret, String partnerId,
+                                     Long shopId, String mobile, String orderNo, String tradeNo) {
+        int scanned = 0;
+        LocalDateTime windowEnd = LocalDateTime.now();
+        for (int i = 0; i < ORDER_NO_WINDOW_COUNT; i++) {
+            LocalDateTime windowBegin = windowEnd.minusDays(ORDER_NO_WINDOW_DAYS);
+            ScanOrders filtered = scanOrders(gateway, clientId, secret, partnerId,
+                    windowBegin.format(GATEWAY_TIME), windowEnd.format(GATEWAY_TIME), "0",
+                    shopId, mobile, orderNo, tradeNo, true);
+            if (filtered.error() != null) {
+                return filtered;
+            }
+            scanned += filtered.scanned();
+            if (!filtered.matched().isEmpty()) {
+                return new ScanOrders(filtered.matched(), scanned, null, false);
+            }
+            if (filtered.filterIgnored()) {
+                break;
+            }
+            windowEnd = windowBegin;
+        }
+        LocalDateTime end = LocalDateTime.now();
+        LocalDateTime begin = end.minusDays(ORDER_NO_WINDOW_DAYS);
+        for (String wideType : new String[]{"0", "1"}) {
+            ScanOrders wide = scanOrders(gateway, clientId, secret, partnerId,
+                    begin.format(GATEWAY_TIME), end.format(GATEWAY_TIME), wideType,
+                    shopId, mobile, orderNo, tradeNo, false);
+            if (wide.error() != null) {
+                return wide;
+            }
+            scanned += wide.scanned();
+            if (!wide.matched().isEmpty()) {
+                return new ScanOrders(wide.matched(), scanned, null, false);
+            }
+        }
+        return new ScanOrders(java.util.List.of(), scanned, null, false);
+    }
+
+    /** 订单列表查询体。按单号时只传 orderNo/tradeNo，不把同一单号再写入 platformOrderNo。 */
+    public static Map<String, Object> orderListQuery(int page, String beginDate, String endDate, String timeType,
+                                                     Long shopId, String orderNo, String tradeNo,
+                                                     boolean sendNoFilter) {
+        Map<String, Object> biz = new LinkedHashMap<>();
+        biz.put("pageIndex", page);
+        biz.put("pageSize", ORDER_PAGE_SIZE);
+        biz.put("beginDate", beginDate);
+        biz.put("endDate", endDate);
+        biz.put("timeType", timeType);
+        if (shopId != null) {
+            biz.put("shopId", shopId);
+        }
+        if (sendNoFilter) {
+            if (StringUtils.hasText(orderNo)) {
+                biz.put("orderNo", orderNo.trim());
+            }
+            if (StringUtils.hasText(tradeNo)) {
+                biz.put("tradeNo", tradeNo.trim());
+            }
+        }
+        return biz;
     }
 
     private ScanOrders scanOrders(String gateway, String clientId, String secret, String partnerId,
@@ -283,35 +356,18 @@ public class DebaoPopClient {
         int scanned = 0;
         java.util.List<JsonNode> matched = new java.util.ArrayList<>();
         for (int page = 1; page <= MAX_ORDER_PAGES; page++) {
-            Map<String, Object> biz = new LinkedHashMap<>();
-            biz.put("pageIndex", page);
-            biz.put("pageSize", ORDER_PAGE_SIZE);
-            biz.put("beginDate", beginDate);
-            biz.put("endDate", endDate);
-            biz.put("timeType", timeType);
-            if (shopId != null) {
-                biz.put("shopId", shopId);
-            }
-            if (sendNoFilter) {
-                if (StringUtils.hasText(orderNo)) {
-                    biz.put("orderNo", orderNo);
-                    biz.put("platformOrderNo", orderNo);
-                }
-                if (StringUtils.hasText(tradeNo)) {
-                    biz.put("tradeNo", tradeNo);
-                    biz.put("platformOrderNo", tradeNo);
-                }
-            }
+            Map<String, Object> biz = orderListQuery(page, beginDate, endDate, timeType, shopId,
+                    orderNo, tradeNo, sendNoFilter);
             CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ORDERS_LIST, biz);
             if (call.error() != null) {
-                return new ScanOrders(matched, scanned, "订单查询失败：" + call.error());
+                return new ScanOrders(matched, scanned, "订单查询失败：" + call.error(), false);
             }
             JsonNode root = call.json();
             if (root == null || !root.path("success").asBoolean(false)) {
                 return new ScanOrders(matched, scanned, "订单查询被网关拒绝："
-                        + root.path("msg").asText(root.path("errorCode").asText("未知错误")));
+                        + root.path("msg").asText(root.path("errorCode").asText("未知错误")), false);
             }
-            JsonNode list = root.path("data").path("data");
+            JsonNode list = orderListOf(root);
             if (!list.isArray() || list.isEmpty()) {
                 break;
             }
@@ -321,6 +377,10 @@ public class DebaoPopClient {
                     matched.add(order);
                 }
             }
+            // 带了单号但第一页全是别的订单：网关没按单号过滤，继续翻页也对不上这一单
+            if (sendNoFilter && page == 1 && matched.isEmpty()) {
+                return new ScanOrders(matched, scanned, null, true);
+            }
             int total = root.path("data").path("total").asInt(scanned);
             if (!matched.isEmpty() && sendNoFilter) {
                 break;
@@ -329,7 +389,43 @@ public class DebaoPopClient {
                 break;
             }
         }
-        return new ScanOrders(matched, scanned, null);
+        return new ScanOrders(matched, scanned, null, false);
+    }
+
+    /** 列表节点兼容 data.data / data.list / data 本身是数组。 */
+    private static JsonNode orderListOf(JsonNode root) {
+        JsonNode list = root.path("data").path("data");
+        if (list.isArray()) {
+            return list;
+        }
+        JsonNode alt = root.path("data").path("list");
+        if (alt.isArray()) {
+            return alt;
+        }
+        JsonNode data = root.path("data");
+        return data.isArray() ? data : list;
+    }
+
+    /** 运单号可能在订单头，也可能在 ordersLogistics / logisticsList 里。 */
+    static String[] waybillOf(JsonNode order) {
+        String no = firstOrderText(order, "logisticsNo", "waybillNo", "expressNo", "mailNo");
+        String code = firstOrderText(order, "systemLogisticsCompanyCode", "logisticsCompanyCode", "cpCode");
+        return new String[]{no, code};
+    }
+
+    private static String topLevelKeys(JsonNode order) {
+        if (order == null || !order.isObject()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        var fields = order.fields();
+        while (fields.hasNext()) {
+            if (!sb.isEmpty()) {
+                sb.append(',');
+            }
+            sb.append(fields.next().getKey());
+        }
+        return sb.toString();
     }
 
     public static boolean orderMatches(JsonNode order, String mobile, String orderNo, String tradeNo) {
@@ -540,7 +636,7 @@ public class DebaoPopClient {
         }
     }
 
-    private OnlineKfDebaoTraceVO.OrderTrace toOrderTrace(JsonNode order, String logisticsNo, String companyCode) {
+    static OnlineKfDebaoTraceVO.OrderTrace toOrderTrace(JsonNode order, String logisticsNo, String companyCode) {
         OnlineKfDebaoTraceVO.OrderTrace trace = new OnlineKfDebaoTraceVO.OrderTrace();
         trace.setOrderNo(order.path("orderNo").asText(""));
         trace.setTradeNo(order.path("tradeNo").asText(""));
@@ -559,28 +655,42 @@ public class DebaoPopClient {
                 order.path("shopNick").asText("")));
         trace.setSellerMessage(order.path("sellerMessage").asText(
                 order.path("sellerMemo").asText("")));
-        trace.setSalesperson(firstOrderText(order, "salesManName", "salesmanName", "salesMan", "employeeName"));
+        String remark = trace.getSellerMessage();
+        trace.setSalesperson(firstOrderText(order, "salesManName", "salesmanName", "salesMan", "salesName",
+                "employeeName", "belongSalesman", "sellerName"));
         if (!StringUtils.hasText(trace.getSalesperson())) {
-            trace.setSalesperson(labeled(trace.getSellerMessage(), "营业员", "销售"));
+            trace.setSalesperson(labeled(remark, "营业员", "销售"));
         }
         trace.setSenderName(firstOrderText(order, "sendName", "senderName"));
         if (!StringUtils.hasText(trace.getSenderName())) {
-            trace.setSenderName(labeled(trace.getSellerMessage(), "发货人", "发件人"));
+            trace.setSenderName(labeled(remark, "发货人", "发件人"));
         }
-        trace.setBuyerName(firstOrderText(order, "vipName", "buyerName", "memberName", "buyerNick"));
+        String buyerNick = firstOrderText(order, "buyerNick");
+        trace.setBuyerName(firstOrderText(order, "vipName", "buyerName", "memberName"));
+        if (!StringUtils.hasText(trace.getBuyerName()) && !looksLikeMobile(buyerNick)) {
+            trace.setBuyerName(buyerNick);
+        }
         if (!StringUtils.hasText(trace.getBuyerName())) {
-            trace.setBuyerName(labeled(trace.getSellerMessage(), "下单人"));
+            trace.setBuyerName(labeled(remark, "下单人"));
         }
         trace.setBuyerContact(firstOrderText(order, "vipMobile", "buyerMobile", "buyerPhone",
-                "memberMobile", "memberPhone", "ordererMobile"));
-        if (!StringUtils.hasText(trace.getBuyerContact())) {
-            trace.setBuyerContact(labeled(trace.getSellerMessage(), "下单人联系方式", "下单人电话", "下单手机"));
+                "memberMobile", "memberPhone", "ordererMobile", "vipPhone"));
+        if (!StringUtils.hasText(trace.getBuyerContact()) && looksLikeMobile(buyerNick)) {
+            trace.setBuyerContact(buyerNick);
         }
         if (!StringUtils.hasText(trace.getBuyerContact())) {
-            String vipNo = firstOrderText(order, "vipNo");
-            if (vipNo.matches("1\\d{10}")) {
+            trace.setBuyerContact(labeled(remark, "下单人联系方式", "下单人电话", "下单手机"));
+        }
+        if (!StringUtils.hasText(trace.getBuyerContact())) {
+            String vipNo = firstOrderText(order, "vipNo", "memberNo");
+            if (looksLikeMobile(vipNo)) {
                 trace.setBuyerContact(vipNo);
             }
+        }
+        trace.setFollowerName(firstOrderText(order, "serviceStaffName", "followStaffName", "followName",
+                "customerServiceName", "csName", "afterSaleName", "serviceName"));
+        if (!StringUtils.hasText(trace.getFollowerName())) {
+            trace.setFollowerName(labeled(remark, "客服跟进人", "跟进人", "跟单客服", "客服"));
         }
         trace.setOrderTime(firstOrderText(order, "orderTime", "sourceCreateDate", "sourceCreateTime",
                 "createDate", "payDate", "orderDate"));
@@ -592,14 +702,79 @@ public class DebaoPopClient {
         return trace;
     }
 
+    private static boolean looksLikeMobile(String value) {
+        return value != null && value.trim().matches("1\\d{10}");
+    }
+
+    /** 顶层字段，以及对象字段里的 name / mobile。大小写不敏感，避免漏掉企得宝实际键名。 */
     private static String firstOrderText(JsonNode order, String... keys) {
         if (order == null || keys == null) {
             return "";
         }
         for (String key : keys) {
-            String value = order.path(key).asText("");
-            if (StringUtils.hasText(value) && !"null".equalsIgnoreCase(value.trim())) {
-                return value.trim();
+            String value = textish(findField(order, key));
+            if (StringUtils.hasText(value)) {
+                return value;
+            }
+        }
+        return "";
+    }
+
+    private static JsonNode findField(JsonNode node, String key) {
+        if (node == null || !node.isObject() || !StringUtils.hasText(key)) {
+            return null;
+        }
+        JsonNode direct = node.get(key);
+        if (direct != null && !direct.isNull()) {
+            return direct;
+        }
+        var fields = node.fields();
+        while (fields.hasNext()) {
+            var entry = fields.next();
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(key)) {
+                return entry.getValue();
+            }
+        }
+        fields = node.fields();
+        while (fields.hasNext()) {
+            JsonNode child = fields.next().getValue();
+            if (child != null && child.isObject()) {
+                JsonNode nested = findField(child, key);
+                if (nested != null && !nested.isNull() && !nested.isMissingNode()) {
+                    return nested;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String directText(JsonNode order, String... keys) {
+        if (order == null || keys == null) {
+            return "";
+        }
+        for (String key : keys) {
+            String value = textish(order.get(key));
+            if (StringUtils.hasText(value)) {
+                return value;
+            }
+        }
+        return "";
+    }
+
+    private static String textish(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return "";
+        }
+        if (node.isValueNode()) {
+            String value = node.asText("").trim();
+            return "null".equalsIgnoreCase(value) ? "" : value;
+        }
+        if (node.isObject()) {
+            for (String key : new String[]{"name", "userName", "realName", "staffName", "nick", "mobile", "phone"}) {
+                String value = textish(node.get(key));
+                if (StringUtils.hasText(value)) {
+                    return value;
+                }
             }
         }
         return "";
@@ -620,20 +795,41 @@ public class DebaoPopClient {
         return "";
     }
 
+    private static JsonNode firstArray(JsonNode order, String... keys) {
+        if (order == null || keys == null) {
+            return null;
+        }
+        for (String key : keys) {
+            JsonNode node = findField(order, key);
+            if (node != null && node.isArray() && !node.isEmpty()) {
+                return node;
+            }
+            if (node != null && node.isTextual() && node.asText("").trim().startsWith("[")) {
+                try {
+                    JsonNode parsed = new com.fasterxml.jackson.databind.ObjectMapper().readTree(node.asText());
+                    if (parsed.isArray() && !parsed.isEmpty()) {
+                        return parsed;
+                    }
+                } catch (Exception ignored) {
+                    // 不是 JSON 数组
+                }
+            }
+        }
+        return null;
+    }
+
     private static String extractGoodsSummary(JsonNode order) {
         StringBuilder sb = new StringBuilder();
-        JsonNode details = order.path("orderDetails");
-        if (!details.isArray() || details.isEmpty()) {
-            details = order.path("goodsList");
-        }
-        if (!details.isArray() || details.isEmpty()) {
-            details = order.path("details");
-        }
-        if (details.isArray()) {
+        JsonNode details = firstArray(order, "ordersGoods", "orderGoods", "orderGoodsList",
+                "orderDetails", "goodsList", "goodsInfos", "skuList", "details");
+        if (details != null && details.isArray()) {
             for (JsonNode d : details) {
-                String name = d.path("platformGoodsName").asText(
-                        d.path("goodsName").asText(d.path("shortGoodsName").asText("")));
-                String qty = d.path("num").asText(d.path("quantity").asText(d.path("goodsNum").asText("1")));
+                String name = firstOrderText(d, "platformGoodsName", "goodsName", "goodsTitle",
+                        "skuName", "itemName", "shortGoodsName", "title");
+                String qty = firstOrderText(d, "quantity", "num", "goodsNum", "qty", "goodsQuantity", "buyNum");
+                if (!StringUtils.hasText(qty)) {
+                    qty = "1";
+                }
                 if (!StringUtils.hasText(name)) {
                     continue;
                 }
@@ -645,9 +841,13 @@ public class DebaoPopClient {
             }
         }
         if (sb.isEmpty()) {
-            String fallback = order.path("goodsName").asText(order.path("itemTitle").asText(""));
+            String fallback = directText(order, "platformGoodsName", "goodsName", "goodsTitle", "itemTitle");
             if (StringUtils.hasText(fallback)) {
+                String qty = directText(order, "goodsQuantity", "goodsCount", "quantity");
                 sb.append(fallback);
+                if (StringUtils.hasText(qty)) {
+                    sb.append(' ').append(qty.endsWith("件") ? qty : qty + "件");
+                }
             }
         }
         return sb.toString();

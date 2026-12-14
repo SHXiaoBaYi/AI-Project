@@ -89,6 +89,9 @@ public class OnlineKfDebaoTraceVO {
         @Schema(description = "下单人联系方式")
         private String buyerContact;
 
+        @Schema(description = "客服跟进人")
+        private String followerName;
+
         @Schema(description = "下单时间")
         private String orderTime;
 

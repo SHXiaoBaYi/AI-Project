@@ -509,7 +509,14 @@ public class OrderErpAssistRobotHandler {
             return "这个手机号对应多笔订单。请带上订单号（SO…）再查，避免把不相关的订单一起返回。";
         }
         OnlineKfDebaoTraceVO.OrderTrace hit = pickMatchedOrder(vo, parsed.orderNo());
-        String orderFacts = formatOrderBasic(hit, parsed, vo == null ? "" : vo.getError());
+        if (hit == null) {
+            String error = vo == null ? "" : vo.getError();
+            String reply = isErpCallFailure(error) ? "ERP查询失败：" + error : "ERP查无此订单";
+            logLogistics(staffId, parsed.mobile(), "", "", scene == null ? "" : scene.intent(), reply,
+                    false, error);
+            return reply;
+        }
+        String orderFacts = formatOrderBasic(hit, parsed);
         String traceFacts = formatRoutes(hit);
         String script = wantReply ? customerScript(scene, hit, parsed) : "";
         String intent = scene == null ? "" : scene.intent();
@@ -548,7 +555,7 @@ public class OrderErpAssistRobotHandler {
         if (vo == null || vo.getOrders() == null || vo.getOrders().isEmpty()) {
             return null;
         }
-        if (!StringUtils.hasText(orderNo)) {
+        if (!StringUtils.hasText(orderNo) || vo.getOrders().size() == 1) {
             return vo.getOrders().size() == 1 ? vo.getOrders().get(0) : null;
         }
         String want = orderNo.trim();
@@ -565,8 +572,7 @@ public class OrderErpAssistRobotHandler {
     }
 
     private static String formatOrderBasic(OnlineKfDebaoTraceVO.OrderTrace hit,
-                                           OrderLogisticsUtteranceParser.Parsed parsed,
-                                           String error) {
+                                           OrderLogisticsUtteranceParser.Parsed parsed) {
         StringBuilder sb = new StringBuilder();
         sb.append("订单号：").append(firstNonBlank(
                 hit == null ? "" : hit.getOrderNo(), parsed.orderNo())).append('\n');
@@ -574,15 +580,20 @@ public class OrderErpAssistRobotHandler {
         sb.append("发货人：").append(dash(hit == null ? "" : hit.getSenderName())).append('\n');
         sb.append("下单人：").append(dash(hit == null ? "" : hit.getBuyerName())).append('\n');
         sb.append("下单人联系方式：").append(dash(hit == null ? "" : hit.getBuyerContact())).append('\n');
-        sb.append("客服跟进人：").append(dash(parsed.staffName())).append('\n');
+        sb.append("客服跟进人：").append(dash(firstNonBlank(
+                hit == null ? "" : hit.getFollowerName(), parsed == null ? "" : parsed.staffName()))).append('\n');
         sb.append("下单时间：").append(dash(hit == null ? "" : hit.getOrderTime())).append('\n');
         sb.append("产品及数量：").append(dash(hit == null ? "" : hit.getGoodsSummary()));
-        if (hit == null && StringUtils.hasText(error)) {
-            sb.append("\n查询：").append(error);
-        } else if (hit == null && StringUtils.hasText(parsed.orderNo())) {
-            sb.append("\n查询：没有查到这一单，未附带其他订单。");
-        }
         return sb.toString();
+    }
+
+    /** 网关、凭证、超时才算调用失败；查无订单不要带上这段。 */
+    private static boolean isErpCallFailure(String error) {
+        if (!StringUtils.hasText(error)) {
+            return false;
+        }
+        return error.contains("失败") || error.contains("拒绝") || error.contains("凭证")
+                || error.contains("无法连接") || error.contains("时间");
     }
 
     private static String formatRoutes(OnlineKfDebaoTraceVO.OrderTrace hit) {

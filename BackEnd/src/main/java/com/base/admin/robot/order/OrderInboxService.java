@@ -196,7 +196,10 @@ public class OrderInboxService {
     public record WindowLoad(List<String> texts, LocalDateTime windowStart, String pullNote, boolean pullOk) {
     }
 
-    public record PeriodLoad(List<String> texts, OrderShipPeriod.Range range) {
+    public record PeriodLoad(List<String> texts, OrderShipPeriod.Range range, String fileNote) {
+        public PeriodLoad(List<String> texts, OrderShipPeriod.Range range) {
+            this(texts, range, "");
+        }
     }
 
     /** 当前时刻所在时段内已记录的订单。不在任何时段内时 range 为 null、正文为空。 */
@@ -264,8 +267,8 @@ public class OrderInboxService {
         } catch (Exception ex) {
             log.warn("load period message log failed: {}", ex.getMessage());
         }
-        appendGroupSpaceFiles(chron, conversationId, range.start());
-        return new PeriodLoad(chron, range);
+        String fileNote = appendGroupSpaceFiles(chron, conversationId, range.start());
+        return new PeriodLoad(chron, range, fileNote);
     }
 
     /**
@@ -412,9 +415,10 @@ public class OrderInboxService {
      * 发货单文件无法和 @ 放在同一条消息里，机器人回调收不到。
      * 已建档的群在出表窗口从群文件空间补读，单聊会话跳过。
      */
-    private void appendGroupSpaceFiles(List<String> chron, String conversationId, LocalDateTime start) {
+    /** @return 读群文件失败时的说明；成功或没有群档案时为空 */
+    private String appendGroupSpaceFiles(List<String> chron, String conversationId, LocalDateTime start) {
         if (groupFilePullService == null || jdbc == null || !StringUtils.hasText(conversationId) || start == null) {
-            return;
+            return "";
         }
         try {
             Integer groups = jdbc.queryForObject("""
@@ -422,7 +426,7 @@ public class OrderInboxService {
                      WHERE open_conversation_id = ? AND is_active = 1
                     """, Integer.class, conversationId.trim());
             if (groups == null || groups == 0) {
-                return;
+                return "";
             }
             OrderGroupFilePullService.FilePull files = groupFilePullService.pullWindowFiles(conversationId.trim(), start);
             int added = 0;
@@ -435,13 +439,19 @@ public class OrderInboxService {
                     }
                 }
             }
+            if (!files.ok()) {
+                log.warn("group ship sheets cid={} note={}", conversationId, files.note());
+                return files.note() == null ? "" : files.note();
+            }
             if (added == 0 && StringUtils.hasText(files.note())) {
                 log.info("group ship sheets cid={} added=0 note={}", conversationId, files.note());
             } else if (added > 0) {
                 log.info("group ship sheets cid={} added={}", conversationId, added);
             }
+            return "";
         } catch (Exception ex) {
             log.warn("pull group space files failed cid={}: {}", conversationId, ex.getMessage());
+            return "读取群发货单失败：" + ex.getMessage();
         }
     }
 

@@ -45,6 +45,8 @@ public class OrderGroupFilePullService {
 
     private final DingTalkAppService dingTalkAppService;
     private final DingTalkProperties dingTalkProperties;
+    private final OrderShipRobotService shipRobotService;
+    private final OrderErpRobotService erpRobotService;
     private final ObjectMapper objectMapper;
     private final JdbcTemplate jdbc;
     private final OrderFileContentParser fileParser;
@@ -70,14 +72,14 @@ public class OrderGroupFilePullService {
         if (!StringUtils.hasText(openConversationId)) {
             return new LatestErpFiles(null, null);
         }
-        DingTalkAppService.Credential cred = credential();
+        DingTalkAppService.Credential cred = xiaolingTongCredential();
         if (cred == null) {
             return new LatestErpFiles(null, null);
         }
         try {
             String token = accessToken(cred);
             LocalDateTime start = generatedAt == null ? LocalDateTime.now().minusDays(2) : generatedAt.minusMinutes(1);
-            List<String> operators = operatorUnionIds(token, openConversationId, start);
+            List<String> operators = operatorUnionIds(cred, openConversationId, start);
             String spaceId = "";
             String unionId = "";
             for (String candidate : operators) {
@@ -164,24 +166,28 @@ public class OrderGroupFilePullService {
         if (!StringUtils.hasText(openConversationId) || windowStart == null) {
             return new FilePull(List.of(), "", true);
         }
-        DingTalkAppService.Credential cred = credential();
+        DingTalkAppService.Credential cred = xiaolingTongCredential();
         if (cred == null) {
-            return new FilePull(List.of(), "钉钉应用未配置，无法读取群文件", false);
+            return new FilePull(List.of(),
+                    "读不到下单群发货单：群文件只用小灵通的权限，小灵通应用未配置。ERP 订单助手不在群里，不能用它的凭证。",
+                    false);
         }
         try {
             String token = accessToken(cred);
-            List<String> operators = operatorUnionIds(token, openConversationId, windowStart);
+            List<String> operators = operatorUnionIds(cred, openConversationId, windowStart);
             if (operators.isEmpty()) {
                 return new FilePull(List.of(), "没有可用于读取群文件的成员 unionId", false);
             }
             String spaceId = "";
             String unionId = "";
             String lastError = "";
+            boolean appDenied = false;
             for (String candidate : operators) {
                 SpaceQuery space = querySpace(token, candidate, openConversationId.trim());
                 if (space.missingPermission()) {
-                    log.info("skip group files: ConvFile.Space.Read not granted cid={}", openConversationId);
-                    return new FilePull(List.of(), "", true);
+                    appDenied = true;
+                    lastError = space.error();
+                    break;
                 }
                 if (space.ok()) {
                     spaceId = space.spaceId();
@@ -191,6 +197,11 @@ public class OrderGroupFilePullService {
                 lastError = space.error();
             }
             if (!StringUtils.hasText(spaceId)) {
+                if (appDenied) {
+                    log.info("group files denied on 小灵通 token cid={} {}", openConversationId, lastError);
+                    return new FilePull(List.of(),
+                            "小灵通应用读群文件被拒绝：" + lastError, false);
+                }
                 return new FilePull(List.of(), "读取群文件空间失败：" + lastError, false);
             }
             List<GroupFile> files = listWindowFiles(token, spaceId, unionId, windowStart);
@@ -220,8 +231,8 @@ public class OrderGroupFilePullService {
             String msg = ex.getMessage() == null ? "" : ex.getMessage();
             String lower = msg.toLowerCase();
             if (lower.contains("convfile.space.read") || lower.contains("群文件空间读权限")) {
-                log.info("skip group files: ConvFile.Space.Read not granted cid={}", openConversationId);
-                return new FilePull(List.of(), "", true);
+                log.info("group files denied on 小灵通 token cid={}", openConversationId);
+                return new FilePull(List.of(), "小灵通应用未开通群文件读取权限，读不到下单群发货单", false);
             }
             log.warn("pull group files failed cid={}: {}", openConversationId, msg);
             return new FilePull(List.of(), "读取群文件异常：" + msg, false);
@@ -242,8 +253,26 @@ public class OrderGroupFilePullService {
         return fileParser.parseToOrderTexts(fileName, bytes);
     }
 
-    private List<String> operatorUnionIds(String token, String conversationId, LocalDateTime windowStart) {
+    private List<String> operatorUnionIds(DingTalkAppService.Credential cred, String conversationId,
+                                          LocalDateTime windowStart) {
         Set<String> ids = new LinkedHashSet<>();
+        try {
+            List<String> staffIds = jdbc.query("""
+                    SELECT DISTINCT staff_id FROM robot_order_group_msg
+                     WHERE open_conversation_id = ? AND staff_id <> '' AND create_time >= ?
+                     ORDER BY staff_id
+                     LIMIT 20
+                    """, (rs, i) -> rs.getString(1), conversationId, java.sql.Timestamp.valueOf(windowStart.minusDays(7)));
+            String oldToken = oldAccessToken(cred);
+            for (String staffId : staffIds) {
+                String unionId = unionIdOf(oldToken, staffId);
+                if (StringUtils.hasText(unionId)) {
+                    ids.add(unionId);
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("resolve sender unionId failed: {}", ex.getMessage());
+        }
         if (StringUtils.hasText(properties.getGroupFileOperatorUnionId())) {
             ids.add(properties.getGroupFileOperatorUnionId().trim());
         }
@@ -256,23 +285,6 @@ public class OrderGroupFilePullService {
             ids.addAll(stored);
         } catch (Exception ex) {
             log.debug("load stored unionId failed: {}", ex.getMessage());
-        }
-        try {
-            List<String> staffIds = jdbc.query("""
-                    SELECT DISTINCT staff_id FROM robot_order_group_msg
-                     WHERE open_conversation_id = ? AND staff_id <> '' AND create_time >= ?
-                     ORDER BY staff_id
-                     LIMIT 20
-                    """, (rs, i) -> rs.getString(1), conversationId, java.sql.Timestamp.valueOf(windowStart.minusDays(7)));
-            String oldToken = oldAccessToken();
-            for (String staffId : staffIds) {
-                String unionId = unionIdOf(oldToken, staffId);
-                if (StringUtils.hasText(unionId)) {
-                    ids.add(unionId);
-                }
-            }
-        } catch (Exception ex) {
-            log.debug("resolve sender unionId failed: {}", ex.getMessage());
         }
         return new ArrayList<>(ids);
     }
@@ -299,7 +311,10 @@ public class OrderGroupFilePullService {
         return new SpaceQuery(spaceId, "", false);
     }
 
-    /** 应用未开通 ConvFile.Space.Read 时，群文件能力直接跳过。 */
+    /**
+     * 只有访问凭证所属应用没开通 ConvFile.Space.Read 才算应用级拒绝。
+     * 某个 unionId 不在群里要换下一个群成员，不能因此放弃整段读取。
+     */
     static boolean missingConvFilePermission(JsonNode json) {
         if (json == null) {
             return false;
@@ -308,16 +323,7 @@ public class OrderGroupFilePullService {
                 + json.path("message").asText("") + " "
                 + json.path("errmsg").asText("") + " "
                 + json.toString()).toLowerCase();
-        if (text.contains("convfile.space.read") || text.contains("群文件空间读权限")) {
-            return true;
-        }
-        boolean denied = text.contains("accesstokenpermissiondenied")
-                || text.contains("permissiondenied")
-                || text.contains("forbidden.accessdenied")
-                || text.contains("没有权限")
-                || text.contains("尚未开通")
-                || text.contains("未开通");
-        return denied && (text.contains("convfile") || text.contains("space.read") || text.contains("权限"));
+        return text.contains("convfile.space.read") || text.contains("群文件空间读权限");
     }
 
     private record GroupFile(String id, String name, String createTime, long size) {
@@ -493,8 +499,7 @@ public class OrderGroupFilePullService {
         return token;
     }
 
-    private String oldAccessToken() throws Exception {
-        DingTalkAppService.Credential cred = credential();
+    private String oldAccessToken(DingTalkAppService.Credential cred) throws Exception {
         if (cred == null) {
             return "";
         }
@@ -531,18 +536,26 @@ public class OrderGroupFilePullService {
         }
     }
 
-    private DingTalkAppService.Credential credential() {
+    /**
+     * 群文件空间固定用小灵通（钉钉主应用）的凭证。
+     * ERP 订单助手不在下单群，也没有群文件读取权限，不能拿当前会话的机器人身份去查。
+     */
+    private DingTalkAppService.Credential xiaolingTongCredential() {
         DingTalkAppService.Credential stored = dingTalkAppService.credential();
-        if (stored != null) {
-            return stored;
-        }
-        if (dingTalkProperties.isEnabled()
+        if (stored == null && dingTalkProperties.isEnabled()
                 && StringUtils.hasText(dingTalkProperties.getClientId())
                 && StringUtils.hasText(dingTalkProperties.getClientSecret())) {
-            return new DingTalkAppService.Credential(
+            stored = new DingTalkAppService.Credential(
                     dingTalkProperties.getClientId().trim(), dingTalkProperties.getClientSecret().trim());
         }
-        return null;
+        if (stored == null || !StringUtils.hasText(stored.clientId())) {
+            return null;
+        }
+        if (erpRobotService.isErpRobot(stored.clientId()) || shipRobotService.isShipRobot(stored.clientId())) {
+            log.warn("群文件拒绝使用 ERP/发货单机器人凭证 clientId={}", stored.clientId());
+            return null;
+        }
+        return stored;
     }
 
     private static String enc(String value) {
