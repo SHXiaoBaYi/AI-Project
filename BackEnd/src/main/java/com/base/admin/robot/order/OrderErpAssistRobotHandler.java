@@ -57,6 +57,10 @@ public class OrderErpAssistRobotHandler {
             sessionService.clear(session.sessionKey());
             return RobotReply.text("已退出。");
         }
+        if (isCapabilityQuestion(t)) {
+            sessionService.clear(session.sessionKey());
+            return capabilityReply();
+        }
         if (RobotProductRules.STATE_WAIT_ERP_GROUP.equals(session.state())) {
             return onGroupPicked(session, t, staffId);
         }
@@ -93,14 +97,32 @@ public class OrderErpAssistRobotHandler {
             return traceWithReply(staffId, t, t.contains("话术") || t.contains("回客户")
                     || OrderLogisticsUtteranceParser.looksLikeLogisticsUtterance(t));
         }
+        return capabilityReply();
+    }
+
+    public static boolean isCapabilityQuestion(String text) {
+        String t = text == null ? "" : text.replaceAll("\\s+", "");
+        if (!StringUtils.hasText(t)) {
+            return false;
+        }
+        String lower = t.toLowerCase();
+        return "帮助".equals(t) || "菜单".equals(t) || "help".equals(lower)
+                || t.contains("你能做") || t.contains("你会什么") || t.contains("你会啥") || t.contains("你会做")
+                || t.contains("能干啥") || t.contains("能做什么")
+                || t.contains("做什么") || t.contains("做啥") || t.contains("什么功能") || t.contains("哪些功能")
+                || t.contains("怎么用") || t.contains("有啥用");
+    }
+
+    private static RobotReply capabilityReply() {
         return RobotReply.text("""
-                我是 ERP 订单助手。下载 ERP、订单快照、产品汇总会列出已有订单消息的下单群供选择，也可回复「全部」。
-                1）下载ERP — 导入表文件
-                2）一天汇总 / 产品汇总 — 聊天里直接看产品维竖图，并附 Excel
-                3）时段汇总 — 上一时段产品维竖图
-                4）订单快照 — 聊天里直接看的图片（同收货人合并）
+                我是 ERP 订单助手。可以说：
+                1）下载ERP — 列出有订单的下单群，选一个或「全部」后发导入表
+                2）一天汇总 / 产品汇总 — 选群后在聊天里直接看产品维竖图，并附 Excel
+                3）时段汇总 — 选群后看上一时段产品维竖图
+                4）订单快照 — 选群后在聊天里直接看图片
                 5）查物流 13800138000 — 按手机号查轨迹
-                6）直接粘贴跟单话术（含 SO 订单号）— 识别字段、查企得宝，并映射四类 AI 对客话术""");
+                6）直接粘贴跟单话术（含 SO 订单号）— 查企得宝并给对客话术
+                选群时请回复序号、群名或「全部」。对不上的名字不会代选。""");
     }
 
     private RobotReply askGroup(RobotSessionService.Session session, String action, boolean daily,
@@ -186,14 +208,14 @@ public class OrderErpAssistRobotHandler {
             if (!StringUtils.hasText(title)) {
                 continue;
             }
-            if (title.equals(t) || (t.length() >= 2 && (title.contains(t) || t.contains(title)))) {
+            if (title.equals(t) || (t.length() >= 2 && title.contains(t))) {
                 if (hit >= 0) {
                     return -2;
                 }
                 hit = i;
             }
         }
-        return hit;
+        return hit >= 0 ? hit : -2;
     }
 
     private static String groupMenu(String action, boolean daily, List<String> titles) {

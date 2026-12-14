@@ -59,6 +59,11 @@ public class OrderImportRobotHandler {
 
         boolean export = "export".equals(utteranceType) || isTriggerOnly(t) || "prompt".equals(utteranceType);
         if (!export) {
+            if (shipChat && orderImportService.looksLikeOrderText(t)
+                    && !OrderWindowMerger.isCorrectionMessage(t)) {
+                sessionService.clear(session.sessionKey());
+                return replyShipCopy(conversationId, staffId, t);
+            }
             if (StringUtils.hasText(conversationId)) {
                 String corrected = orderInboxService.tryCorrect(conversationId, staffId, t);
                 if (corrected != null) {
@@ -142,7 +147,7 @@ public class OrderImportRobotHandler {
 
     /** 补全后把可复制正文回给发货单单聊，并记下补全结果。 */
     private RobotReply replyShipCopy(String conversationId, String staffId, String text) {
-        OrderImportService.ShipCopy copy = orderImportService.completeForCopy(text);
+        OrderImportService.ShipCopy copy = orderImportService.completeMessages(java.util.List.of(text));
         if (StringUtils.hasText(conversationId) && StringUtils.hasText(copy.orderText())) {
             orderInboxService.collect(conversationId, staffId, copy.orderText());
             structuredStoreService.saveRawAndLines("SHIP", "ship_dm", "1",

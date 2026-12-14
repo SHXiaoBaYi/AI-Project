@@ -354,6 +354,10 @@ class OrderImportP0Test {
         assertEquals(1, OrderErpAssistRobotHandler.pickGroupChoice("门店下单群", titles));
         assertEquals(-2, OrderErpAssistRobotHandler.pickGroupChoice("3", titles));
         assertEquals(-2, OrderErpAssistRobotHandler.pickGroupChoice("下单", titles));
+        assertEquals(-2, OrderErpAssistRobotHandler.pickGroupChoice("不存在", titles));
+        assertEquals(-2, OrderErpAssistRobotHandler.pickGroupChoice("随便说一个", titles));
+        assertTrue(OrderErpAssistRobotHandler.isCapabilityQuestion("你能做啥"));
+        assertTrue(OrderErpAssistRobotHandler.isCapabilityQuestion("你能做什么"));
     }
 
     @Test
@@ -371,6 +375,25 @@ class OrderImportP0Test {
         assertTrue(copy.orderText().startsWith("发件人："));
         assertTrue(copy.reply().contains("可直接复制以上内容到下单群"));
         assertFalse(copy.orderText().contains("可直接复制"));
+
+        String two = """
+                发件人：张三13800000000
+                收件人1：李四13900000000
+                地址：上海市拱极路88号
+                产品：
+                全羊 1件
+
+                发件人：王五13700000000
+                收件人1：赵六13600000000
+                地址：上海市拱极路99号
+                产品：
+                全羊 2件
+                """;
+        OrderImportService.ShipCopy many = newService().completeMessages(List.of(two));
+        assertTrue(many.orderText().contains("李四"));
+        assertTrue(many.orderText().contains("赵六"));
+        assertTrue(many.reply().contains("共 2 笔"));
+        assertEquals(2, many.orderText().split("发件人：").length - 1);
     }
 
     @Test

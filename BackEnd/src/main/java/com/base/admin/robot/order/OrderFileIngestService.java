@@ -30,6 +30,15 @@ public class OrderFileIngestService {
 
     public IngestResult ingest(String conversationId, String msgId, String staffId, String senderNick,
                                String downloadCode, String fileName, String robotCode, Long createAt) {
+        return ingest(conversationId, msgId, staffId, senderNick, downloadCode, fileName, robotCode, createAt, true);
+    }
+
+    /**
+     * @param storeParsed 发货单单聊改为补全后再入库，这里只解析不落原文
+     */
+    public IngestResult ingest(String conversationId, String msgId, String staffId, String senderNick,
+                               String downloadCode, String fileName, String robotCode, Long createAt,
+                               boolean storeParsed) {
         OrderDingTalkFileClient.Download downloaded = fileClient.download(downloadCode, robotCode);
         if (!downloaded.ok()) {
             return new IngestResult(0, downloaded.error());
@@ -58,9 +67,11 @@ public class OrderFileIngestService {
                 continue;
             }
             String id = (StringUtils.hasText(msgId) ? msgId.trim() : "file") + "-" + i;
-            groupMessageStore.remember(conversationId, id, staffId, nick, senderType, text, createAt);
-            // 文件里解析出的块一律入库，供上一段 A/B 出表（不要求正文再命中话术规则）
-            orderInboxService.collectParsed(conversationId, staffId, text);
+            if (storeParsed) {
+                groupMessageStore.remember(conversationId, id, staffId, nick, senderType, text, createAt);
+                // 文件里解析出的块一律入库，供上一段 A/B 出表（不要求正文再命中话术规则）
+                orderInboxService.collectParsed(conversationId, staffId, text);
+            }
             n++;
         }
         log.info("ingested order file cid={} name={} blocks={}", conversationId, fileName, n);

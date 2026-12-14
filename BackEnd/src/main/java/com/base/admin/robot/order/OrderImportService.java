@@ -56,7 +56,61 @@ public class OrderImportService {
      * 发货单单聊：补全地址和标准品名后，回一段可直接复制到下单群的订单文字。
      * orderText 只含订单正文；reply 在正文后附一句能不能直接贴。
      */
-    public record ShipCopy(String orderText, String reply) {
+    public record ShipCopy(String orderText, String reply, List<String> issues) {
+        public ShipCopy(String orderText, String reply) {
+            this(orderText, reply, List.of());
+        }
+    }
+
+    /** 一条消息里可能有多笔订单（多个发件人，或多张图）。逐笔补全后合成一段可复制正文。 */
+    public ShipCopy completeMessages(List<String> rawTexts) {
+        List<String> orders = new ArrayList<>();
+        List<String> issues = new ArrayList<>();
+        if (rawTexts != null) {
+            for (String raw : rawTexts) {
+                if (!StringUtils.hasText(raw)) {
+                    continue;
+                }
+                List<String> blocks = OrderFileContentParser.splitBlocks(raw);
+                if (blocks.isEmpty()) {
+                    blocks = List.of(raw.trim());
+                }
+                for (String block : blocks) {
+                    if (!StringUtils.hasText(block)) {
+                        continue;
+                    }
+                    ShipCopy one = completeForCopy(block);
+                    if (!StringUtils.hasText(one.orderText())) {
+                        continue;
+                    }
+                    orders.add(one.orderText());
+                    if (one.issues() != null) {
+                        issues.addAll(one.issues());
+                    }
+                }
+            }
+        }
+        if (orders.isEmpty()) {
+            return new ShipCopy("", "没识别出订单。请按「收件人、地址、产品」再发一次，或发清晰的订单截图。");
+        }
+        String orderText = String.join("\n\n", orders);
+        StringBuilder reply = new StringBuilder(orderText);
+        if (issues.isEmpty()) {
+            reply.append("\n\n产品和地址已齐，可直接复制以上内容到下单群。");
+            if (orders.size() > 1) {
+                reply.append("共 ").append(orders.size()).append(" 笔。");
+            }
+        } else {
+            reply.append("\n\n以上是已补全的订单");
+            if (orders.size() > 1) {
+                reply.append("（共 ").append(orders.size()).append(" 笔）");
+            }
+            reply.append("。还缺这些，补上后再复制到下单群：");
+            for (String issue : issues) {
+                reply.append("\n- ").append(issue);
+            }
+        }
+        return new ShipCopy(orderText, reply.toString().trim(), issues);
     }
 
     public ShipCopy completeForCopy(String text) {
@@ -88,17 +142,17 @@ public class OrderImportService {
         }
         StringBuilder reply = new StringBuilder(orderText);
         if (issues.isEmpty()) {
-            reply.append("\n\n可直接复制以上内容到下单群。");
+            reply.append("\n\n产品和地址已齐，可直接复制以上内容到下单群。");
             if (catalogSoftFail(batch)) {
                 reply.append("品名暂按原文，商品库暂时没连上。");
             }
         } else {
-            reply.append("\n\n先改完再复制到下单群：");
+            reply.append("\n\n以上是已补全的订单。还缺这些，补上后再复制到下单群：");
             for (String issue : issues) {
                 reply.append("\n- ").append(issue);
             }
         }
-        return new ShipCopy(orderText, reply.toString().trim());
+        return new ShipCopy(orderText, reply.toString().trim(), issues);
     }
 
     private static boolean catalogSoftFail(OrderBatch batch) {

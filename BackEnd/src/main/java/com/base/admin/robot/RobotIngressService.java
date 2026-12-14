@@ -108,11 +108,13 @@ public class RobotIngressService {
                 || (agent == RobotAgentCode.COLLECT && "2".equals(conversationType));
         boolean mentionedEarly = "2".equals(conversationType) && isMentioned(message, text);
         boolean orderGroupFile = orderGroup && "2".equals(conversationType);
+        boolean shipPrivateEarly = shipRobot && "1".equals(conversationType);
         if (recordOrders && fileRef != null && StringUtils.hasText(conversationId)
                 && (!"2".equals(conversationType) || mentionedEarly || orderGroupFile)) {
             OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
                     conversationId, message.getMsgId(), staffId, blank(message.getSenderNick()),
-                    fileRef.downloadCode(), fileRef.fileName(), robotCode, message.getCreateAt());
+                    fileRef.downloadCode(), fileRef.fileName(), robotCode, message.getCreateAt(),
+                    !shipPrivateEarly);
             fileBlocks = ingested.blocks();
             fileError = ingested.error() == null ? "" : ingested.error();
             if (ingested.texts() != null) {
@@ -133,7 +135,8 @@ public class RobotIngressService {
             String picMsgId = (message.getMsgId() == null ? "pic" : message.getMsgId()) + "-img" + i;
             OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
                     conversationId, picMsgId, staffId, blank(message.getSenderNick()),
-                    pic.downloadCode(), pic.fileName(), robotCode, message.getCreateAt());
+                    pic.downloadCode(), pic.fileName(), robotCode, message.getCreateAt(),
+                    !shipPrivateEarly);
             fileBlocks += ingested.blocks();
             if (ingested.texts() != null) {
                 parsedFileTexts.addAll(ingested.texts());
@@ -217,8 +220,8 @@ public class RobotIngressService {
                     return;
                 }
                 if (fileBlocks > 0) {
-                    if (shipRobot && "1".equals(conversationType) && !parsedFileTexts.isEmpty()) {
-                        assistant.replyPlain(webhook, shipFileCopyReply(parsedFileTexts));
+                    if (shipPrivateEarly && !parsedFileTexts.isEmpty()) {
+                        replyShipCompleted(assistant, webhook, conversationId, staffId, conversationType, parsedFileTexts);
                     } else {
                         assistant.replyPlain(webhook, fileRecordedReply(conversationType, shipRobot, shipOwnsGroupImport));
                     }
@@ -282,6 +285,18 @@ public class RobotIngressService {
             return;
         }
 
+        if (shipPrivateEarly && StringUtils.hasText(conversationId)
+                && (!parsedFileTexts.isEmpty()
+                || (orderImportService.looksLikeOrderText(text)
+                && !OrderWindowMerger.isCorrectionMessage(text)))) {
+            java.util.List<String> parts = new java.util.ArrayList<>(parsedFileTexts);
+            if (orderImportService.looksLikeOrderText(text) && !OrderWindowMerger.isCorrectionMessage(text)) {
+                parts.add(text.trim());
+            }
+            replyShipCompleted(assistant, webhook, conversationId, staffId, conversationType, parts);
+            return;
+        }
+
         String finalType = conversationType;
         String finalText = text.trim();
         String finalWebhook = webhook;
@@ -334,26 +349,19 @@ public class RobotIngressService {
                 || OrderImportRobotHandler.isTriggerOnly(text);
     }
 
-    /** 发货单单聊文件：补全后把可复制正文回给业务。文件解析块已入库，这里只负责回复。 */
-    private String shipFileCopyReply(java.util.List<String> texts) {
-        StringBuilder sb = new StringBuilder();
-        for (String text : texts) {
-            if (!StringUtils.hasText(text)) {
-                continue;
-            }
-            OrderImportService.ShipCopy copy = orderImportService.completeForCopy(text);
-            if (!StringUtils.hasText(copy.reply())) {
-                continue;
-            }
-            if (sb.length() > 0) {
-                sb.append("\n\n");
-            }
-            sb.append(copy.reply());
+    /** 发货单单聊：图片或文字都先解析，再补全，回可复制到下单群的正文。一条消息可含多笔。 */
+    private void replyShipCompleted(DingTalkRobotAssistantService assistant, String webhook,
+                                    String conversationId, String staffId, String conversationType,
+                                    java.util.List<String> rawTexts) {
+        OrderImportService.ShipCopy copy = orderImportService.completeMessages(rawTexts);
+        if (StringUtils.hasText(copy.orderText())) {
+            orderInboxService.collect(conversationId, staffId, copy.orderText());
+            orderStructuredStoreService.saveRawAndLines("SHIP", "ship_dm", conversationType,
+                    conversationId, staffId, "", "TEXT", "", copy.orderText(), true);
         }
-        if (sb.length() == 0) {
-            return "文件里没识别出订单。请按「收件人、地址、产品」再发一次。";
-        }
-        return sb.toString();
+        assistant.replyPlain(webhook, copy.reply());
+        messageLogService.logOut(staffId, conversationId, conversationType, "",
+                copy.reply(), true, "");
     }
 
     private static String fileRecordedReply(String conversationType, boolean shipRobot, boolean shipOwnsGroupImport) {
@@ -415,6 +423,25 @@ public class RobotIngressService {
             }
         }
 
+        // 发货单单聊里的完整订单是新单：核对产品/地址并回补全正文，不走改单。
+        if (shipPrivate
+                && orderImportService.looksLikeOrderText(text)
+                && !OrderWindowMerger.isCorrectionMessage(text)
+                && intentRouter.isIntentEnabled(RobotProductRules.INTENT_ORDER_IMPORT)
+                && StringUtils.hasText(conversationId)) {
+            OrderImportService.ShipCopy copy = orderImportService.completeMessages(java.util.List.of(text));
+            if (StringUtils.hasText(copy.orderText())) {
+                orderInboxService.collect(conversationId, staffId, copy.orderText());
+                orderStructuredStoreService.saveRawAndLines("SHIP", "ship_dm", conversationType,
+                        conversationId, staffId, "", "TEXT", "", copy.orderText(), true);
+            }
+            sessionService.appendTurn(session.sessionKey(), "user", text, RobotProductRules.INTENT_ORDER_IMPORT);
+            RobotReply collected = RobotReply.text(copy.reply());
+            sessionService.appendTurn(session.sessionKey(), "assistant",
+                    collected.markdown() == null ? "" : collected.markdown(), RobotProductRules.INTENT_ORDER_IMPORT);
+            return collected;
+        }
+
         if ((shipPrivate || groupImportRobot)
                 && intentRouter.isIntentEnabled(RobotProductRules.INTENT_ORDER_IMPORT)
                 && StringUtils.hasText(conversationId)) {
@@ -438,7 +465,7 @@ public class RobotIngressService {
             boolean correction = OrderWindowMerger.isCorrectionMessage(text)
                     || OrderWindowMerger.looksLikeCorrection(text);
             if (shipPrivate && !correction && orderImportService.looksLikeOrderText(text)) {
-                OrderImportService.ShipCopy copy = orderImportService.completeForCopy(text);
+                OrderImportService.ShipCopy copy = orderImportService.completeMessages(java.util.List.of(text));
                 if (StringUtils.hasText(copy.orderText())) {
                     orderInboxService.collect(conversationId, staffId, copy.orderText());
                     orderStructuredStoreService.saveRawAndLines("SHIP", "ship_dm", conversationType,
@@ -572,6 +599,9 @@ public class RobotIngressService {
     /** 选群过程中又说了新指令，则重新开始，不把「下载ERP」当成群名。 */
     private static boolean isFreshErpAssistCommand(String text) {
         String t = text == null ? "" : text;
+        if (OrderErpAssistRobotHandler.isCapabilityQuestion(t)) {
+            return true;
+        }
         return t.contains("下载") || t.contains("导入表") || t.contains("订单快照")
                 || t.contains("产品汇总") || t.contains("产品维") || t.contains("一天汇总")
                 || t.contains("时段汇总") || t.contains("日汇总") || t.contains("全天汇总")
@@ -615,10 +645,17 @@ public class RobotIngressService {
         if (t.contains("快照") && !t.contains("产品")) {
             return RobotProductRules.INTENT_ORDER_ERP_SNAPSHOT;
         }
-        if (t.contains("下载") || t.contains("导入表") || t.contains("ERP")) {
+        if (OrderErpAssistRobotHandler.isCapabilityQuestion(t)) {
+            return RobotProductRules.INTENT_HELP;
+        }
+        if (t.contains("下载") || t.contains("导入表") || t.contains("ERP表") || "ERP".equals(compact)
+                || compact.equalsIgnoreCase("下载ERP")) {
             return RobotProductRules.INTENT_ORDER_ERP_DOWNLOAD;
         }
-        return isErpAssistIntent(fallback) ? fallback : RobotProductRules.INTENT_ORDER_ERP_DOWNLOAD;
+        if (isErpAssistIntent(fallback) && !RobotProductRules.INTENT_ORDER_ERP_DOWNLOAD.equals(fallback)) {
+            return fallback;
+        }
+        return RobotProductRules.INTENT_HELP;
     }
 
     private static String firstSample(String samples) {
