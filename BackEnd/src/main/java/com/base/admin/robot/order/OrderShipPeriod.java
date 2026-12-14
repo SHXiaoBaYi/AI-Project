@@ -14,16 +14,40 @@ import java.util.List;
 /**
  * 单聊生成发货单时，取当前时刻的上一个配置时间段。
  * 时段结束时刻不含在本段内，23:59 含在该段内。
+ * <p>
+ * 业务日（一天汇总）：D 14:00（含）～ D+1 14:00（不含）= A 下午（14:00–20:00）+ B 上午（20:00–次日14:00）。
  */
 public final class OrderShipPeriod {
 
     private static final DateTimeFormatter HM = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter LABEL = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    /** 业务日切换点：与默认 A 开始 / B 结束一致。 */
+    public static final LocalTime BUSINESS_DAY_EDGE = LocalTime.of(14, 0);
 
     private OrderShipPeriod() {
     }
 
     public record Range(LocalDateTime start, LocalDateTime endExclusive, String code, String label) {
+    }
+
+    /**
+     * 当前时刻所属业务日 D：&lt;14:00 仍属昨日业务日；≥14:00 属今日业务日。
+     */
+    public static LocalDate businessDayOf(LocalDateTime now) {
+        LocalDateTime at = now == null ? LocalDateTime.now() : now;
+        if (at.toLocalTime().isBefore(BUSINESS_DAY_EDGE)) {
+            return at.toLocalDate().minusDays(1);
+        }
+        return at.toLocalDate();
+    }
+
+    /** 业务日 D 的窗口：[D 14:00, D+1 14:00)。 */
+    public static Range businessDayRange(LocalDate businessDay) {
+        LocalDate d = businessDay == null ? businessDayOf(LocalDateTime.now()) : businessDay;
+        LocalDateTime start = d.atTime(BUSINESS_DAY_EDGE);
+        LocalDateTime endExclusive = d.plusDays(1).atTime(BUSINESS_DAY_EDGE);
+        String label = "DAY " + LABEL.format(start) + " 至 " + BUSINESS_DAY_EDGE.format(HM);
+        return new Range(start, endExclusive, "DAY", label);
     }
 
     public static Range previous(LocalDateTime now, List<RobotOrderTradePeriodVO> periods) {
@@ -33,8 +57,11 @@ public final class OrderShipPeriod {
         Slot previous;
         LocalDate day;
         if (current > 0) {
+            Slot cur = slots.get(current);
             previous = slots.get(current - 1);
-            day = at.toLocalDate();
+            day = cur.crossesMidnight() && at.toLocalTime().isBefore(cur.end())
+                    ? at.toLocalDate().minusDays(1)
+                    : at.toLocalDate();
         } else if (current == 0) {
             previous = slots.get(slots.size() - 1);
             day = at.toLocalDate().minusDays(1);
@@ -49,7 +76,7 @@ public final class OrderShipPeriod {
             }
         }
         LocalDateTime start = day.atTime(previous.start());
-        LocalDateTime endExclusive = endExclusive(day, previous.end());
+        LocalDateTime endExclusive = endExclusive(day, previous);
         String label = previous.code() + " " + LABEL.format(start) + " 至 " + previous.end().format(HM);
         return new Range(start, endExclusive, previous.code(), label);
     }
@@ -70,8 +97,8 @@ public final class OrderShipPeriod {
             }
         }
         if (slots.isEmpty()) {
-            slots.add(new Slot("A", LocalTime.of(0, 0), LocalTime.of(14, 0)));
-            slots.add(new Slot("B", LocalTime.of(14, 0), LocalTime.of(23, 59)));
+            slots.add(new Slot("A", LocalTime.of(14, 0), LocalTime.of(20, 0)));
+            slots.add(new Slot("B", LocalTime.of(20, 0), LocalTime.of(14, 0)));
         }
         slots.sort(Comparator.comparing(Slot::start));
         return slots;
@@ -101,18 +128,22 @@ public final class OrderShipPeriod {
     }
 
     private static boolean covers(LocalTime now, Slot slot) {
-        if (now.isBefore(slot.start())) {
-            return false;
-        }
         if (slot.end().getHour() == 23 && slot.end().getMinute() == 59) {
-            return !now.isAfter(slot.end());
+            return !now.isBefore(slot.start()) && !now.isAfter(slot.end());
         }
-        return now.isBefore(slot.end());
+        if (slot.crossesMidnight()) {
+            return !now.isBefore(slot.start()) || now.isBefore(slot.end());
+        }
+        return !now.isBefore(slot.start()) && now.isBefore(slot.end());
     }
 
-    private static LocalDateTime endExclusive(LocalDate day, LocalTime end) {
+    private static LocalDateTime endExclusive(LocalDate day, Slot slot) {
+        LocalTime end = slot.end();
         if (end.getHour() == 23 && end.getMinute() == 59) {
             return day.plusDays(1).atStartOfDay();
+        }
+        if (slot.crossesMidnight()) {
+            return day.plusDays(1).atTime(end);
         }
         return day.atTime(end);
     }
@@ -133,5 +164,8 @@ public final class OrderShipPeriod {
     }
 
     private record Slot(String code, LocalTime start, LocalTime end) {
+        boolean crossesMidnight() {
+            return end.isBefore(start);
+        }
     }
 }

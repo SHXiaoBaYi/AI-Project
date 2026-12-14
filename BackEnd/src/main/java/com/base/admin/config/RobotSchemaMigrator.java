@@ -318,9 +318,213 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                   PRIMARY KEY (biz_date, period_code)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='交易单号在日期+时间段内的序号'
                 """);
+        createOrderAgentHubTables();
         seedOrderImportConfig();
         seedTradePeriods();
+        seedRobotAgents();
         refreshOrderHintWording();
+    }
+
+    /** 导单三机器人结构化中枢表（P0）。 */
+    private void createOrderAgentHubTables() {
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_agent (
+                  id              BIGINT       NOT NULL AUTO_INCREMENT,
+                  agent_code      VARCHAR(32)  NOT NULL COMMENT 'SHIP/COLLECT/ERP',
+                  agent_name      VARCHAR(64)  NOT NULL DEFAULT '',
+                  client_id       VARCHAR(64)  NOT NULL DEFAULT '',
+                  app_id          VARCHAR(64)  NOT NULL DEFAULT '',
+                  agent_id        VARCHAR(32)  NOT NULL DEFAULT '',
+                  enabled         TINYINT      NOT NULL DEFAULT 1,
+                  remark          VARCHAR(500) DEFAULT '',
+                  create_time     DATETIME     DEFAULT CURRENT_TIMESTAMP,
+                  update_time     DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                  is_active       TINYINT      NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  UNIQUE KEY uk_robot_agent_code (agent_code),
+                  KEY idx_robot_agent_client (client_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单三机器人档案'
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_batch (
+                  id                   BIGINT        NOT NULL AUTO_INCREMENT,
+                  batch_no             VARCHAR(40)   NOT NULL,
+                  agent_code           VARCHAR(32)   NOT NULL,
+                  source_type          VARCHAR(32)   NOT NULL,
+                  open_conversation_id VARCHAR(128)  NOT NULL DEFAULT '',
+                  conversation_type    VARCHAR(8)    NOT NULL DEFAULT '1',
+                  staff_id             VARCHAR(64)   NOT NULL DEFAULT '',
+                  group_title          VARCHAR(200)  NOT NULL DEFAULT '',
+                  biz_date             VARCHAR(10)   NOT NULL DEFAULT '',
+                  period_code          VARCHAR(8)    NOT NULL DEFAULT '',
+                  status               VARCHAR(24)   NOT NULL DEFAULT 'OPEN',
+                  line_count           INT           NOT NULL DEFAULT 0,
+                  remark               VARCHAR(500)  DEFAULT '',
+                  create_time          DATETIME      DEFAULT CURRENT_TIMESTAMP,
+                  update_time          DATETIME      DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                  is_active            TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  UNIQUE KEY uk_robot_order_batch_no (batch_no),
+                  KEY idx_robot_order_batch_cid (open_conversation_id, biz_date, period_code),
+                  KEY idx_robot_order_batch_staff (staff_id, create_time)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单批次'
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_line (
+                  id                   BIGINT         NOT NULL AUTO_INCREMENT,
+                  batch_id             BIGINT         NOT NULL,
+                  open_conversation_id VARCHAR(128)   NOT NULL DEFAULT '',
+                  staff_id             VARCHAR(64)    NOT NULL DEFAULT '',
+                  source_type          VARCHAR(32)    NOT NULL DEFAULT '',
+                  source_msg_id        VARCHAR(128)   NOT NULL DEFAULT '',
+                  line_key             VARCHAR(190)   NOT NULL DEFAULT '',
+                  seq_no               INT            NOT NULL DEFAULT 1,
+                  trade_no             VARCHAR(64)    NOT NULL DEFAULT '',
+                  sender_name          VARCHAR(64)    NOT NULL DEFAULT '',
+                  sender_mobile        VARCHAR(32)    NOT NULL DEFAULT '',
+                  receiver_name        VARCHAR(64)    NOT NULL DEFAULT '',
+                  receiver_mobile      VARCHAR(32)    NOT NULL DEFAULT '',
+                  raw_address          VARCHAR(500)   NOT NULL DEFAULT '',
+                  full_address         VARCHAR(500)   NOT NULL DEFAULT '',
+                  province             VARCHAR(64)    NOT NULL DEFAULT '',
+                  city                 VARCHAR(64)    NOT NULL DEFAULT '',
+                  district             VARCHAR(64)    NOT NULL DEFAULT '',
+                  detail_address       VARCHAR(500)   NOT NULL DEFAULT '',
+                  address_status       VARCHAR(16)    NOT NULL DEFAULT '',
+                  product_name         VARCHAR(200)   NOT NULL DEFAULT '',
+                  goods_code           VARCHAR(64)    NOT NULL DEFAULT '',
+                  goods_spec           VARCHAR(200)   NOT NULL DEFAULT '',
+                  quantity             DECIMAL(12,3)  NULL,
+                  unit_price           DECIMAL(12,2)  NULL,
+                  amount               DECIMAL(12,2)  NULL,
+                  freight              DECIMAL(12,2)  NULL,
+                  remark               VARCHAR(500)   NOT NULL DEFAULT '',
+                  salesperson          VARCHAR(64)    NOT NULL DEFAULT '',
+                  member_name          VARCHAR(64)    NOT NULL DEFAULT '',
+                  member_mobile        VARCHAR(32)    NOT NULL DEFAULT '',
+                  cold_fresh           TINYINT        NOT NULL DEFAULT 0,
+                  normalized_text      MEDIUMTEXT     NULL,
+                  biz_date             VARCHAR(10)    NOT NULL DEFAULT '',
+                  period_code          VARCHAR(8)     NOT NULL DEFAULT '',
+                  status               VARCHAR(24)    NOT NULL DEFAULT 'ACTIVE',
+                  create_time          DATETIME       DEFAULT CURRENT_TIMESTAMP,
+                  update_time          DATETIME       DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                  is_active            TINYINT        NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  UNIQUE KEY uk_robot_order_line_key (open_conversation_id, line_key, source_msg_id),
+                  KEY idx_robot_order_line_batch (batch_id),
+                  KEY idx_robot_order_line_period (open_conversation_id, biz_date, period_code),
+                  KEY idx_robot_order_line_mobile (receiver_mobile),
+                  KEY idx_robot_order_line_staff (staff_id, create_time)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单结构化行'
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_raw (
+                  id                   BIGINT        NOT NULL AUTO_INCREMENT,
+                  batch_id             BIGINT        NULL,
+                  open_conversation_id VARCHAR(128)  NOT NULL,
+                  staff_id             VARCHAR(64)   NOT NULL DEFAULT '',
+                  agent_code           VARCHAR(32)   NOT NULL DEFAULT '',
+                  msg_id               VARCHAR(128)  NOT NULL DEFAULT '',
+                  raw_type             VARCHAR(16)   NOT NULL,
+                  file_name            VARCHAR(255)  NOT NULL DEFAULT '',
+                  content              MEDIUMTEXT    NULL,
+                  mentioned            TINYINT       NOT NULL DEFAULT 1,
+                  create_at            BIGINT        NOT NULL DEFAULT 0,
+                  create_time          DATETIME      DEFAULT CURRENT_TIMESTAMP,
+                  is_active            TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  UNIQUE KEY uk_robot_order_raw_msg (open_conversation_id, msg_id, raw_type),
+                  KEY idx_robot_order_raw_cid (open_conversation_id, create_time)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单原文与附件'
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_change_log (
+                  id                   BIGINT        NOT NULL AUTO_INCREMENT,
+                  open_conversation_id VARCHAR(128)  NOT NULL,
+                  staff_id             VARCHAR(64)   NOT NULL DEFAULT '',
+                  msg_id               VARCHAR(128)  NOT NULL DEFAULT '',
+                  target_line_id       BIGINT        NULL,
+                  change_summary       VARCHAR(1000) NOT NULL DEFAULT '',
+                  before_json          MEDIUMTEXT    NULL,
+                  after_json           MEDIUMTEXT    NULL,
+                  raw_text             MEDIUMTEXT    NULL,
+                  create_time          DATETIME      DEFAULT CURRENT_TIMESTAMP,
+                  is_active            TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  KEY idx_robot_order_change_cid (open_conversation_id, create_time)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='下单群改单日志'
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_artifact (
+                  id                   BIGINT        NOT NULL AUTO_INCREMENT,
+                  artifact_no          VARCHAR(40)   NOT NULL,
+                  artifact_type        VARCHAR(32)   NOT NULL,
+                  open_conversation_id VARCHAR(128)  NOT NULL DEFAULT '',
+                  staff_id             VARCHAR(64)   NOT NULL DEFAULT '',
+                  biz_date             VARCHAR(10)   NOT NULL DEFAULT '',
+                  period_code          VARCHAR(8)    NOT NULL DEFAULT '',
+                  batch_id             BIGINT        NULL,
+                  file_name            VARCHAR(255)  NOT NULL DEFAULT '',
+                  content_type         VARCHAR(64)   NOT NULL DEFAULT '',
+                  content_blob         LONGBLOB      NULL,
+                  content_json         MEDIUMTEXT    NULL,
+                  push_status          VARCHAR(16)   NOT NULL DEFAULT 'NONE',
+                  push_target          VARCHAR(128)  NOT NULL DEFAULT '',
+                  push_error           VARCHAR(500)  DEFAULT '',
+                  pushed_at            DATETIME      NULL,
+                  create_time          DATETIME      DEFAULT CURRENT_TIMESTAMP,
+                  update_time          DATETIME      DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                  is_active            TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  UNIQUE KEY uk_robot_order_artifact_no (artifact_no),
+                  KEY idx_robot_order_artifact_query (artifact_type, open_conversation_id, biz_date, period_code),
+                  KEY idx_robot_order_artifact_push (push_status, period_code, biz_date)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单产物与推送状态'
+                """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_logistics_query_log (
+                  id                   BIGINT        NOT NULL AUTO_INCREMENT,
+                  staff_id             VARCHAR(64)   NOT NULL DEFAULT '',
+                  query_mobile         VARCHAR(32)   NOT NULL DEFAULT '',
+                  order_snapshot_json  MEDIUMTEXT    NULL,
+                  trace_json           MEDIUMTEXT    NULL,
+                  ai_intent            VARCHAR(64)   NOT NULL DEFAULT '',
+                  ai_slots_json        TEXT          NULL,
+                  reply_text           MEDIUMTEXT    NULL,
+                  success              TINYINT       NOT NULL DEFAULT 1,
+                  error_msg            VARCHAR(500)  DEFAULT '',
+                  create_time          DATETIME      DEFAULT CURRENT_TIMESTAMP,
+                  is_active            TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  KEY idx_robot_logistics_mobile (query_mobile, create_time),
+                  KEY idx_robot_logistics_intent (ai_intent, create_time)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='ERP助手物流查单与话术'
+                """);
+    }
+
+    private void seedRobotAgents() {
+        upsertRobotAgent("SHIP", "发货单机器人", "dingnx93bzawd1ufgfkk",
+                "7dc0a2df-b52c-45dd-ba5e-3320dcbe547a", "5196023142");
+        upsertRobotAgent("COLLECT", "小灵通机器人", "",
+                "fdc0e322-33fb-4f09-a9a0-ce9584dfa867", "5015079146");
+        upsertRobotAgent("ERP", "ERP订单助手", "dingka8wptf8pbhlahxu",
+                "963652e1-e2ea-46a5-a655-754c304711aa", "5199468591");
+    }
+
+    private void upsertRobotAgent(String code, String name, String clientId, String appId, String agentId) {
+        jdbc.update("""
+                INSERT INTO robot_agent
+                  (agent_code, agent_name, client_id, app_id, agent_id, enabled, create_time, is_active)
+                VALUES (?, ?, ?, ?, ?, 1, NOW(), 1)
+                ON DUPLICATE KEY UPDATE
+                  agent_name = VALUES(agent_name),
+                  client_id = IF(VALUES(client_id) <> '', VALUES(client_id), client_id),
+                  app_id = VALUES(app_id),
+                  agent_id = VALUES(agent_id),
+                  enabled = 1,
+                  is_active = 1
+                """, code, name, clientId, appId, agentId);
     }
 
     private void seedTradePeriods() {
@@ -355,8 +559,8 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 INSERT INTO robot_order_trade_period
                   (period_code, start_time, end_time, enabled, sort_order, create_by, update_by, is_active)
                 VALUES
-                  ('A', '00:00', '14:00', 1, 10, 'system', 'system', 1),
-                  ('B', '14:00', '23:59', 1, 20, 'system', 'system', 1)
+                  ('A', '14:00', '20:00', 1, 10, 'system', 'system', 1),
+                  ('B', '20:00', '14:00', 1, 20, 'system', 'system', 1)
                 """);
     }
 
@@ -373,8 +577,11 @@ public class RobotSchemaMigrator implements ApplicationRunner {
         if (rows.size() != 2) {
             return false;
         }
-        return samePeriod(rows.get(0), "A", "00:00", "12:00")
+        boolean oldTwelveSplit = samePeriod(rows.get(0), "A", "00:00", "12:00")
                 && samePeriod(rows.get(1), "B", "12:00", "23:59");
+        boolean oldFourteenSplit = samePeriod(rows.get(0), "A", "00:00", "14:00")
+                && samePeriod(rows.get(1), "B", "14:00", "23:59");
+        return oldTwelveSplit || oldFourteenSplit;
     }
 
     private static boolean samePeriod(Map<String, Object> row, String code, String start, String end) {
@@ -475,9 +682,24 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 "目前监控的笔记是否有异常;监控的链接哪些有异常;监控有没有问题",
                 "linkMonitorHandler", 1, 1, 26);
         upsertIntent("link_monitor.delete", "删除链接监控", 1, "删掉监控链接;取消监控", "linkMonitorHandler", 1, 1, 30);
-        upsertIntent("order.import", "生成发货单", 1, "生成发货单;发货单;导单", "orderImportHandler", 1, 1, 15);
-        upsertIntent("order.erp_import", "导入ERP", 1, "导入ERP;导入企得宝;确认导入ERP", "orderErpImportHandler", 1, 0, 16);
+        upsertIntent("order.import", "生成发货单", 1, "生成发货单;发货单;导单", "orderImportHandler", 0, 1, 15);
+        upsertIntent("order.erp_import", "导入ERP", 0, "导入ERP;导入企得宝;确认导入ERP", "orderErpImportHandler", 0, 0, 16);
+        upsertIntent("order.ship.ingest", "发货单收录", 1, "发件人：;收件人", "orderImportHandler", 0, 1, 14);
+        upsertIntent("order.ship.export", "生成发货单", 1, "生成发货单", "orderImportHandler", 0, 1, 15);
+        upsertIntent("order.collect.ingest", "下单群收集", 1, "@小灵通 订单", "orderImportHandler", 1, 0, 17);
+        upsertIntent("order.collect.change", "下单群改单", 1, "把地址改成", "orderImportHandler", 1, 0, 18);
+        upsertIntent("order.erp.download", "下载ERP导入表", 1, "下载ERP;导出导入表", "orderErpAssistHandler", 0, 1, 19);
+        upsertIntent("order.erp.snapshot", "订单快照", 1, "订单快照", "orderErpAssistHandler", 0, 1, 20);
+        upsertIntent("order.erp.product_snapshot", "产品汇总快照", 1, "产品汇总", "orderErpAssistHandler", 0, 1, 21);
+        upsertIntent("order.erp.trace", "查物流轨迹", 1, "查物流;物流轨迹", "orderErpAssistHandler", 0, 1, 22);
+        upsertIntent("order.erp.trace_reply", "物流话术", 1, "帮我回客户;物流话术", "orderErpAssistHandler", 0, 1, 23);
         upsertIntent("robot.help", "帮助/菜单", 1, "你能做什么;帮助;菜单", "helpHandler", 1, 1, 1);
+        // C3：强制关闭自动导入企得宝（ON DUPLICATE 不覆盖 enabled，这里单独关掉）
+        jdbc.update("""
+                UPDATE robot_intent
+                   SET enabled = 0, allow_group = 0, allow_dm = 0, update_by = 'system'
+                 WHERE intent_code = 'order.erp_import'
+                """);
     }
 
     private void upsertIntent(String code, String name, int enabled, String samples, String handler,

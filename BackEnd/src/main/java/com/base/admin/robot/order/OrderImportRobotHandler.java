@@ -30,6 +30,9 @@ public class OrderImportRobotHandler {
     private final ObjectProvider<DingTalkCalendarClient> dingTalkCalendarClient;
     private final OrderErpFileStore erpFileStore;
     private final OrderShipRobotService orderShipRobotService;
+    private final OrderProductSummaryService productSummaryService;
+    private final OrderSnapshotService orderSnapshotService;
+    private final OrderStructuredStoreService structuredStoreService;
 
     public RobotReply handle(RobotSessionService.Session session, String text, String utteranceType,
                              String conversationType, String conversationId, String staffId,
@@ -131,17 +134,50 @@ public class OrderImportRobotHandler {
 
     /** 每日定时：采集上次生成成功到此刻之间的已确认订单，生成导入文件发到群里。 */
     public String exportGroupWindow(String openConversationId) {
+        return exportGroupWindowSilent(openConversationId);
+    }
+
+    /**
+     * 时段任务：群内仅推送 ERP 文件；产品汇总只落库供 ERP 助手单聊取用，不回群。
+     * 空窗时不向群发任何消息。
+     */
+    public String exportGroupWindowSilent(String openConversationId) {
         try {
             OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupWindow(openConversationId);
             if (generated.batch().getLines().isEmpty()) {
                 return "窗口内无订单";
             }
+            OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(openConversationId);
+            String bizDate = period.range().start().toLocalDate()
+                    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
+            String periodCode = period.range().code();
+            persistProductSummaryArtifacts(generated, openConversationId, bizDate, periodCode);
+            persistDailyProductSummaryArtifacts(openConversationId, bizDate);
+            persistOrderSnapshotArtifacts(generated, openConversationId, bizDate, periodCode);
             String summary = deliverFiles(generated, "2", openConversationId, "", true);
             orderInboxService.markSuccess(openConversationId,
-                    "daily lines=" + generated.batch().getLines().size());
-            return summary;
+                    "period lines=" + generated.batch().getLines().size()
+                            + ",ok=" + generated.batch().importableCount());
+            return summary == null ? "" : summary;
         } catch (Exception ex) {
-            log.warn("daily order export failed cid={}: {}", openConversationId, ex.getMessage(), ex);
+            log.warn("period group erp export failed cid={}: {}", openConversationId, ex.getMessage(), ex);
+            return "失败：" + (ex.getMessage() == null ? "unknown" : ex.getMessage());
+        }
+    }
+
+    /** 时段任务：发货单单聊上一段订单推给归属员工。 */
+    public String exportPrivatePeriod(String conversationId, String staffId) {
+        try {
+            OrderImportService.GeneratedFiles generated = orderImportService.generateForPrivatePeriod(conversationId);
+            if (generated.batch().getLines().isEmpty()) {
+                return "窗口内无订单";
+            }
+            String summary = deliverFiles(generated, "1", conversationId, staffId, false);
+            OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(conversationId);
+            orderInboxService.markPeriodConsumed(conversationId, period.range().start(), period.range().endExclusive());
+            return summary == null ? "" : summary;
+        } catch (Exception ex) {
+            log.warn("period ship export failed cid={}: {}", conversationId, ex.getMessage(), ex);
             return "失败：" + (ex.getMessage() == null ? "unknown" : ex.getMessage());
         }
     }
@@ -152,6 +188,85 @@ public class OrderImportRobotHandler {
         return RobotReply.text("2".equals(conversationType)
                 ? "已记下发货单文件中的订单。"
                 : "已记下发货单文件中的订单。生成发货单请发送「生成发货单」。");
+    }
+
+    /** 产品汇总只落库，供 ERP 助手单聊下载；绝不发到下单群。 */
+    private void persistProductSummaryArtifacts(OrderImportService.GeneratedFiles generated,
+                                                String openConversationId, String bizDate, String periodCode) {
+        if (productSummaryService == null || structuredStoreService == null || generated == null) {
+            return;
+        }
+        try {
+            OrderProductSummaryService.Files product = productSummaryService.build(
+                    generated.batch(), bizDate, periodCode);
+            String label = product.sheet().periodLabel();
+            structuredStoreService.saveArtifact("PRODUCT_SUMMARY_XLSX", openConversationId, "",
+                    nullToEmpty(bizDate), nullToEmpty(periodCode),
+                    productSummaryService.excelFileName(label),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    product.excel(), "ERP_DM");
+            structuredStoreService.saveArtifact("PRODUCT_SNAPSHOT", openConversationId, "",
+                    nullToEmpty(bizDate), nullToEmpty(periodCode),
+                    productSummaryService.pngFileName(label),
+                    "image/png", product.png(), "ERP_DM");
+        } catch (Exception ex) {
+            log.warn("persist product summary failed cid={}: {}", openConversationId, ex.getMessage());
+        }
+    }
+
+    /** 订单快照只落库，供 ERP 助手单聊下载；绝不发到下单群。 */
+    private void persistOrderSnapshotArtifacts(OrderImportService.GeneratedFiles generated,
+                                               String openConversationId, String bizDate, String periodCode) {
+        if (orderSnapshotService == null || structuredStoreService == null || generated == null) {
+            return;
+        }
+        try {
+            OrderSnapshotService.Files snap = orderSnapshotService.build(
+                    generated.batch(), bizDate, periodCode);
+            String label = snap.sheet().periodLabel();
+            structuredStoreService.saveArtifact("ORDER_SNAPSHOT_XLSX", openConversationId, "",
+                    nullToEmpty(bizDate), nullToEmpty(periodCode),
+                    orderSnapshotService.excelFileName(label),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    snap.excel(), "ERP_DM");
+            structuredStoreService.saveArtifact("ORDER_SNAPSHOT", openConversationId, "",
+                    nullToEmpty(bizDate), nullToEmpty(periodCode),
+                    orderSnapshotService.pngFileName(label),
+                    "image/png", snap.png(), "ERP_DM");
+        } catch (Exception ex) {
+            log.warn("persist order snapshot failed cid={}: {}", openConversationId, ex.getMessage());
+        }
+    }
+
+    /**
+     * 同步刷新业务日一天汇总（D 14:00～次日 14:00 = A 下午 + B 上午；仍只落库，不回群）。
+     * {@code bizDate} 取时段起点日期（A/B 的 start 日），即业务日 D。
+     */
+    private void persistDailyProductSummaryArtifacts(String openConversationId, String bizDate) {
+        if (productSummaryService == null || structuredStoreService == null || orderImportService == null) {
+            return;
+        }
+        try {
+            java.time.LocalDate day = java.time.LocalDate.parse(bizDate);
+            OrderImportService.GeneratedFiles dayFiles =
+                    orderImportService.generateForGroupDay(openConversationId, day);
+            if (dayFiles.batch().getLines().isEmpty()) {
+                return;
+            }
+            OrderProductSummaryService.Files product = productSummaryService.buildDaily(dayFiles.batch(), bizDate);
+            String label = product.sheet().periodLabel();
+            structuredStoreService.saveArtifact("PRODUCT_SUMMARY_XLSX", openConversationId, "",
+                    nullToEmpty(bizDate), "DAY",
+                    productSummaryService.excelFileName(label),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    product.excel(), "ERP_DM");
+            structuredStoreService.saveArtifact("PRODUCT_SNAPSHOT", openConversationId, "",
+                    nullToEmpty(bizDate), "DAY",
+                    productSummaryService.pngFileName(label),
+                    "image/png", product.png(), "ERP_DM");
+        } catch (Exception ex) {
+            log.warn("persist daily product summary failed cid={}: {}", openConversationId, ex.getMessage());
+        }
     }
 
     private String deliverFiles(OrderImportService.GeneratedFiles generated,
@@ -230,7 +345,7 @@ public class OrderImportRobotHandler {
         return summary;
     }
 
-    static boolean isTriggerOnly(String t) {
+    public static boolean isTriggerOnly(String t) {
         if (!StringUtils.hasText(t)) {
             return false;
         }
@@ -239,5 +354,9 @@ public class OrderImportRobotHandler {
                 || s.equals("导入订单") || s.equals("生成导入表") || s.equals("生成导入文件")
                 || s.equals("生成ERP导入表") || s.equals("生成ERP") || s.equals("出导入文件")
                 || s.equals("重新生成") || s.equals("订单导入") || s.equals("导单帮我");
+    }
+
+    private static String nullToEmpty(String s) {
+        return s == null ? "" : s.trim();
     }
 }

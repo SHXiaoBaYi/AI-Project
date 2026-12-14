@@ -51,10 +51,19 @@ public final class RobotProductRules {
     public static final String INTENT_LINK_LIST = "link_monitor.list";
     public static final String INTENT_LINK_ABNORMAL = "link_monitor.abnormal";
     public static final String INTENT_LINK_DELETE = "link_monitor.delete";
-    /** 生成发货单（原「导单」） */
+    /** 生成发货单（原「导单」，SHIP 单聊仍复用） */
     public static final String INTENT_ORDER_IMPORT = "order.import";
-    /** 把确认后的发货单写入企得宝 */
+    /** 把确认后的发货单写入企得宝（P0 已关闭） */
     public static final String INTENT_ORDER_ERP = "order.erp_import";
+    public static final String INTENT_ORDER_SHIP_INGEST = "order.ship.ingest";
+    public static final String INTENT_ORDER_SHIP_EXPORT = "order.ship.export";
+    public static final String INTENT_ORDER_COLLECT_INGEST = "order.collect.ingest";
+    public static final String INTENT_ORDER_COLLECT_CHANGE = "order.collect.change";
+    public static final String INTENT_ORDER_ERP_DOWNLOAD = "order.erp.download";
+    public static final String INTENT_ORDER_ERP_SNAPSHOT = "order.erp.snapshot";
+    public static final String INTENT_ORDER_ERP_PRODUCT_SNAPSHOT = "order.erp.product_snapshot";
+    public static final String INTENT_ORDER_ERP_TRACE = "order.erp.trace";
+    public static final String INTENT_ORDER_ERP_TRACE_REPLY = "order.erp.trace_reply";
     public static final String INTENT_HELP = "robot.help";
 
     public static final String CMD_LM_DEL_PREFIX = "__robot_lm_del__:";

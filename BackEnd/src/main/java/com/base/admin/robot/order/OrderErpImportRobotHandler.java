@@ -5,6 +5,9 @@ import com.base.admin.robot.RobotSessionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+/**
+ * 旧「导入企得宝」意图：P0 已关闭自动导入（C3）。
+ */
 @Component
 @RequiredArgsConstructor
 public class OrderErpImportRobotHandler {
@@ -13,12 +16,8 @@ public class OrderErpImportRobotHandler {
 
     public RobotReply handle(RobotSessionService.Session session, String text, String utteranceType,
                              String conversationType, String conversationId) {
-        String t = text == null ? "" : text.trim();
-        if ("cancel".equals(utteranceType) || "取消".equals(t) || "算了".equals(t)) {
-            sessionService.clear(session.sessionKey());
-            return RobotReply.text("已取消导入 ERP。");
-        }
         sessionService.clear(session.sessionKey());
-        return RobotReply.text("群内不导入 ERP。请使用生成的 ERP-精品门店订单导入表格.xls 或 ERP-冷鲜顺丰导入表格.xls。");
+        return RobotReply.text("已关闭自动导入企得宝。请下载 ERP 导入表格后，在企得宝中手工导入。\n"
+                + "下单群会在每日 A/B 两个时间段自动推送导入文件；也可在 ERP 订单助手单聊中下载。");
     }
 }

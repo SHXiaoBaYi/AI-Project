@@ -75,7 +75,7 @@ public class OrderTradeNoService {
 
     static String defaultPeriod(LocalTime now) {
         LocalTime t = now == null ? LocalTime.now() : now;
-        if (t.isBefore(LocalTime.of(14, 0))) {
+        if (!t.isBefore(LocalTime.of(14, 0)) && t.isBefore(LocalTime.of(20, 0))) {
             return "A";
         }
         return "B";
@@ -179,8 +179,8 @@ public class OrderTradeNoService {
 
     static List<RobotOrderTradePeriodVO> defaults() {
         List<RobotOrderTradePeriodVO> list = new ArrayList<>();
-        list.add(period("A", "00:00", "14:00"));
-        list.add(period("B", "14:00", "23:59"));
+        list.add(period("A", "14:00", "20:00"));
+        list.add(period("B", "20:00", "14:00"));
         return list;
     }
 

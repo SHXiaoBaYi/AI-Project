@@ -128,26 +128,60 @@ public class DebaoPopClient {
      * 3. 对命中订单的运单号（上限 20）调 foonsu.erp.routeRecord.list 拿轨迹。
      */
     public OnlineKfDebaoTraceVO traceByMobile(OnlineKfDebaoTraceDTO dto, Stored stored) {
+        return traceByKeys(stored,
+                dto == null ? "" : dto.getMobile(),
+                "",
+                "",
+                dto == null ? null : dto.getBeginDate(),
+                dto == null ? null : dto.getEndDate(),
+                dto == null ? null : dto.getTimeType(),
+                dto == null ? null : dto.getShopId(),
+                dto == null || dto.getOnlyDelivered() == null || Boolean.TRUE.equals(dto.getOnlyDelivered()));
+    }
+
+    /**
+     * 按手机号 / 订单号 / 交易单号查物流（机器人跟单话术用）。
+     * 有 orderNo/tradeNo 时优先按单号命中；否则按手机号。
+     */
+    public OnlineKfDebaoTraceVO traceByKeys(Stored stored, String mobile, String orderNo, String tradeNo) {
+        return traceByKeys(stored, mobile, orderNo, tradeNo, null, null, "1", null, false);
+    }
+
+    private OnlineKfDebaoTraceVO traceByKeys(Stored stored, String mobileRaw, String orderNoRaw, String tradeNoRaw,
+                                             String beginDateRaw, String endDateRaw, String timeTypeRaw,
+                                             Long shopId, boolean onlyDelivered) {
         OnlineKfDebaoTraceVO vo = new OnlineKfDebaoTraceVO();
         long start = System.currentTimeMillis();
-        String mobile = dto.getMobile().trim();
+        String mobile = mobileRaw == null ? "" : mobileRaw.trim();
+        String orderNo = orderNoRaw == null ? "" : orderNoRaw.trim();
+        String tradeNo = tradeNoRaw == null ? "" : tradeNoRaw.trim();
         vo.setMobile(mobile);
 
-        String timeType = StringUtils.hasText(dto.getTimeType()) ? dto.getTimeType().trim() : "1";
+        String timeType = StringUtils.hasText(timeTypeRaw) ? timeTypeRaw.trim() : "1";
         vo.setTimeType(timeType);
-        String endDate = StringUtils.hasText(dto.getEndDate()) ? dto.getEndDate().trim()
+        String endDate = StringUtils.hasText(endDateRaw) ? endDateRaw.trim()
                 : LocalDateTime.now().format(GATEWAY_TIME);
-        String beginDate = StringUtils.hasText(dto.getBeginDate()) ? dto.getBeginDate().trim()
-                : LocalDateTime.now().minusDays(7).format(GATEWAY_TIME);
+        String beginDate = StringUtils.hasText(beginDateRaw) ? beginDateRaw.trim()
+                : LocalDateTime.now().minusDays(14).format(GATEWAY_TIME);
         vo.setEndDate(endDate);
         vo.setBeginDate(beginDate);
+
+        if (stored == null || !StringUtils.hasText(stored.clientId()) || !StringUtils.hasText(stored.clientSecret())) {
+            vo.setError("企得宝凭证缺失");
+            vo.setElapsedMs(System.currentTimeMillis() - start);
+            return vo;
+        }
+        if (!StringUtils.hasText(mobile) && !StringUtils.hasText(orderNo) && !StringUtils.hasText(tradeNo)) {
+            vo.setError("请提供手机号或订单号");
+            vo.setElapsedMs(System.currentTimeMillis() - start);
+            return vo;
+        }
 
         String clientId = stored.clientId().trim();
         String secret = stored.clientSecret().trim();
         String partnerId = DEFAULT_PARTNER_ID;
         String gateway = "prod".equalsIgnoreCase(stored.gatewayEnv()) ? GATEWAY_PROD : GATEWAY_TEST;
 
-        // 1. 时间窗校验：订单查询要求间隔不超过 31 天
         try {
             LocalDateTime b = LocalDateTime.parse(beginDate, GATEWAY_TIME);
             LocalDateTime e = LocalDateTime.parse(endDate, GATEWAY_TIME);
@@ -167,7 +201,6 @@ public class DebaoPopClient {
             return vo;
         }
 
-        // 2. 分页拉订单并按手机号过滤
         int scanned = 0;
         java.util.List<JsonNode> matched = new java.util.ArrayList<>();
         for (int page = 1; page <= MAX_ORDER_PAGES; page++) {
@@ -177,8 +210,15 @@ public class DebaoPopClient {
             biz.put("beginDate", beginDate);
             biz.put("endDate", endDate);
             biz.put("timeType", timeType);
-            if (dto.getShopId() != null) {
-                biz.put("shopId", dto.getShopId());
+            if (shopId != null) {
+                biz.put("shopId", shopId);
+            }
+            // 部分网关支持按单号缩小范围；不支持时会被忽略，再走本地过滤
+            if (StringUtils.hasText(orderNo)) {
+                biz.put("orderNo", orderNo);
+            }
+            if (StringUtils.hasText(tradeNo)) {
+                biz.put("tradeNo", tradeNo);
             }
             CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ORDERS_LIST, biz);
             if (call.error() != null) {
@@ -198,8 +238,7 @@ public class DebaoPopClient {
             }
             for (JsonNode order : list) {
                 scanned++;
-                if (phoneMatches(mobile,
-                        order.path("receiverMobile").asText(""), order.path("receiverPhone").asText(""))) {
+                if (orderMatches(order, mobile, orderNo, tradeNo)) {
                     matched.add(order);
                 }
             }
@@ -211,7 +250,6 @@ public class DebaoPopClient {
         vo.setScannedOrders(scanned);
         vo.setMatchedOrders(matched.size());
 
-        // 3. 逐运单号查轨迹（有上限，避免刷爆路由接口）
         int traced = 0;
         for (JsonNode order : matched) {
             if (traced >= MAX_WAYBILLS) {
@@ -220,7 +258,7 @@ public class DebaoPopClient {
             String logisticsNo = order.path("logisticsNo").asText("");
             String companyCode = order.path("systemLogisticsCompanyCode").asText("");
             if (!StringUtils.hasText(logisticsNo)) {
-                if (Boolean.FALSE.equals(dto.getOnlyDelivered())) {
+                if (!onlyDelivered) {
                     vo.getOrders().add(toOrderTrace(order, null, null));
                 }
                 continue;
@@ -258,6 +296,26 @@ public class DebaoPopClient {
         vo.setTracedWaybills(traced);
         vo.setElapsedMs(System.currentTimeMillis() - start);
         return vo;
+    }
+
+    private static boolean orderMatches(JsonNode order, String mobile, String orderNo, String tradeNo) {
+        boolean byNo = StringUtils.hasText(orderNo) || StringUtils.hasText(tradeNo);
+        if (byNo) {
+            if (StringUtils.hasText(orderNo)
+                    && orderNo.equalsIgnoreCase(order.path("orderNo").asText(""))) {
+                return true;
+            }
+            if (StringUtils.hasText(tradeNo)
+                    && tradeNo.equalsIgnoreCase(order.path("tradeNo").asText(""))) {
+                return true;
+            }
+            return false;
+        }
+        if (StringUtils.hasText(mobile)) {
+            return phoneMatches(mobile,
+                    order.path("receiverMobile").asText(""), order.path("receiverPhone").asText(""));
+        }
+        return false;
     }
 
     /**
@@ -441,17 +499,56 @@ public class DebaoPopClient {
         trace.setOrderStatus(order.path("orderStatus").asText(""));
         trace.setDeliveryDate(order.path("deliveryDate").asText(""));
         trace.setReceiverName(order.path("receiverName").asText(""));
-        trace.setReceiverMobile(order.path("receiverMobile").asText(""));
+        trace.setReceiverMobile(order.path("receiverMobile").asText(
+                order.path("receiverPhone").asText("")));
         String region = String.join(" ",
                 order.path("receiverProvince").asText(""),
                 order.path("receiverCity").asText(""),
                 order.path("receiverDistrict").asText("")).trim();
         trace.setReceiverRegion(region);
+        trace.setReceiverAddress(order.path("receiverAddress").asText(""));
+        trace.setShopName(order.path("shopName").asText(
+                order.path("shopNick").asText("")));
+        trace.setSellerMessage(order.path("sellerMessage").asText(
+                order.path("sellerMemo").asText("")));
+        trace.setGoodsSummary(extractGoodsSummary(order));
         trace.setWarehouseName(order.path("warehouseName").asText(""));
         trace.setLogisticsNo(StringUtils.hasText(logisticsNo) ? logisticsNo : order.path("logisticsNo").asText(""));
         trace.setSystemLogisticsCompanyCode(StringUtils.hasText(companyCode)
                 ? companyCode : order.path("systemLogisticsCompanyCode").asText(""));
         return trace;
+    }
+
+    private static String extractGoodsSummary(JsonNode order) {
+        StringBuilder sb = new StringBuilder();
+        JsonNode details = order.path("orderDetails");
+        if (!details.isArray() || details.isEmpty()) {
+            details = order.path("goodsList");
+        }
+        if (!details.isArray() || details.isEmpty()) {
+            details = order.path("details");
+        }
+        if (details.isArray()) {
+            for (JsonNode d : details) {
+                String name = d.path("platformGoodsName").asText(
+                        d.path("goodsName").asText(d.path("shortGoodsName").asText("")));
+                String qty = d.path("num").asText(d.path("quantity").asText(d.path("goodsNum").asText("1")));
+                if (!StringUtils.hasText(name)) {
+                    continue;
+                }
+                if (!sb.isEmpty()) {
+                    sb.append(' ');
+                }
+                sb.append(name).append('*').append(qty);
+            }
+        }
+        if (sb.isEmpty()) {
+            String fallback = order.path("goodsName").asText(order.path("itemTitle").asText(""));
+            if (StringUtils.hasText(fallback)) {
+                sb.append(fallback);
+            }
+        }
+        return sb.toString();
     }
 
     /**

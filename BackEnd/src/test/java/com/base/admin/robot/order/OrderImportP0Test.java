@@ -252,8 +252,12 @@ class OrderImportP0Test {
             assertFalse(sheet.getRow(1).getCell(17).getStringCellValue().contains("补全"));
             String spec = sheet.getRow(1).getCell(10) == null ? "" : sheet.getRow(1).getCell(10).toString();
             String freight = sheet.getRow(1).getCell(13) == null ? "" : sheet.getRow(1).getCell(13).toString();
+            String payTime = sheet.getRow(1).getCell(14) == null ? "" : sheet.getRow(1).getCell(14).toString();
+            String payAmount = sheet.getRow(1).getCell(15) == null ? "" : sheet.getRow(1).getCell(15).toString();
             assertTrue(spec.isBlank());
             assertTrue(freight.isBlank());
+            assertTrue(payTime.isBlank());
+            assertTrue(payAmount.isBlank());
             assertTrue(sheet.getRow(0).getCell(25) == null
                     || sheet.getRow(0).getCell(25).toString().isBlank());
             assertTrue(sheet.getRow(1).getCell(25) == null);
@@ -263,26 +267,32 @@ class OrderImportP0Test {
 
     @Test
     void tradePeriodLetterFollowsConfiguredRange() {
-        assertEquals("A", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(13, 59)));
-        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(14, 0)));
-        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(19, 0)));
-        assertEquals("A", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(13, 30),
-                List.of(period("A", "00:00", "14:00"), period("B", "14:00", "23:59"))));
-        assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(16, 30),
-                List.of(period("A", "00:00", "14:00"), period("B", "14:00", "23:59"))));
-        assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(19, 0),
-                List.of(period("A", "00:00", "14:00"), period("B", "14:00", "23:59"))));
-        var periods = List.of(period("A", "00:00", "14:00"), period("B", "14:00", "23:59"));
+        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(13, 59)));
+        assertEquals("A", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(14, 0)));
+        assertEquals("A", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(19, 59)));
+        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(20, 0)));
+        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(23, 30)));
+        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(0, 30)));
+        var periods = List.of(period("A", "14:00", "20:00"), period("B", "20:00", "14:00"));
+        assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(13, 30), periods));
+        assertEquals("A", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(16, 30), periods));
+        assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(20, 0), periods));
+        assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(23, 30), periods));
         var afternoon = OrderShipPeriod.previous(java.time.LocalDateTime.of(2026, 12, 11, 15, 0), periods);
-        assertEquals("A", afternoon.code());
-        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 0, 0), afternoon.start());
+        assertEquals("B", afternoon.code());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 20, 0), afternoon.start());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), afternoon.endExclusive());
+        var evening = OrderShipPeriod.previous(java.time.LocalDateTime.of(2026, 12, 11, 21, 0), periods);
+        assertEquals("A", evening.code());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), evening.start());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 20, 0), evening.endExclusive());
         var morning = OrderShipPeriod.previous(java.time.LocalDateTime.of(2026, 12, 11, 10, 0), periods);
-        assertEquals("B", morning.code());
+        assertEquals("A", morning.code());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 14, 0), morning.start());
-        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 0, 0), morning.endExclusive());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 20, 0), morning.endExclusive());
         var atSplit = OrderShipPeriod.previous(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), periods);
-        assertEquals("A", atSplit.code());
+        assertEquals("B", atSplit.code());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 20, 0), atSplit.start());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), atSplit.endExclusive());
         assertEquals("kfb2026-12-11B-001",
                 OrderTradeNoService.format("kfb", java.time.LocalDate.of(2026, 12, 11), "B", 1));
@@ -637,5 +647,154 @@ class OrderImportP0Test {
                         "expected dws-core, got " + exe);
             }
         }
+    }
+
+    @Test
+    void productSummaryBuildsExcelAndPortraitPng() throws Exception {
+        OrderLine a = new OrderLine();
+        a.setProductName("冰碴驹俐全羊");
+        a.setQuantity(new BigDecimal("4"));
+        OrderLine b = new OrderLine();
+        b.setProductName("新疆胡杨鸽");
+        b.setQuantity(new BigDecimal("5"));
+        OrderLine c = new OrderLine();
+        c.setProductName("乳羔羊全羊(南疆)");
+        c.setQuantity(new BigDecimal("2"));
+        c.setRemark("小票");
+
+        OrderProductSummarySheet sheet = OrderProductSummarySheet.fromLines(List.of(a, b, c), "2026-12-11", "A");
+        assertEquals("2026.12.11A", sheet.periodLabel());
+        assertEquals("下午", sheet.periodSubLabel());
+        assertEquals(0, new BigDecimal("11").compareTo(sheet.grandTotal().total()));
+        assertEquals(0, new BigDecimal("4").compareTo(
+                sheet.rows().stream().filter(r -> r.displayName().equals("冰碴驹俐全羊")).findFirst().orElseThrow()
+                        .qty().a4Qty()));
+        assertEquals(0, new BigDecimal("2").compareTo(
+                sheet.rows().stream().filter(r -> r.displayName().contains("南疆")).findFirst().orElseThrow()
+                        .qty().ticketQty()));
+
+        byte[] xlsx = new OrderProductSummaryExcelWriter().write(sheet);
+        assertTrue(xlsx.length > 100);
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(xlsx))) {
+            Sheet s = wb.getSheetAt(0);
+            assertEquals("小巴依客服部", s.getRow(0).getCell(1).getStringCellValue());
+            assertEquals("2026.12.11A", s.getRow(1).getCell(1).getStringCellValue());
+        }
+
+        byte[] png = new OrderProductSummaryImageRenderer().renderPng(sheet);
+        assertTrue(png.length > 500);
+        assertEquals((byte) 0x89, png[0]);
+        assertEquals((byte) 0x50, png[1]);
+    }
+
+    @Test
+    void productSummaryDailyLabelIsFullDay() throws Exception {
+        OrderLine a = new OrderLine();
+        a.setProductName("冰碴驹俐全羊");
+        a.setQuantity(new BigDecimal("4"));
+        OrderLine b = new OrderLine();
+        b.setProductName("新疆胡杨鸽");
+        b.setQuantity(new BigDecimal("5"));
+        OrderProductSummarySheet sheet = OrderProductSummarySheet.fromLinesDaily(List.of(a, b), "2026-12-11");
+        assertEquals("2026.12.11", sheet.periodLabel());
+        assertEquals("全天", sheet.periodSubLabel());
+        assertEquals("下午", OrderProductSummarySheet.periodSubLabel("A"));
+        assertEquals("上午", OrderProductSummarySheet.periodSubLabel("B"));
+        assertEquals(0, new BigDecimal("9").compareTo(sheet.grandTotal().total()));
+        byte[] xlsx = new OrderProductSummaryExcelWriter().write(sheet);
+        byte[] png = new OrderProductSummaryImageRenderer().renderPng(sheet);
+        assertTrue(xlsx.length > 100);
+        assertTrue(png.length > 500);
+    }
+
+    @Test
+    void logisticsUtteranceParserExtractsOrderShopReceiverMobileStaff() {
+        String sample = """
+                SO281A0902211948 吾悦店-精品 黎晶晶 13114096414 家门口@王秀茹 电话无人接听 请尽快联系取件冷冻储存，SO281A0902710366 河北路店-精品 高先生 已签收 21
+                @何霞 电话无人接听 请尽快联系取件冷冻储存， SO281A0902929669 天猫 杨宝珍 15623463157-6826 已签收 8栋多多
+                @龙岚 电话无人接听 请尽快联系取件冷冻储存
+                """;
+        assertTrue(OrderLogisticsUtteranceParser.looksLikeLogisticsUtterance(sample));
+        var list = OrderLogisticsUtteranceParser.parseAll(sample);
+        assertEquals(3, list.size());
+        assertEquals("SO281A0902211948", list.get(0).orderNo());
+        assertEquals("吾悦店-精品", list.get(0).shopOrChannel());
+        assertEquals("黎晶晶", list.get(0).receiverName());
+        assertEquals("13114096414", list.get(0).mobile());
+        assertEquals("家门口", list.get(0).placeHint());
+        assertEquals("王秀茹", list.get(0).staffName());
+        assertTrue(list.get(0).sceneHint().contains("电话无人接听"));
+
+        assertEquals("SO281A0902710366", list.get(1).orderNo());
+        assertEquals("高先生", list.get(1).receiverName());
+        assertEquals("已签收", list.get(1).deliveryStatus());
+        assertEquals("何霞", list.get(1).staffName());
+
+        assertEquals("SO281A0902929669", list.get(2).orderNo());
+        assertEquals("天猫", list.get(2).shopOrChannel());
+        assertEquals("杨宝珍", list.get(2).receiverName());
+        assertEquals("15623463157", list.get(2).mobile());
+        assertEquals("6826", list.get(2).mobileExt());
+        assertEquals("8栋多多", list.get(2).placeHint());
+        assertEquals("龙岚", list.get(2).staffName());
+    }
+
+    @Test
+    void orderSnapshotMergesSameReceiverAndBuildsFiles() throws Exception {
+        OrderLine a1 = new OrderLine();
+        a1.setReceiverName("李想");
+        a1.setReceiverMobile("15200003622");
+        a1.setProvince("湖北省");
+        a1.setCity("武汉市");
+        a1.setDetailAddress("一单元103");
+        a1.setProductName("胡杨鸽");
+        a1.setQuantity(new BigDecimal("1"));
+        OrderLine a2 = new OrderLine();
+        a2.setReceiverName("李想");
+        a2.setReceiverMobile("15200003622");
+        a2.setProvince("湖北省");
+        a2.setCity("武汉市");
+        a2.setDetailAddress("一单元103");
+        a2.setProductName("草膘牛精选");
+        a2.setQuantity(new BigDecimal("1"));
+        OrderLine b = new OrderLine();
+        b.setReceiverName("张大明");
+        b.setReceiverMobile("18100004645");
+        b.setProvince("上海市");
+        b.setCity("静安区");
+        b.setDetailAddress("5号楼603室");
+        b.setProductName("冰碴全羊");
+        b.setQuantity(new BigDecimal("3"));
+
+        OrderSnapshotSheet sheet = OrderSnapshotSheet.fromLines(List.of(a1, a2, b), "2026-12-11", "A");
+        assertEquals(2, sheet.totalOrders());
+        assertEquals(0, new BigDecimal("5").compareTo(sheet.totalPieces()));
+        OrderSnapshotSheet.Row li = sheet.rows().stream()
+                .filter(r -> "李想".equals(r.receiverName())).findFirst().orElseThrow();
+        assertTrue(li.goodsText().contains("胡杨鸽*1"));
+        assertTrue(li.goodsText().contains("草膘牛精选*1"));
+        assertEquals("152--------3622", li.maskedMobile());
+        assertTrue(li.briefAddress().contains("--------"));
+
+        byte[] xlsx = new OrderSnapshotExcelWriter().write(sheet);
+        byte[] png = new OrderSnapshotImageRenderer().renderPng(sheet);
+        assertTrue(xlsx.length > 100);
+        assertTrue(png.length > 500);
+        assertEquals((byte) 0x89, png[0]);
+    }
+
+    @Test
+    void businessDayWindowIsFourteenToNextFourteen() {
+        // 10:00 仍属昨日业务日；15:00 属今日
+        assertEquals(java.time.LocalDate.of(2026, 12, 10),
+                OrderShipPeriod.businessDayOf(java.time.LocalDateTime.of(2026, 12, 11, 10, 0)));
+        assertEquals(java.time.LocalDate.of(2026, 12, 11),
+                OrderShipPeriod.businessDayOf(java.time.LocalDateTime.of(2026, 12, 11, 14, 0)));
+        assertEquals(java.time.LocalDate.of(2026, 12, 11),
+                OrderShipPeriod.businessDayOf(java.time.LocalDateTime.of(2026, 12, 11, 21, 0)));
+        OrderShipPeriod.Range range = OrderShipPeriod.businessDayRange(java.time.LocalDate.of(2026, 12, 11));
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), range.start());
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 12, 14, 0), range.endExclusive());
+        assertEquals("DAY", range.code());
     }
 }

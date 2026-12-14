@@ -65,6 +65,18 @@ public class OnlineKfDebaoTraceVO {
         @Schema(description = "收件地区：省 市 区")
         private String receiverRegion;
 
+        @Schema(description = "收件详细地址")
+        private String receiverAddress;
+
+        @Schema(description = "店铺名称")
+        private String shopName;
+
+        @Schema(description = "卖家备注/跟单信息")
+        private String sellerMessage;
+
+        @Schema(description = "商品摘要")
+        private String goodsSummary;
+
         @Schema(description = "发货仓库")
         private String warehouseName;
 

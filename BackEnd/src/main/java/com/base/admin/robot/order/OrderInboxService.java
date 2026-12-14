@@ -7,6 +7,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -224,6 +225,62 @@ public class OrderInboxService {
             log.warn("load private period inbox failed: {}", ex.getMessage());
         }
         return new PeriodLoad(chron, range);
+    }
+
+    /**
+     * 业务日汇总：D 14:00（含）～ D+1 14:00（不含）= A 下午 + B 上午。
+     */
+    public DayLoad loadDayTexts(String conversationId, LocalDate businessDay) {
+        OrderShipPeriod.Range range = OrderShipPeriod.businessDayRange(
+                businessDay == null ? OrderShipPeriod.businessDayOf(LocalDateTime.now()) : businessDay);
+        LocalDate d = range.start().toLocalDate();
+        LocalDateTime start = range.start();
+        LocalDateTime endExclusive = range.endExclusive();
+        List<String> chron = new ArrayList<>();
+        if (!StringUtils.hasText(conversationId)) {
+            return new DayLoad(chron, d, start, endExclusive);
+        }
+        try {
+            if (groupMessageStore != null) {
+                for (String stored : groupMessageStore.listRangeContents(conversationId, start, endExclusive)) {
+                    addWindowText(chron, stored, true);
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("load business-day group messages failed: {}", ex.getMessage());
+        }
+        Timestamp startTs = Timestamp.valueOf(start);
+        Timestamp endTs = Timestamp.valueOf(endExclusive);
+        try {
+            List<String> inbox = jdbc.query("""
+                    SELECT content FROM robot_order_inbox
+                     WHERE open_conversation_id = ? AND is_active = 1
+                       AND create_time >= ? AND create_time < ?
+                     ORDER BY id ASC
+                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
+            for (String c : inbox) {
+                addWindowText(chron, c, false);
+            }
+        } catch (Exception ex) {
+            log.warn("load business-day inbox failed: {}", ex.getMessage());
+        }
+        try {
+            List<String> logs = jdbc.query("""
+                    SELECT content FROM robot_message_log
+                     WHERE open_conversation_id = ? AND direction = 'IN'
+                       AND create_time >= ? AND create_time < ?
+                     ORDER BY id ASC
+                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
+            for (String c : logs) {
+                addWindowText(chron, c, false);
+            }
+        } catch (Exception ex) {
+            log.warn("load business-day message log failed: {}", ex.getMessage());
+        }
+        return new DayLoad(chron, d, start, endExclusive);
+    }
+
+    public record DayLoad(List<String> texts, LocalDate businessDay, LocalDateTime start, LocalDateTime endExclusive) {
     }
 
     public void markPeriodConsumed(String conversationId, LocalDateTime start, LocalDateTime endExclusive) {

@@ -25,6 +25,9 @@ public class DingTalkProperties {
     /** 生成发货单专用机器人 */
     private ShipRobot shipRobot = new ShipRobot();
 
+    /** ERP 订单助手专用机器人 */
+    private ErpRobot erpRobot = new ErpRobot();
+
     /**
      * 面试邀约简历上传的企业钉盘 spaceId（强烈建议配置）。
      * 留空则尝试自动选用企业盘 org space；不再回退 APP 空间（APP 授权仅约 1 小时）。
@@ -54,6 +57,14 @@ public class DingTalkProperties {
         /** 生成发货单机器人的 ClientId / robotCode */
         private String clientId = "dingnx93bzawd1ufgfkk";
         /** 该机器人的 Client Secret，用于 Stream、下载文件和发送发货单 */
+        private String clientSecret = "";
+    }
+
+    @Data
+    public static class ErpRobot {
+        /** ERP 订单助手 ClientId / robotCode */
+        private String clientId = "dingka8wptf8pbhlahxu";
+        /** 该机器人的 Client Secret，用于 Stream 与单聊发文件 */
         private String clientSecret = "";
     }
 }

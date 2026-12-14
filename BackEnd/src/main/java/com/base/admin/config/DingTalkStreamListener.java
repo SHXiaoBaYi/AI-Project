@@ -1,5 +1,6 @@
 package com.base.admin.config;
 
+import com.base.admin.robot.order.OrderErpRobotService;
 import com.base.admin.robot.order.OrderShipRobotService;
 import com.base.admin.service.DingTalkAppService;
 import com.base.admin.service.DingTalkRobotAssistantService;
@@ -17,12 +18,15 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * 钉钉 Stream：订阅机器人单聊消息，转给日程助手桥接服务。
+ * 钉钉 Stream：主应用（小灵通）+ 发货单机器人 + ERP 订单助手。
  */
 @Slf4j
 @Component
@@ -34,9 +38,11 @@ public class DingTalkStreamListener implements ApplicationRunner {
     private final DingTalkAppService dingTalkAppService;
     private final DingTalkRobotAssistantService robotAssistantService;
     private final OrderShipRobotService orderShipRobotService;
+    private final OrderErpRobotService orderErpRobotService;
 
     private volatile OpenDingTalkClient client;
     private volatile OpenDingTalkClient shipClient;
+    private volatile OpenDingTalkClient erpClient;
 
     @Override
     public void run(ApplicationArguments args) {
@@ -49,29 +55,48 @@ public class DingTalkStreamListener implements ApplicationRunner {
             log.info("钉钉应用未启用或缺少 ClientId/Secret，跳过机器人 Stream 连接");
             return;
         }
+        Set<String> started = new HashSet<>();
         try {
             this.client = startStream(credential.clientId(), credential.clientSecret(), credential.clientId());
-            log.info("钉钉机器人 Stream 已连接（topic={}），单聊消息将转日程助手", DingTalkStreamTopics.BOT_MESSAGE_TOPIC);
+            started.add(credential.clientId().toLowerCase());
+            log.info("钉钉机器人 Stream 已连接（topic={}）robotCode={}",
+                    DingTalkStreamTopics.BOT_MESSAGE_TOPIC, credential.clientId());
         } catch (Exception ex) {
             log.error("钉钉机器人 Stream 启动失败: {}", ex.getMessage(), ex);
         }
+
         DingTalkAppService.Credential ship = orderShipRobotService.credential();
         if (ship == null) {
-            log.warn("生成发货单机器人 {} 未配置 Client Secret，无法接入该机器人的消息", orderShipRobotService.robotCode());
-            return;
+            log.warn("生成发货单机器人 {} 未配置 Client Secret，无法接入该机器人的消息",
+                    orderShipRobotService.robotCode());
+        } else if (!started.contains(ship.clientId().toLowerCase())) {
+            try {
+                this.shipClient = startStream(ship.clientId(), ship.clientSecret(), ship.clientId());
+                started.add(ship.clientId().toLowerCase());
+                log.info("生成发货单机器人 Stream 已连接 robotCode={}", ship.clientId());
+            } catch (Exception ex) {
+                log.error("生成发货单机器人 Stream 启动失败: {}", ex.getMessage(), ex);
+            }
         }
-        if (ship.clientId().equalsIgnoreCase(credential.clientId())) {
-            return;
-        }
-        try {
-            this.shipClient = startStream(ship.clientId(), ship.clientSecret(), ship.clientId());
-            log.info("生成发货单机器人 Stream 已连接 robotCode={}", ship.clientId());
-        } catch (Exception ex) {
-            log.error("生成发货单机器人 Stream 启动失败: {}", ex.getMessage(), ex);
+
+        DingTalkAppService.Credential erp = orderErpRobotService.credential();
+        if (erp == null) {
+            log.warn("ERP订单助手 {} 未配置 Client Secret，无法接入该机器人的消息",
+                    orderErpRobotService.robotCode());
+        } else if (!started.contains(erp.clientId().toLowerCase())) {
+            try {
+                this.erpClient = startStream(erp.clientId(), erp.clientSecret(), erp.clientId());
+                log.info("ERP订单助手 Stream 已连接 robotCode={}", erp.clientId());
+            } catch (Exception ex) {
+                log.error("ERP订单助手 Stream 启动失败: {}", ex.getMessage(), ex);
+            }
+        } else if (!StringUtils.hasText(orderErpRobotService.robotCode())) {
+            log.warn("ERP订单助手 ClientId 未配置");
         }
     }
 
-    private OpenDingTalkClient startStream(String clientId, String clientSecret, String streamRobotCode) throws Exception {
+    private OpenDingTalkClient startStream(String clientId, String clientSecret, String streamRobotCode)
+            throws Exception {
         OpenDingTalkClient streamClient = OpenDingTalkStreamClientBuilder.custom()
                 .credential(new AuthClientCredential(clientId, clientSecret))
                 .registerCallbackListener(
@@ -93,6 +118,7 @@ public class DingTalkStreamListener implements ApplicationRunner {
     public void stop() {
         stopOne(this.client);
         stopOne(this.shipClient);
+        stopOne(this.erpClient);
     }
 
     private void stopOne(OpenDingTalkClient c) {

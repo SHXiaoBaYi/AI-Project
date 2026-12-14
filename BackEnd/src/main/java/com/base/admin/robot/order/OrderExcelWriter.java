@@ -16,8 +16,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,7 +25,6 @@ import java.util.List;
 @Component
 public class OrderExcelWriter {
 
-    private static final DateTimeFormatter PAY_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final String SHIP_TPL = "order-templates/ship-sheet3.xlsx";
     private static final String ERP_BOUTIQUE_TPL = "order-templates/erp-boutique.xls";
     private static final String ERP_COLD_TPL = "order-templates/erp-cold-sf.xls";
@@ -199,9 +196,6 @@ public class OrderExcelWriter {
                 }
             }
 
-            String payTime = StringUtils.hasText(batch.getPayTime())
-                    ? normalizePayTime(batch.getPayTime())
-                    : LocalDateTime.now().format(PAY_FMT);
             int r = 1;
             int fallbackSeq = 1;
             for (OrderLine line : lines) {
@@ -244,14 +238,8 @@ public class OrderExcelWriter {
                     setString(row.getCell(12), price.stripTrailingZeros().toPlainString());
                 }
                 setString(row.getCell(13), "");
-                setString(row.getCell(14), payTime);
-                BigDecimal payAmount = line.getAmount();
-                if (payAmount == null && price != null && line.getQuantity() != null) {
-                    payAmount = price.multiply(line.getQuantity());
-                }
-                if (payAmount != null) {
-                    row.getCell(15).setCellValue(payAmount.doubleValue());
-                }
+                setString(row.getCell(14), "");
+                setString(row.getCell(15), "");
                 setString(row.getCell(16), "线下支付");
                 String sellerMsg = StringUtils.hasText(line.getRemark())
                         ? line.getRemark().trim()
@@ -350,15 +338,6 @@ public class OrderExcelWriter {
             return;
         }
         cell.setCellValue(value == null ? "" : value);
-    }
-
-    private static String normalizePayTime(String raw) {
-        String s = raw.replace("：", ":").trim();
-        if (s.matches("\\d{1,2}:\\d{2}(/\\d{1,2}:\\d{2})?")) {
-            String first = s.split("/")[0].trim();
-            return LocalDateTime.now().toLocalDate() + " " + (first.length() == 4 ? "0" + first : first) + ":00";
-        }
-        return s;
     }
 
     private static String firstNonBlank(String... vals) {

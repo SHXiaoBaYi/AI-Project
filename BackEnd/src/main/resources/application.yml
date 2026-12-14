@@ -194,6 +194,9 @@ dingtalk:
   ship-robot:
     client-id: ${DINGTALK_SHIP_ROBOT_CLIENT_ID:dingnx93bzawd1ufgfkk}
     client-secret: ${DINGTALK_SHIP_ROBOT_SECRET:}
+  erp-robot:
+    client-id: ${DINGTALK_ERP_ROBOT_CLIENT_ID:dingka8wptf8pbhlahxu}
+    client-secret: ${DINGTALK_ERP_ROBOT_SECRET:}
 
 # 小灵通导单：主动拉群消息（销售粘贴无需 @；Stream 收不到未 @ 消息）
 robot:

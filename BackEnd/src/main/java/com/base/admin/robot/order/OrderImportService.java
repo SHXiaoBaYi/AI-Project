@@ -141,6 +141,13 @@ public class OrderImportService {
         return files;
     }
 
+    /** 业务日产品汇总用：合并 D 14:00～次日 14:00（A 下午 + B 上午）。 */
+    public GeneratedFiles generateForGroupDay(String openConversationId, java.time.LocalDate businessDay)
+            throws Exception {
+        OrderInboxService.DayLoad loaded = orderInboxService.loadDayTexts(openConversationId, businessDay);
+        return generateFromWindow(loaded.texts());
+    }
+
     /**
      * 单段文本：规则解析优先；行空或字段残缺时走 AI。
      */
