@@ -583,7 +583,19 @@ public class OrderErpAssistRobotHandler {
         sb.append("客服跟进人：").append(dash(firstNonBlank(
                 hit == null ? "" : hit.getFollowerName(), parsed == null ? "" : parsed.staffName()))).append('\n');
         sb.append("下单时间：").append(dash(hit == null ? "" : hit.getOrderTime())).append('\n');
-        sb.append("产品及数量：").append(dash(hit == null ? "" : hit.getGoodsSummary()));
+        sb.append("店铺名称：").append(dash(hit == null ? "" : hit.getShopName())).append('\n');
+        sb.append("产品及数量：").append(dash(hit == null ? "" : hit.getGoodsSummary())).append('\n');
+        sb.append("商品数量：").append(dash(hit == null ? "" : hit.getGoodsCount())).append('\n');
+        sb.append("订单类别：").append(dash(hit == null ? "" : hit.getOrderCategory())).append('\n');
+        sb.append("第三方让利金额：").append(dash(hit == null ? "" : hit.getThirdDiscountAmount())).append('\n');
+        sb.append("订单重量：").append(dash(hit == null ? "" : hit.getOrderWeight())).append('\n');
+        sb.append("订单来源：").append(dash(hit == null ? "" : hit.getOrderSource())).append('\n');
+        sb.append("包裹重量：").append(dash(hit == null ? "" : hit.getPackageWeight())).append('\n');
+        sb.append("卖家备注：").append(dash(hit == null ? "" : hit.getSellerMessage())).append('\n');
+        sb.append("买家留言：").append(dash(hit == null ? "" : hit.getBuyerMessage())).append('\n');
+        sb.append("运单号：").append(dash(hit == null ? "" : hit.getLogisticsNo())).append('\n');
+        sb.append("平台备注：").append(dash(hit == null ? "" : hit.getPlatformRemark())).append('\n');
+        sb.append("系统备注：").append(dash(hit == null ? "" : hit.getSystemRemark()));
         return sb.toString();
     }
 

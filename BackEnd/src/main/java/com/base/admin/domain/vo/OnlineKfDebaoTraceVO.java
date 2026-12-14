@@ -95,6 +95,33 @@ public class OnlineKfDebaoTraceVO {
         @Schema(description = "下单时间")
         private String orderTime;
 
+        @Schema(description = "商品数量")
+        private String goodsCount;
+
+        @Schema(description = "订单类别")
+        private String orderCategory;
+
+        @Schema(description = "第三方让利金额")
+        private String thirdDiscountAmount;
+
+        @Schema(description = "订单重量")
+        private String orderWeight;
+
+        @Schema(description = "订单来源")
+        private String orderSource;
+
+        @Schema(description = "包裹重量")
+        private String packageWeight;
+
+        @Schema(description = "买家留言")
+        private String buyerMessage;
+
+        @Schema(description = "平台备注")
+        private String platformRemark;
+
+        @Schema(description = "系统备注")
+        private String systemRemark;
+
         @Schema(description = "发货仓库")
         private String warehouseName;
 

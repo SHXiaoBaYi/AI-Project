@@ -665,10 +665,11 @@ public class DebaoPopClient {
         if (!StringUtils.hasText(trace.getSenderName())) {
             trace.setSenderName(labeled(remark, "发货人", "发件人"));
         }
-        String buyerNick = firstOrderText(order, "buyerNick");
-        trace.setBuyerName(firstOrderText(order, "vipName", "buyerName", "memberName"));
-        if (!StringUtils.hasText(trace.getBuyerName()) && !looksLikeMobile(buyerNick)) {
-            trace.setBuyerName(buyerNick);
+        // 线上订单里的买家昵称就是下单人
+        String buyerNick = firstOrderText(order, "buyerNick", "buyerNickname");
+        trace.setBuyerName(buyerNick);
+        if (!StringUtils.hasText(trace.getBuyerName())) {
+            trace.setBuyerName(firstOrderText(order, "vipName", "buyerName", "memberName"));
         }
         if (!StringUtils.hasText(trace.getBuyerName())) {
             trace.setBuyerName(labeled(remark, "下单人"));
@@ -687,6 +688,13 @@ public class DebaoPopClient {
                 trace.setBuyerContact(vipNo);
             }
         }
+        // 多数订单没有单独的下单人，发件人就是下单人
+        if (!StringUtils.hasText(trace.getBuyerName())) {
+            trace.setBuyerName(trace.getSenderName());
+        }
+        if (!StringUtils.hasText(trace.getBuyerContact())) {
+            trace.setBuyerContact(firstOrderText(order, "sendMobile", "sendPhone", "senderMobile", "senderPhone"));
+        }
         trace.setFollowerName(firstOrderText(order, "serviceStaffName", "followStaffName", "followName",
                 "customerServiceName", "csName", "afterSaleName", "serviceName"));
         if (!StringUtils.hasText(trace.getFollowerName())) {
@@ -695,6 +703,25 @@ public class DebaoPopClient {
         trace.setOrderTime(firstOrderText(order, "orderTime", "sourceCreateDate", "sourceCreateTime",
                 "createDate", "payDate", "orderDate"));
         trace.setGoodsSummary(extractGoodsSummary(order));
+        trace.setGoodsCount(goodsCountOf(order));
+        trace.setOrderCategory(orderCategoryOf(order));
+        trace.setThirdDiscountAmount(firstOrderText(order, "thirdDiscountAmount", "thirdPartyDiscountAmount",
+                "platformDiscountAmount", "platformAgioAmount", "orderAgioAmount", "agioAmount",
+                "concessionAmount", "platformConcessionAmount", "thridDiscountAmount"));
+        trace.setOrderWeight(firstOrderText(order, "orderWeight", "goodsWeight", "weight"));
+        trace.setOrderSource(firstOrderText(order, "orderSourceName", "sourceName", "orderFromName",
+                "tradeSource", "orderSource", "orderFrom", "platformName"));
+        trace.setPackageWeight(firstOrderText(order, "packageWeight", "parcelWeight", "packWeight",
+                "logisticsWeight"));
+        trace.setBuyerMessage(firstOrderText(order, "buyerMessage", "buyerMemo", "buyerRemark", "leaveMessage"));
+        trace.setPlatformRemark(firstOrderText(order, "platformRemark", "platformMemo", "platformMessage"));
+        trace.setSystemRemark(firstOrderText(order, "systemRemark", "systemMemo", "sysRemark", "systemMessage"));
+        if (!StringUtils.hasText(trace.getShopName())) {
+            trace.setShopName(firstOrderText(order, "shopName", "shopNick"));
+        }
+        if (!StringUtils.hasText(trace.getSellerMessage())) {
+            trace.setSellerMessage(firstOrderText(order, "sellerMessage", "sellerMemo", "sellerRemark"));
+        }
         trace.setWarehouseName(order.path("warehouseName").asText(""));
         trace.setLogisticsNo(StringUtils.hasText(logisticsNo) ? logisticsNo : order.path("logisticsNo").asText(""));
         trace.setSystemLogisticsCompanyCode(StringUtils.hasText(companyCode)
@@ -818,39 +845,140 @@ public class DebaoPopClient {
         return null;
     }
 
+    /**
+     * 产品及数量只认订单商品：平台商品名称 + 数量。
+     * 企得宝有时把 ordersGoods 做成数组，有时单品直接给一个对象。
+     */
     private static String extractGoodsSummary(JsonNode order) {
         StringBuilder sb = new StringBuilder();
-        JsonNode details = firstArray(order, "ordersGoods", "orderGoods", "orderGoodsList",
-                "orderDetails", "goodsList", "goodsInfos", "skuList", "details");
-        if (details != null && details.isArray()) {
-            for (JsonNode d : details) {
-                String name = firstOrderText(d, "platformGoodsName", "goodsName", "goodsTitle",
-                        "skuName", "itemName", "shortGoodsName", "title");
-                String qty = firstOrderText(d, "quantity", "num", "goodsNum", "qty", "goodsQuantity", "buyNum");
+        appendGoods(sb, firstGoodsNode(order));
+        return sb.toString();
+    }
+
+    private static String goodsCountOf(JsonNode order) {
+        String direct = directText(order, "goodsCount", "goodsNum", "orderGoodsNum", "totalQuantity");
+        if (StringUtils.hasText(direct)) {
+            return piece(direct);
+        }
+        java.math.BigDecimal sum = java.math.BigDecimal.ZERO;
+        boolean any = false;
+        JsonNode goods = firstGoodsNode(order);
+        if (goods != null && goods.isArray()) {
+            for (JsonNode item : goods) {
+                String qty = item == null ? "" : directText(item, "quantity", "goodsQuantity", "num");
                 if (!StringUtils.hasText(qty)) {
-                    qty = "1";
-                }
-                if (!StringUtils.hasText(name)) {
                     continue;
                 }
-                if (!sb.isEmpty()) {
-                    sb.append('；');
-                }
-                String shownQty = qty.endsWith("件") ? qty : qty + "件";
-                sb.append(name).append(' ').append(shownQty);
-            }
-        }
-        if (sb.isEmpty()) {
-            String fallback = directText(order, "platformGoodsName", "goodsName", "goodsTitle", "itemTitle");
-            if (StringUtils.hasText(fallback)) {
-                String qty = directText(order, "goodsQuantity", "goodsCount", "quantity");
-                sb.append(fallback);
-                if (StringUtils.hasText(qty)) {
-                    sb.append(' ').append(qty.endsWith("件") ? qty : qty + "件");
+                try {
+                    sum = sum.add(new java.math.BigDecimal(qty.trim()));
+                    any = true;
+                } catch (Exception ignored) {
+                    any = true;
                 }
             }
+        } else if (goods != null && goods.isObject()) {
+            String qty = directText(goods, "quantity", "goodsQuantity", "num");
+            if (StringUtils.hasText(qty)) {
+                return piece(qty);
+            }
         }
-        return sb.toString();
+        if (!any) {
+            return "";
+        }
+        return piece(sum.stripTrailingZeros().toPlainString());
+    }
+
+    private static String piece(String qty) {
+        if (!StringUtils.hasText(qty)) {
+            return "";
+        }
+        String value = qty.trim();
+        if (value.endsWith(".0")) {
+            value = value.substring(0, value.length() - 2);
+        }
+        return value.endsWith("件") ? value : value + "件";
+    }
+
+    private static String orderCategoryOf(JsonNode order) {
+        String named = firstOrderText(order, "orderTypeName", "orderCategoryName", "orderKindName", "orderCategory");
+        if (StringUtils.hasText(named) && !named.matches("\\d+")) {
+            return named;
+        }
+        String code = firstOrderText(order, "orderTypeCode", "orderType");
+        if (!StringUtils.hasText(code)) {
+            code = named;
+        }
+        return switch (code == null ? "" : code.trim()) {
+            case "1" -> "代收货款";
+            case "2" -> "在线交易";
+            case "3" -> "线下交易";
+            default -> StringUtils.hasText(named) ? named : "";
+        };
+    }
+
+    private static JsonNode firstGoodsNode(JsonNode order) {
+        if (order == null || !order.isObject()) {
+            return null;
+        }
+        for (String key : new String[]{"ordersGoods", "orderGoods", "orderGoodsList"}) {
+            JsonNode node = findField(order, key);
+            if (node != null && !node.isNull() && !node.isMissingNode()) {
+                return node;
+            }
+        }
+        return null;
+    }
+
+    private static void appendGoods(StringBuilder sb, JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return;
+        }
+        if (node.isTextual()) {
+            String raw = node.asText("").trim();
+            if (raw.startsWith("[") || raw.startsWith("{")) {
+                try {
+                    appendGoods(sb, new com.fasterxml.jackson.databind.ObjectMapper().readTree(raw));
+                } catch (Exception ignored) {
+                    // 不是商品 JSON
+                }
+            }
+            return;
+        }
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                appendGoods(sb, item);
+            }
+            return;
+        }
+        if (!node.isObject()) {
+            return;
+        }
+        String name = directText(node, "platformGoodsName");
+        if (!StringUtils.hasText(name)) {
+            name = directText(node, "goodsName", "goodsTitle");
+        }
+        if (StringUtils.hasText(name)) {
+            String qty = directText(node, "quantity", "goodsQuantity", "num");
+            if (!StringUtils.hasText(qty)) {
+                qty = "1";
+            }
+            if (qty.endsWith(".0")) {
+                qty = qty.substring(0, qty.length() - 2);
+            }
+            if (!sb.isEmpty()) {
+                sb.append('；');
+            }
+            sb.append(name).append(' ').append(qty.endsWith("件") ? qty : qty + "件");
+            return;
+        }
+        var fields = node.fields();
+        while (fields.hasNext()) {
+            var entry = fields.next();
+            JsonNode child = entry.getValue();
+            if (child != null && (child.isArray() || child.isObject() || child.isTextual())) {
+                appendGoods(sb, child);
+            }
+        }
     }
 
     /**

@@ -28,11 +28,52 @@ class DebaoOrderTraceMapTest {
         var trace = DebaoPopClient.toOrderTrace(order, "SF1", "SF");
         assertEquals("小雪", trace.getSalesperson());
         assertEquals("李雷", trace.getSenderName());
-        assertEquals("王购买", trace.getBuyerName());
+        assertEquals("13900001111", trace.getBuyerName());
         assertEquals("13900001111", trace.getBuyerContact());
+        assertEquals("3件", trace.getGoodsCount());
         assertEquals("王秀茹", trace.getFollowerName());
         assertTrue(trace.getGoodsSummary().contains("冰碴驹俐全羊 1件"));
         assertTrue(trace.getGoodsSummary().contains("新疆胡杨鸽 2件"));
+    }
+
+    @Test
+    void senderFillsBuyerWhenOrdererMissingAndSingleGoodsObjectCounts() throws Exception {
+        var order = new ObjectMapper().readTree("""
+                {
+                  "orderNo": "SO281A0902211948",
+                  "sendName": "黎晶晶",
+                  "sendMobile": "13114096414",
+                  "shopName": "吾悦店-精品",
+                  "orderTypeName": "普通订单",
+                  "thirdDiscountAmount": "1.50",
+                  "orderWeight": "8.2",
+                  "orderSourceName": "手工录入",
+                  "packageWeight": "8.5",
+                  "sellerMessage": "营业员：小雪",
+                  "buyerMessage": "请放门口",
+                  "platformRemark": "平台加急",
+                  "systemRemark": "系统已审",
+                  "ordersGoods": {"platformGoodsName": "冰碴驹俐全羊", "quantity": 2}
+                }
+                """);
+        var trace = DebaoPopClient.toOrderTrace(order, "SF1", "SF");
+        assertEquals("小雪", trace.getSalesperson());
+        assertEquals("黎晶晶", trace.getSenderName());
+        assertEquals("黎晶晶", trace.getBuyerName());
+        assertEquals("13114096414", trace.getBuyerContact());
+        assertEquals("冰碴驹俐全羊 2件", trace.getGoodsSummary());
+        assertEquals("2件", trace.getGoodsCount());
+        assertEquals("吾悦店-精品", trace.getShopName());
+        assertEquals("普通订单", trace.getOrderCategory());
+        assertEquals("1.50", trace.getThirdDiscountAmount());
+        assertEquals("8.2", trace.getOrderWeight());
+        assertEquals("手工录入", trace.getOrderSource());
+        assertEquals("8.5", trace.getPackageWeight());
+        assertEquals("营业员：小雪", trace.getSellerMessage());
+        assertEquals("请放门口", trace.getBuyerMessage());
+        assertEquals("SF1", trace.getLogisticsNo());
+        assertEquals("平台加急", trace.getPlatformRemark());
+        assertEquals("系统已审", trace.getSystemRemark());
     }
 
     @Test
