@@ -888,6 +888,37 @@ class OrderImportP0Test {
     }
 
     @Test
+    void logisticsScriptFollowsFourScenesAndKeepsOnlyTheAskedOrder() throws Exception {
+        var drop = OrderTraceReplyAiAssist.parseScene("""
+                {"intent":"UNATTENDED_DROP","place":"家门口","proxyWho":"","buyerName":""}
+                """);
+        assertTrue(drop.isPresent());
+        assertEquals("UNATTENDED_DROP", drop.get().intent());
+        String placed = OrderTraceReplyAiAssist.renderReply(
+                drop.get().intent(), "黎晶晶", "全羊", drop.get().place(), "", "");
+        assertTrue(placed.contains("您为【黎晶晶】购买的【全羊】"));
+        assertTrue(placed.contains("包裹已放置在【家门口】"));
+        assertTrue(placed.contains("放入冰箱冷冻保存"));
+
+        String assist = OrderTraceReplyAiAssist.renderReply("NEED_ASSIST", "杨宝珍", "全羊", "", "", "李雷");
+        assertTrue(assist.startsWith("李雷，您好！"));
+        assertTrue(assist.contains("无法联系上收货人【杨宝珍】"));
+
+        String signed = OrderTraceReplyAiAssist.renderReply("PROXY_SIGN", "高先生", "全羊", "", "公司前台", "");
+        assertTrue(signed.contains("已由【公司前台】签收"));
+
+        String rejected = OrderTraceReplyAiAssist.renderReply("REJECT_UNKNOWN_SENDER", "杨宝珍", "全羊", "", "", "");
+        assertTrue(rejected.contains("不清楚寄件人信息"));
+
+        var om = new ObjectMapper();
+        var target = om.readTree("{\"orderNo\":\"SO281A0902929669\",\"receiverMobile\":\"15623463157\"}");
+        var other = om.readTree("{\"orderNo\":\"SOOTHER0001\",\"receiverMobile\":\"15623463157\"}");
+        assertTrue(com.base.admin.service.DebaoPopClient.orderMatches(target, "15623463157", "SO281A0902929669", ""));
+        assertFalse(com.base.admin.service.DebaoPopClient.orderMatches(other, "15623463157", "SO281A0902929669", ""));
+        assertTrue(com.base.admin.service.DebaoPopClient.orderMatches(other, "15623463157", "", ""));
+    }
+
+    @Test
     void orderSnapshotMergesSameReceiverAndBuildsFiles() throws Exception {
         OrderLine a1 = new OrderLine();
         a1.setReceiverName("李想");

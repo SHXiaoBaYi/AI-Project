@@ -332,10 +332,11 @@ public class DebaoPopClient {
         return new ScanOrders(matched, scanned, null);
     }
 
-    static boolean orderMatches(JsonNode order, String mobile, String orderNo, String tradeNo) {
+    public static boolean orderMatches(JsonNode order, String mobile, String orderNo, String tradeNo) {
         boolean byNo = StringUtils.hasText(orderNo) || StringUtils.hasText(tradeNo);
-        if (byNo && orderIdHit(order, orderNo, tradeNo)) {
-            return true;
+        // 已经给了单号时只认这一单，不用手机号把同一收件人的其他订单带出来
+        if (byNo) {
+            return orderIdHit(order, orderNo, tradeNo);
         }
         if (StringUtils.hasText(mobile)) {
             return phoneMatches(mobile,
@@ -558,12 +559,50 @@ public class DebaoPopClient {
                 order.path("shopNick").asText("")));
         trace.setSellerMessage(order.path("sellerMessage").asText(
                 order.path("sellerMemo").asText("")));
+        trace.setSalesperson(firstOrderText(order, "salesManName", "salesmanName", "salesMan", "employeeName"));
+        if (!StringUtils.hasText(trace.getSalesperson())) {
+            trace.setSalesperson(labeled(trace.getSellerMessage(), "营业员", "销售"));
+        }
+        trace.setSenderName(firstOrderText(order, "sendName", "senderName"));
+        if (!StringUtils.hasText(trace.getSenderName())) {
+            trace.setSenderName(labeled(trace.getSellerMessage(), "发货人", "发件人"));
+        }
+        trace.setOrderTime(firstOrderText(order, "orderTime", "sourceCreateDate", "sourceCreateTime",
+                "createDate", "payDate", "orderDate"));
         trace.setGoodsSummary(extractGoodsSummary(order));
         trace.setWarehouseName(order.path("warehouseName").asText(""));
         trace.setLogisticsNo(StringUtils.hasText(logisticsNo) ? logisticsNo : order.path("logisticsNo").asText(""));
         trace.setSystemLogisticsCompanyCode(StringUtils.hasText(companyCode)
                 ? companyCode : order.path("systemLogisticsCompanyCode").asText(""));
         return trace;
+    }
+
+    private static String firstOrderText(JsonNode order, String... keys) {
+        if (order == null || keys == null) {
+            return "";
+        }
+        for (String key : keys) {
+            String value = order.path(key).asText("");
+            if (StringUtils.hasText(value) && !"null".equalsIgnoreCase(value.trim())) {
+                return value.trim();
+            }
+        }
+        return "";
+    }
+
+    private static String labeled(String message, String... labels) {
+        if (!StringUtils.hasText(message) || labels == null) {
+            return "";
+        }
+        for (String label : labels) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile(label + "\\s*[:：]\\s*([^；;，,\\n]+)")
+                    .matcher(message);
+            if (m.find()) {
+                return m.group(1).trim();
+            }
+        }
+        return "";
     }
 
     private static String extractGoodsSummary(JsonNode order) {
@@ -584,9 +623,10 @@ public class DebaoPopClient {
                     continue;
                 }
                 if (!sb.isEmpty()) {
-                    sb.append(' ');
+                    sb.append('；');
                 }
-                sb.append(name).append('*').append(qty);
+                String shownQty = qty.endsWith("件") ? qty : qty + "件";
+                sb.append(name).append(' ').append(shownQty);
             }
         }
         if (sb.isEmpty()) {

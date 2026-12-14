@@ -74,8 +74,17 @@ public class OnlineKfDebaoTraceVO {
         @Schema(description = "卖家备注/跟单信息")
         private String sellerMessage;
 
-        @Schema(description = "商品摘要")
+        @Schema(description = "商品及数量")
         private String goodsSummary;
+
+        @Schema(description = "销售")
+        private String salesperson;
+
+        @Schema(description = "发货人")
+        private String senderName;
+
+        @Schema(description = "下单时间")
+        private String orderTime;
 
         @Schema(description = "发货仓库")
         private String warehouseName;

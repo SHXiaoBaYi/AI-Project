@@ -1,6 +1,5 @@
 package com.base.admin.robot.order;
 
-import com.base.admin.domain.dto.OnlineKfDebaoTraceDTO;
 import com.base.admin.domain.vo.OnlineKfDebaoTraceVO;
 import com.base.admin.robot.RobotReply;
 import com.base.admin.robot.RobotSessionService;
@@ -492,132 +491,142 @@ public class OrderErpAssistRobotHandler {
 
     private String handleOneLogistics(String staffId, OrderLogisticsUtteranceParser.Parsed parsed,
                                       boolean wantReply) {
-        String utteranceFacts = OrderLogisticsUtteranceParser.toFacts(parsed);
+        OrderTraceReplyAiAssist.Scene scene = null;
+        if (wantReply) {
+            var classified = traceReplyAiAssist.classify(parsed.raw());
+            scene = classified.orElse(null);
+        }
+        // 话术里已经有订单号时只查这一单，不把同一手机号的其他订单带回来
+        String lookupMobile = StringUtils.hasText(parsed.orderNo()) ? "" : parsed.mobile();
         OnlineKfDebaoTraceVO vo = debaoPopClient.traceByKeys(
                 debaoAppService.requireStored(),
-                parsed.mobile(),
+                lookupMobile,
                 parsed.orderNo(),
                 "");
-        // 单号未命中且有手机号时，回退按手机号再查
-        if ((vo.getOrders() == null || vo.getOrders().isEmpty())
-                && StringUtils.hasText(parsed.mobile())
-                && StringUtils.hasText(parsed.orderNo())) {
-            OnlineKfDebaoTraceDTO dto = new OnlineKfDebaoTraceDTO();
-            dto.setMobile(parsed.mobile());
-            dto.setOnlyDelivered(false);
-            vo = debaoPopClient.traceByMobile(dto, debaoAppService.requireStored());
+        if (!StringUtils.hasText(parsed.orderNo())
+                && vo.getOrders() != null && vo.getOrders().size() > 1) {
+            return "这个手机号对应多笔订单。请带上订单号（SO…）再查，避免把不相关的订单一起返回。";
         }
-        String orderFacts = summarizeTrace(vo, parsed);
-        String traceFacts = summarizeRoutes(vo);
-        if (StringUtils.hasText(vo.getError()) && (vo.getOrders() == null || vo.getOrders().isEmpty())) {
-            return "### 订单 " + nullToEmpty(parsed.orderNo()) + "\n查询失败：" + vo.getError()
-                    + "\n\n话术识别：\n" + utteranceFacts;
+        OnlineKfDebaoTraceVO.OrderTrace hit = pickMatchedOrder(vo, parsed.orderNo());
+        String orderFacts = formatOrderBasic(hit, parsed, vo == null ? "" : vo.getError());
+        String traceFacts = formatRoutes(hit);
+        String script = wantReply ? customerScript(scene, hit, parsed) : "";
+        String intent = scene == null ? "" : scene.intent();
+        logLogistics(staffId, parsed.mobile(), orderFacts, traceFacts, intent, script,
+                hit != null || !StringUtils.hasText(vo == null ? null : vo.getError()),
+                vo == null ? "" : nullToEmpty(vo.getError()));
+        StringBuilder reply = new StringBuilder();
+        reply.append("### 订单基本信息\n").append(orderFacts);
+        reply.append("\n\n### 物流轨迹\n").append(StringUtils.hasText(traceFacts) ? traceFacts : "暂无物流轨迹");
+        if (wantReply) {
+            reply.append("\n\n### 给客户的标准回复\n").append(script);
         }
-        String header = "### 订单信息\n\n" + orderFacts;
-        if (!wantReply) {
-            logLogistics(staffId, parsed.mobile(), orderFacts, traceFacts, "", header, true, "");
-            return header + (StringUtils.hasText(traceFacts) ? "\n\n### 物流轨迹\n\n" + traceFacts : "");
-        }
+        return reply.toString();
+    }
+
+    private String customerScript(OrderTraceReplyAiAssist.Scene scene,
+                                  OnlineKfDebaoTraceVO.OrderTrace hit,
+                                  OrderLogisticsUtteranceParser.Parsed parsed) {
         if (!traceReplyAiAssist.available()) {
-            return header + "\n\n### 物流轨迹\n\n" + nullToEmpty(traceFacts)
-                    + "\n\n（AI 话术未启用，已仅返回订单/轨迹事实）";
+            return "话术场景要先用 AI 分析您粘贴的第一段话，当前 AI 未启用。";
         }
-        var ai = traceReplyAiAssist.analyze(parsed.mobile(), utteranceFacts, orderFacts, traceFacts);
-        if (ai.isEmpty()) {
-            logLogistics(staffId, parsed.mobile(), orderFacts, traceFacts, "UNKNOWN", orderFacts, false, "ai empty");
-            return header + "\n\n### 物流轨迹\n\n" + nullToEmpty(traceFacts)
-                    + "\n\n未能生成标准话术，请人工跟进。";
+        if (scene == null) {
+            return "没能从您粘贴的第一段话里判断出场景，请再发一次跟单说明。";
         }
-        var r = ai.get();
-        logLogistics(staffId, parsed.mobile(), orderFacts, traceFacts, r.intent(), r.reply(), true, "");
-        return header
-                + "\n\n### 物流场景：" + r.intent()
-                + "\n\n" + r.reply()
-                + (StringUtils.hasText(traceFacts) ? "\n\n### 物流轨迹\n\n" + traceFacts : "");
+        if (OrderTraceReplyAiAssist.INTENT_UNKNOWN.equals(scene.intent())) {
+            return "这段话没有对上四个标准场景（无人接听已放置、代签收、联系不上需协助、不清楚发件人拒收），请人工写回复。";
+        }
+        String receiver = firstNonBlank(hit == null ? "" : hit.getReceiverName(), parsed.receiverName());
+        String goods = goodsNameOnly(hit == null ? "" : hit.getGoodsSummary());
+        String place = firstNonBlank(scene.place(), parsed.placeHint());
+        String buyer = firstNonBlank(scene.buyerName(), hit == null ? "" : hit.getSenderName());
+        return OrderTraceReplyAiAssist.renderReply(scene.intent(), receiver, goods, place, scene.proxyWho(), buyer);
     }
 
-    private String summarizeTrace(OnlineKfDebaoTraceVO vo, OrderLogisticsUtteranceParser.Parsed parsed) {
-        StringBuilder sb = new StringBuilder();
-        if (parsed != null) {
-            String uf = OrderLogisticsUtteranceParser.toFacts(parsed);
-            if (StringUtils.hasText(uf)) {
-                sb.append(uf).append('\n');
-            }
-        }
-        if (vo == null) {
-            sb.append("企得宝：无结果");
-            return sb.toString().trim();
-        }
-        if (StringUtils.hasText(vo.getError())) {
-            sb.append("企得宝提示：").append(vo.getError()).append('\n');
-        }
-        if (vo.getOrders() == null || vo.getOrders().isEmpty()) {
-            sb.append("企得宝：未命中订单。");
-            return sb.toString().trim();
-        }
-        int i = 1;
-        for (OnlineKfDebaoTraceVO.OrderTrace ot : vo.getOrders()) {
-            sb.append(i++).append(". 订单号：").append(nullToEmpty(ot.getOrderNo()));
-            if (StringUtils.hasText(ot.getTradeNo())) {
-                sb.append(" / 交易号：").append(ot.getTradeNo());
-            }
-            sb.append('\n');
-            if (StringUtils.hasText(ot.getShopName())) {
-                sb.append("   店铺：").append(ot.getShopName()).append('\n');
-            }
-            sb.append("   收件：").append(nullToEmpty(ot.getReceiverName()))
-                    .append(' ').append(nullToEmpty(ot.getReceiverMobile())).append('\n');
-            if (StringUtils.hasText(ot.getReceiverRegion()) || StringUtils.hasText(ot.getReceiverAddress())) {
-                sb.append("   地址：").append(nullToEmpty(ot.getReceiverRegion()))
-                        .append(' ').append(nullToEmpty(ot.getReceiverAddress())).append('\n');
-            }
-            if (StringUtils.hasText(ot.getGoodsSummary())) {
-                sb.append("   商品：").append(ot.getGoodsSummary()).append('\n');
-            }
-            if (StringUtils.hasText(ot.getSellerMessage())) {
-                sb.append("   跟单备注：").append(ot.getSellerMessage()).append('\n');
-            }
-            if (StringUtils.hasText(ot.getLogisticsNo())) {
-                sb.append("   运单：").append(ot.getLogisticsNo());
-                if (StringUtils.hasText(ot.getSystemLogisticsCompanyCode())) {
-                    sb.append("（").append(ot.getSystemLogisticsCompanyCode()).append('）');
-                }
-                sb.append('\n');
-            }
-            if (StringUtils.hasText(ot.getWarehouseName())) {
-                sb.append("   仓库：").append(ot.getWarehouseName()).append('\n');
-            }
-            if (StringUtils.hasText(ot.getDeliveryDate())) {
-                sb.append("   发货时间：").append(ot.getDeliveryDate()).append('\n');
-            }
-            if (StringUtils.hasText(ot.getError())) {
-                sb.append("   轨迹错误：").append(ot.getError()).append('\n');
-            }
-        }
-        return sb.toString().trim();
-    }
-
-    private String summarizeRoutes(OnlineKfDebaoTraceVO vo) {
+    private static OnlineKfDebaoTraceVO.OrderTrace pickMatchedOrder(OnlineKfDebaoTraceVO vo, String orderNo) {
         if (vo == null || vo.getOrders() == null || vo.getOrders().isEmpty()) {
+            return null;
+        }
+        if (!StringUtils.hasText(orderNo)) {
+            return vo.getOrders().size() == 1 ? vo.getOrders().get(0) : null;
+        }
+        String want = orderNo.trim();
+        for (OnlineKfDebaoTraceVO.OrderTrace ot : vo.getOrders()) {
+            if (ot == null) {
+                continue;
+            }
+            if (want.equalsIgnoreCase(nullToEmpty(ot.getOrderNo()))
+                    || want.equalsIgnoreCase(nullToEmpty(ot.getTradeNo()))) {
+                return ot;
+            }
+        }
+        return null;
+    }
+
+    private static String formatOrderBasic(OnlineKfDebaoTraceVO.OrderTrace hit,
+                                           OrderLogisticsUtteranceParser.Parsed parsed,
+                                           String error) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("订单号：").append(firstNonBlank(
+                hit == null ? "" : hit.getOrderNo(), parsed.orderNo())).append('\n');
+        sb.append("销售：").append(dash(hit == null ? "" : hit.getSalesperson())).append('\n');
+        sb.append("发货人：").append(dash(hit == null ? "" : hit.getSenderName())).append('\n');
+        sb.append("客服跟进人：").append(dash(parsed.staffName())).append('\n');
+        sb.append("下单时间：").append(dash(hit == null ? "" : hit.getOrderTime())).append('\n');
+        sb.append("产品及数量：").append(dash(hit == null ? "" : hit.getGoodsSummary()));
+        if (hit == null && StringUtils.hasText(error)) {
+            sb.append("\n查询：").append(error);
+        } else if (hit == null && StringUtils.hasText(parsed.orderNo())) {
+            sb.append("\n查询：没有查到这一单，未附带其他订单。");
+        }
+        return sb.toString();
+    }
+
+    private static String formatRoutes(OnlineKfDebaoTraceVO.OrderTrace hit) {
+        if (hit == null || hit.getTraces() == null || hit.getTraces().isEmpty()) {
+            if (hit != null && StringUtils.hasText(hit.getError())) {
+                return hit.getError();
+            }
             return "";
         }
         StringBuilder sb = new StringBuilder();
-        for (OnlineKfDebaoTraceVO.OrderTrace ot : vo.getOrders()) {
-            if (ot.getTraces() == null || ot.getTraces().isEmpty()) {
-                continue;
+        if (StringUtils.hasText(hit.getLogisticsNo())) {
+            sb.append("运单：").append(hit.getLogisticsNo()).append('\n');
+        }
+        int n = 0;
+        for (OnlineKfDebaoTraceVO.RouteNode r : hit.getTraces()) {
+            if (n++ >= 8) {
+                break;
             }
-            sb.append("订单 ").append(nullToEmpty(ot.getOrderNo())).append("：\n");
-            int n = 0;
-            for (OnlineKfDebaoTraceVO.RouteNode r : ot.getTraces()) {
-                if (n++ >= 10) {
-                    break;
-                }
-                sb.append(" - ").append(nullToEmpty(r.getAcceptTime())).append(' ')
-                        .append(StringUtils.hasText(r.getRemark()) ? r.getRemark() : nullToEmpty(r.getAcceptAddress()))
-                        .append('\n');
-            }
+            sb.append("- ").append(nullToEmpty(r.getAcceptTime())).append(' ')
+                    .append(StringUtils.hasText(r.getRemark()) ? r.getRemark() : nullToEmpty(r.getAcceptAddress()))
+                    .append('\n');
         }
         return sb.toString().trim();
+    }
+
+    private static String goodsNameOnly(String summary) {
+        if (!StringUtils.hasText(summary)) {
+            return "";
+        }
+        String first = summary.split("；")[0].trim();
+        return first.replaceFirst("\\s+\\d+(?:\\.\\d+)?件$", "").trim();
+    }
+
+    private static String dash(String value) {
+        return StringUtils.hasText(value) ? value.trim() : "—";
+    }
+
+    private static String firstNonBlank(String... values) {
+        if (values == null) {
+            return "";
+        }
+        for (String value : values) {
+            if (StringUtils.hasText(value)) {
+                return value.trim();
+            }
+        }
+        return "";
     }
 
     private void logLogistics(String staffId, String mobile, String orderJson, String traceJson,
