@@ -345,7 +345,7 @@ public class DebaoPopClient {
     }
 
     /** SO / 交易号可能落在 ERP 单号、交易号或平台单号上。 */
-    static boolean orderIdHit(JsonNode order, String orderNo, String tradeNo) {
+    public static boolean orderIdHit(JsonNode order, String orderNo, String tradeNo) {
         String[] keys = {
                 "orderNo", "tradeNo", "platformOrderNo", "platformTradeNo",
                 "tid", "outOrderNo", "sourceOrderNo", "shopOrderNo"
