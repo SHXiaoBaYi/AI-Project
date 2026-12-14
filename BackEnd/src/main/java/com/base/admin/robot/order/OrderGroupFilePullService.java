@@ -355,8 +355,11 @@ public class OrderGroupFilePullService {
                     if (skipGenerated(name)) {
                         continue;
                     }
-                    Instant created = parseTime(item.path("createTime").asText(item.path("modifiedTime").asText("")));
-                    if (created != null && created.isBefore(start)) {
+                    Instant created = parseTime(item.path("createTime").asText(""));
+                    Instant modified = parseTime(item.path("modifiedTime").asText(""));
+                    boolean createdOld = created != null && created.isBefore(start);
+                    boolean modifiedOld = modified == null || modified.isBefore(start);
+                    if (createdOld && modifiedOld) {
                         olderThanWindow = true;
                         continue;
                     }
@@ -415,16 +418,21 @@ public class OrderGroupFilePullService {
         return response.body();
     }
 
-    private static boolean skipGenerated(String name) {
+    /**
+     * 只跳过机器人回群的 ERP 导入表。客户转发的「发货单-时间.xlsx」是订单来源，必须读取。
+     * 钉钉发文件不能 @，这些文件不会进回调，只能从群文件空间补读。
+     */
+    public static boolean skipGenerated(String name) {
         if (!StringUtils.hasText(name)) {
             return true;
         }
         String n = name.trim();
         String lower = n.toLowerCase();
         return lower.endsWith(".dlnk")
-                || n.startsWith("发货单-")
                 || n.startsWith("ERP精品导入-")
-                || n.startsWith("ERP冷鲜顺丰导入-");
+                || n.startsWith("ERP冷鲜顺丰导入-")
+                || n.contains("精品门店订单导入")
+                || n.contains("冷鲜顺丰导入");
     }
 
     private static Instant parseTime(String raw) {

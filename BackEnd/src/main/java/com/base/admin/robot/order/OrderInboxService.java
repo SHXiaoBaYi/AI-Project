@@ -425,11 +425,20 @@ public class OrderInboxService {
                 return;
             }
             OrderGroupFilePullService.FilePull files = groupFilePullService.pullWindowFiles(conversationId.trim(), start);
-            if (files.orderTexts() == null) {
-                return;
+            int added = 0;
+            if (files.orderTexts() != null) {
+                for (String text : files.orderTexts()) {
+                    int before = chron.size();
+                    addWindowText(chron, text, false);
+                    if (chron.size() > before) {
+                        added++;
+                    }
+                }
             }
-            for (String text : files.orderTexts()) {
-                addWindowText(chron, text, false);
+            if (added == 0 && StringUtils.hasText(files.note())) {
+                log.info("group ship sheets cid={} added=0 note={}", conversationId, files.note());
+            } else if (added > 0) {
+                log.info("group ship sheets cid={} added={}", conversationId, added);
             }
         } catch (Exception ex) {
             log.warn("pull group space files failed cid={}: {}", conversationId, ex.getMessage());

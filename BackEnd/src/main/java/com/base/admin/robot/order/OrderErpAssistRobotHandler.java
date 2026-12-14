@@ -130,6 +130,7 @@ public class OrderErpAssistRobotHandler {
                 · 需要选群时，会列出下单群；回复序号、群名或「全部」即可
                 · 群名对不上不会代选，可再发一次「帮助」看菜单
                 · 下载 ERP、订单快照、时段汇总都先用当前时段；当前没有再用上一段
+                · 下单群里直接发的发货单文件不用 @，出表时从群文件读取
 
                 也可直接发：帮助 / 菜单""");
     }
@@ -571,6 +572,8 @@ public class OrderErpAssistRobotHandler {
                 hit == null ? "" : hit.getOrderNo(), parsed.orderNo())).append('\n');
         sb.append("销售：").append(dash(hit == null ? "" : hit.getSalesperson())).append('\n');
         sb.append("发货人：").append(dash(hit == null ? "" : hit.getSenderName())).append('\n');
+        sb.append("下单人：").append(dash(hit == null ? "" : hit.getBuyerName())).append('\n');
+        sb.append("下单人联系方式：").append(dash(hit == null ? "" : hit.getBuyerContact())).append('\n');
         sb.append("客服跟进人：").append(dash(parsed.staffName())).append('\n');
         sb.append("下单时间：").append(dash(hit == null ? "" : hit.getOrderTime())).append('\n');
         sb.append("产品及数量：").append(dash(hit == null ? "" : hit.getGoodsSummary()));

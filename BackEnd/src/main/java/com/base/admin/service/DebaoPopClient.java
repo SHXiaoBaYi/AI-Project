@@ -567,6 +567,21 @@ public class DebaoPopClient {
         if (!StringUtils.hasText(trace.getSenderName())) {
             trace.setSenderName(labeled(trace.getSellerMessage(), "发货人", "发件人"));
         }
+        trace.setBuyerName(firstOrderText(order, "vipName", "buyerName", "memberName", "buyerNick"));
+        if (!StringUtils.hasText(trace.getBuyerName())) {
+            trace.setBuyerName(labeled(trace.getSellerMessage(), "下单人"));
+        }
+        trace.setBuyerContact(firstOrderText(order, "vipMobile", "buyerMobile", "buyerPhone",
+                "memberMobile", "memberPhone", "ordererMobile"));
+        if (!StringUtils.hasText(trace.getBuyerContact())) {
+            trace.setBuyerContact(labeled(trace.getSellerMessage(), "下单人联系方式", "下单人电话", "下单手机"));
+        }
+        if (!StringUtils.hasText(trace.getBuyerContact())) {
+            String vipNo = firstOrderText(order, "vipNo");
+            if (vipNo.matches("1\\d{10}")) {
+                trace.setBuyerContact(vipNo);
+            }
+        }
         trace.setOrderTime(firstOrderText(order, "orderTime", "sourceCreateDate", "sourceCreateTime",
                 "createDate", "payDate", "orderDate"));
         trace.setGoodsSummary(extractGoodsSummary(order));

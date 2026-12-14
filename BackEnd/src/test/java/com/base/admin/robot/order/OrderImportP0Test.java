@@ -919,6 +919,15 @@ class OrderImportP0Test {
     }
 
     @Test
+    void groupFilePullKeepsCustomerShipSheets() {
+        assertFalse(OrderGroupFilePullService.skipGenerated("发货单-202612141530.xlsx"));
+        assertFalse(OrderGroupFilePullService.skipGenerated("大客户发货单.xlsx"));
+        assertTrue(OrderGroupFilePullService.skipGenerated("ERP-精品门店订单导入表格.xls"));
+        assertTrue(OrderGroupFilePullService.skipGenerated("ERP-冷鲜顺丰导入表格.xls"));
+        assertTrue(OrderGroupFilePullService.skipGenerated("ERP精品导入-20261214.xls"));
+    }
+
+    @Test
     void orderSnapshotMergesSameReceiverAndBuildsFiles() throws Exception {
         OrderLine a1 = new OrderLine();
         a1.setReceiverName("李想");
