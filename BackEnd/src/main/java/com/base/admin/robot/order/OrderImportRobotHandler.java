@@ -111,16 +111,17 @@ public class OrderImportRobotHandler {
                         || detail.contains("失败") || detail.contains("异常") || detail.contains("超时"))) {
                     return RobotReply.text("汇总窗口内未识别到订单。\n" + detail);
                 }
-                return RobotReply.text("汇总窗口内未识别到订单（上次生成成功 → 现在；从未成功则从会话开始时间起）。"
-                        + (StringUtils.hasText(detail) ? "\n" + detail : ""));
+                return RobotReply.text(StringUtils.hasText(detail)
+                        ? detail
+                        : "上个时间段内没有已记录的订单。");
             }
             String summary = deliverFiles(generated, conversationType, conversationId, staffId, !shipChat);
-            if (shipChat) {
-                OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(conversationId);
-                orderInboxService.markPeriodConsumed(conversationId, period.range().start(), period.range().endExclusive());
-            } else {
+            OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(conversationId);
+            orderInboxService.markPeriodConsumed(conversationId, period.range().start(), period.range().endExclusive());
+            if (!shipChat) {
                 orderInboxService.markSuccess(conversationId,
-                        "lines=" + generated.batch().getLines().size()
+                        "period=" + period.range().code()
+                                + ",lines=" + generated.batch().getLines().size()
                                 + ",ok=" + generated.batch().importableCount());
             }
             sessionService.clear(session.sessionKey());
@@ -132,22 +133,22 @@ public class OrderImportRobotHandler {
         }
     }
 
-    /** 每日定时：采集上次生成成功到此刻之间的已确认订单，生成导入文件发到群里。 */
+    /** 时段边界：按上一段 A/B 汇总并回群推 ERP。 */
     public String exportGroupWindow(String openConversationId) {
         return exportGroupWindowSilent(openConversationId);
     }
 
     /**
-     * 时段任务：群内仅推送 ERP 文件；产品汇总只落库供 ERP 助手单聊取用，不回群。
+     * 时段任务：群内仅推送 ERP 文件；产品汇总只落库供 ERP 助手单聊按需取用，不回群、不私聊推送。
      * 空窗时不向群发任何消息。
      */
     public String exportGroupWindowSilent(String openConversationId) {
         try {
+            OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(openConversationId);
             OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupWindow(openConversationId);
             if (generated.batch().getLines().isEmpty()) {
                 return "窗口内无订单";
             }
-            OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(openConversationId);
             String bizDate = period.range().start().toLocalDate()
                     .format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
             String periodCode = period.range().code();
@@ -155,8 +156,10 @@ public class OrderImportRobotHandler {
             persistDailyProductSummaryArtifacts(openConversationId, bizDate);
             persistOrderSnapshotArtifacts(generated, openConversationId, bizDate, periodCode);
             String summary = deliverFiles(generated, "2", openConversationId, "", true);
+            orderInboxService.markPeriodConsumed(openConversationId, period.range().start(), period.range().endExclusive());
             orderInboxService.markSuccess(openConversationId,
-                    "period lines=" + generated.batch().getLines().size()
+                    "period=" + periodCode
+                            + ",lines=" + generated.batch().getLines().size()
                             + ",ok=" + generated.batch().importableCount());
             return summary == null ? "" : summary;
         } catch (Exception ex) {

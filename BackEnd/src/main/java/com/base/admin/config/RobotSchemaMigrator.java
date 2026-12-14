@@ -608,7 +608,14 @@ public class RobotSchemaMigrator implements ApplicationRunner {
             jdbc.update("""
                     UPDATE robot_order_import_config
                        SET result_hint = ?
-                     WHERE id = 1 AND (result_hint LIKE '%生成发货单%' OR result_hint LIKE '%写入企得宝%')
+                     WHERE id = 1 AND (
+                           result_hint LIKE '%生成发货单%'
+                        OR result_hint LIKE '%写入企得宝%'
+                        OR result_hint LIKE '%上次生成成功%'
+                        OR result_hint LIKE '%生成导入文件%'
+                        OR result_hint LIKE '%每天 16:00%'
+                        OR result_hint = ''
+                     )
                     """, OrderImportConfigDefaults.RESULT_HINT);
         } catch (Exception ex) {
             log.debug("refresh order hint wording skipped: {}", ex.getMessage());
@@ -622,7 +629,7 @@ public class RobotSchemaMigrator implements ApplicationRunner {
             jdbc.update("""
                     INSERT INTO robot_order_import_config
                       (id, enabled, group_title_keyword, daily_collect_time, unify_change_enabled, result_hint, update_by, is_active)
-                    VALUES (1, 1, '下单', '16:00', 1, ?, 'system', 1)
+                    VALUES (1, 1, '下单', '20:00', 1, ?, 'system', 1)
                     """, OrderImportConfigDefaults.RESULT_HINT);
         }
         Integer ruleCnt = jdbc.queryForObject(

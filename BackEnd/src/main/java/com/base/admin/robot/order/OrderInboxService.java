@@ -16,8 +16,8 @@ import java.util.Map;
 
 /**
  * 导单汇总窗口与本地兜底收录。
- * <p>窗口：上次导单成功时间 → 现在；若从未成功，则用机器人进群时间（群档案 create_time / joined_at）。
- * 主数据源是主动拉群消息；inbox / message_log 仅作兜底。
+ * <p>时段出表窗口：当前时刻的「上一段 A/B」（与 {@link OrderShipPeriod#previous} 一致）。
+ * 改单预览仍可用 last_success→现在 的遗留窗口；inbox / 群消息库为主数据源。
  */
 @Slf4j
 @Service
@@ -190,7 +190,8 @@ public class OrderInboxService {
     }
 
     /**
-     * 单聊：取当前时刻上一个配置时间段内已记录的订单。
+     * 取当前时刻上一个配置时间段（上一段 A/B）内已记录的订单。
+     * 发货单单聊与下单群时段导出共用。
      */
     public PeriodLoad loadPreviousPeriodTexts(String conversationId) {
         OrderShipPeriod.Range range = OrderShipPeriod.previous(LocalDateTime.now(),
@@ -207,7 +208,7 @@ public class OrderInboxService {
                 }
             }
         } catch (Exception ex) {
-            log.warn("load private period messages failed: {}", ex.getMessage());
+            log.warn("load period group messages failed: {}", ex.getMessage());
         }
         Timestamp startTs = Timestamp.valueOf(range.start());
         Timestamp endTs = Timestamp.valueOf(range.endExclusive());
@@ -222,7 +223,20 @@ public class OrderInboxService {
                 addWindowText(chron, c, false);
             }
         } catch (Exception ex) {
-            log.warn("load private period inbox failed: {}", ex.getMessage());
+            log.warn("load period inbox failed: {}", ex.getMessage());
+        }
+        try {
+            List<String> logs = jdbc.query("""
+                    SELECT content FROM robot_message_log
+                     WHERE open_conversation_id = ? AND direction = 'IN'
+                       AND create_time >= ? AND create_time < ?
+                     ORDER BY id ASC
+                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
+            for (String c : logs) {
+                addWindowText(chron, c, false);
+            }
+        } catch (Exception ex) {
+            log.warn("load period message log failed: {}", ex.getMessage());
         }
         return new PeriodLoad(chron, range);
     }

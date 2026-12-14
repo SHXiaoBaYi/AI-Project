@@ -118,25 +118,16 @@ public class OrderImportService {
     }
 
     /**
-     * 汇总本群窗口内订单并出表（上次成功 → 现在；无成功则从进群时间起）。
-     * 主动拉取群聊消息，不依赖销售 @ 粘贴；拉群后做 AI 结构化与企得宝商品编码回填。
+     * 汇总本群「上一段 A/B」窗口内已收录订单并出表（与时段调度、发货单私聊窗口一致）。
+     * 主数据源为 @ 收集落库（inbox / 群消息库）；不做「上次成功→现在」扩窗。
      */
     public GeneratedFiles generateForGroupWindow(String openConversationId) throws Exception {
-        OrderInboxService.WindowLoad loaded = orderInboxService.loadWindowTexts(openConversationId);
+        OrderInboxService.PeriodLoad loaded = orderInboxService.loadPreviousPeriodTexts(openConversationId);
         GeneratedFiles files = generateFromWindow(loaded.texts());
-        // 拉群失败时把原因带到结果里，避免被「未识别到订单」盖住
-        if (!loaded.pullOk() && StringUtils.hasText(loaded.pullNote())
-                && !loaded.pullNote().toLowerCase().contains("api is not found")) {
-            String base = files.summaryMarkdown() == null ? "" : files.summaryMarkdown();
-            String problem = (StringUtils.hasText(base) ? base + "\n" : "")
-                    + "**群消息拉取异常：** " + loaded.pullNote();
+        if (files.batch().getLines().isEmpty()) {
+            String note = "上个时间段（" + loaded.range().label() + "）内没有已记录的订单。";
             return new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
-                    files.hasBoutique(), files.hasCold(), problem.trim());
-        }
-        if (files.batch().getLines().isEmpty() && StringUtils.hasText(loaded.pullNote())
-                && !loaded.pullNote().toLowerCase().contains("api is not found")) {
-            return new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
-                    files.hasBoutique(), files.hasCold(), loaded.pullNote());
+                    files.hasBoutique(), files.hasCold(), note);
         }
         return files;
     }

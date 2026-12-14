@@ -385,6 +385,13 @@ class OrderImportP0Test {
                 config,
                 new OrderInboxService(null, parser, pull, null, null, null) {
                     @Override
+                    public PeriodLoad loadPreviousPeriodTexts(String conversationId) {
+                        OrderShipPeriod.Range range = OrderShipPeriod.previous(
+                                java.time.LocalDateTime.now(), List.of());
+                        return new PeriodLoad(List.of(), range);
+                    }
+
+                    @Override
                     public WindowLoad loadWindowTexts(String openConversationId) {
                         return new WindowLoad(List.of(), java.time.LocalDateTime.now().minusHours(1),
                                 "unit-test", true);

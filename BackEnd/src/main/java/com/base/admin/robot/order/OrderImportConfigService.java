@@ -39,6 +39,7 @@ public class OrderImportConfigService {
 
     public RobotOrderImportSettingsVO getSettings() {
         ensureGlobal();
+        ensureDefaultPeriods();
         ensureDefaultRule();
         RobotOrderImportSettingsVO vo = new RobotOrderImportSettingsVO();
         vo.setResultHint(resolveResultHint());
@@ -48,6 +49,7 @@ public class OrderImportConfigService {
     }
 
     public List<RobotOrderTradePeriodVO> listPeriods() {
+        ensureDefaultPeriods();
         try {
             return jdbc.query("""
                     SELECT id, period_code, start_time, end_time, enabled, sort_order
@@ -67,6 +69,26 @@ public class OrderImportConfigService {
         } catch (Exception ex) {
             log.debug("load trade periods failed: {}", ex.getMessage());
             return new ArrayList<>();
+        }
+    }
+
+    /** 无启用时段时写入默认 A/B（14:00–20:00 / 20:00–次日14:00）。 */
+    private void ensureDefaultPeriods() {
+        try {
+            Integer cnt = jdbc.queryForObject(
+                    "SELECT COUNT(1) FROM robot_order_trade_period WHERE is_active = 1", Integer.class);
+            if (cnt != null && cnt > 0) {
+                return;
+            }
+            jdbc.update("""
+                    INSERT INTO robot_order_trade_period
+                      (period_code, start_time, end_time, enabled, sort_order, create_by, update_by, is_active)
+                    VALUES
+                      ('A', '14:00', '20:00', 1, 10, 'system', 'system', 1),
+                      ('B', '20:00', '14:00', 1, 20, 'system', 'system', 1)
+                    """);
+        } catch (Exception ex) {
+            log.debug("ensure default trade periods skipped: {}", ex.getMessage());
         }
     }
 
