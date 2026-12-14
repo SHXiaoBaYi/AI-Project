@@ -48,12 +48,13 @@ public class OrderImportRobotHandler {
         if (RobotProductRules.STATE_WAIT_ORDER.equals(session.state())
                 && orderImportService.looksLikeOrderText(t)) {
             sessionService.clear(session.sessionKey());
+            if (shipChat) {
+                return replyShipCopy(conversationId, staffId, t);
+            }
             if (StringUtils.hasText(conversationId)) {
                 orderInboxService.collect(conversationId, staffId, t);
             }
-            return RobotReply.text(shipChat
-                    ? "已记下本条。生成发货单请发送「生成发货单」。"
-                    : "已记下本条订单。");
+            return RobotReply.text("已记下本条订单。");
         }
 
         boolean export = "export".equals(utteranceType) || isTriggerOnly(t) || "prompt".equals(utteranceType);
@@ -70,15 +71,19 @@ public class OrderImportRobotHandler {
                     && StringUtils.hasText(conversationId)) {
                 boolean correction = OrderWindowMerger.isCorrectionMessage(t);
                 String reply = correction ? orderInboxService.correctionReply(conversationId, t) : "";
+                if (shipChat && !correction && orderImportService.looksLikeOrderText(t)) {
+                    sessionService.clear(session.sessionKey());
+                    return replyShipCopy(conversationId, staffId, t);
+                }
                 orderInboxService.collect(conversationId, staffId, t);
                 sessionService.clear(session.sessionKey());
                 if (correction) {
                     return RobotReply.text(reply);
                 }
-                return RobotReply.text(shipChat ? "已记下本条。生成发货单请发送「生成发货单」。" : "已记下本条订单。");
+                return RobotReply.text("已记下本条订单。");
             }
             return RobotReply.text(shipChat
-                    ? "请发送已确认的订单。生成发货单请发送「生成发货单」。"
+                    ? "请把订单文字发过来，我会补全产品和地址后回给你，可直接复制到下单群。"
                     : "请把已确认的订单文字或发货单文件发到群里并 @我。生成导入文件请 @我 发送「生成导入文件」。");
         }
 
@@ -133,6 +138,17 @@ public class OrderImportRobotHandler {
             return RobotReply.text((shipChat ? "生成发货单失败：" : "生成导入文件失败：")
                     + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
         }
+    }
+
+    /** 补全后把可复制正文回给发货单单聊，并记下补全结果。 */
+    private RobotReply replyShipCopy(String conversationId, String staffId, String text) {
+        OrderImportService.ShipCopy copy = orderImportService.completeForCopy(text);
+        if (StringUtils.hasText(conversationId) && StringUtils.hasText(copy.orderText())) {
+            orderInboxService.collect(conversationId, staffId, copy.orderText());
+            structuredStoreService.saveRawAndLines("SHIP", "ship_dm", "1",
+                    conversationId, staffId, "", "TEXT", "", copy.orderText(), true);
+        }
+        return RobotReply.text(copy.reply());
     }
 
     /** 时段边界：按上一段 A/B 汇总并回群推 ERP。 */
@@ -204,7 +220,7 @@ public class OrderImportRobotHandler {
         sessionService.clear(session.sessionKey());
         return RobotReply.text("2".equals(conversationType)
                 ? "已记下发货单文件中的订单。"
-                : "已记下发货单文件中的订单。生成发货单请发送「生成发货单」。");
+                : "已记下发货单文件中的订单。补全后的文字可直接复制到下单群。");
     }
 
     /** 产品汇总只落库，供 ERP 助手单聊下载；绝不发到下单群。 */

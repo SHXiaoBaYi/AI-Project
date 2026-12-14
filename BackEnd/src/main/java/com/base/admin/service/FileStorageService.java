@@ -327,6 +327,22 @@ public class FileStorageService {
         return normalizeStoragePath(abs.toString());
     }
 
+    /** 机器人竖图：落到 /uploads，返回钉钉可拉取的公网地址。 */
+    public String saveRobotViewPng(byte[] png) {
+        if (png == null || png.length == 0) {
+            throw new BusinessException("图片为空");
+        }
+        try {
+            Path dir = Path.of(uploadDir, "robot-view").toAbsolutePath().normalize();
+            Files.createDirectories(dir);
+            String name = UUID.randomUUID().toString().replace("-", "") + ".png";
+            Files.write(dir.resolve(name), png);
+            return toPublicUrl("/uploads/robot-view/" + name);
+        } catch (IOException e) {
+            throw new BusinessException("快照图片保存失败: " + e.getMessage());
+        }
+    }
+
     /** 给前端/下载用的公网绝对地址 */
     public String toPublicUrl(String storedOrPublic) {
         if (!StringUtils.hasText(storedOrPublic)) {

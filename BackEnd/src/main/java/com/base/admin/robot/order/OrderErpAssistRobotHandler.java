@@ -2,12 +2,13 @@ package com.base.admin.robot.order;
 
 import com.base.admin.domain.dto.OnlineKfDebaoTraceDTO;
 import com.base.admin.domain.vo.OnlineKfDebaoTraceVO;
-import com.base.admin.robot.RobotProductRules;
 import com.base.admin.robot.RobotReply;
 import com.base.admin.robot.RobotSessionService;
+import com.base.admin.robot.RobotProductRules;
 import com.base.admin.service.DebaoAppService;
 import com.base.admin.service.DebaoPopClient;
 import com.base.admin.service.DingTalkCalendarClient;
+import com.base.admin.service.FileStorageService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -18,6 +19,8 @@ import org.springframework.util.StringUtils;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -44,6 +47,7 @@ public class OrderErpAssistRobotHandler {
     private final DebaoPopClient debaoPopClient;
     private final OrderTraceReplyAiAssist traceReplyAiAssist;
     private final ObjectProvider<DingTalkCalendarClient> dingTalkCalendarClient;
+    private final FileStorageService fileStorageService;
     private final JdbcTemplate jdbc;
 
     public RobotReply handle(RobotSessionService.Session session, String text, String intentCode,
@@ -53,9 +57,12 @@ public class OrderErpAssistRobotHandler {
             sessionService.clear(session.sessionKey());
             return RobotReply.text("已退出。");
         }
+        if (RobotProductRules.STATE_WAIT_ERP_GROUP.equals(session.state())) {
+            return onGroupPicked(session, t, staffId);
+        }
         if (RobotProductRules.INTENT_ORDER_ERP_DOWNLOAD.equals(intentCode)
                 || t.contains("下载") || t.contains("导入表") || t.contains("ERP表") || t.contains("导出")) {
-            return downloadLatest(staffId);
+            return askGroup(session, "download", false, RobotProductRules.INTENT_ORDER_ERP_DOWNLOAD);
         }
         if (RobotProductRules.INTENT_ORDER_ERP_PRODUCT_SNAPSHOT.equals(intentCode)
                 || t.contains("产品汇总") || t.contains("时段汇总")
@@ -70,11 +77,11 @@ public class OrderErpAssistRobotHandler {
                     || t.contains("全天") || t.contains("日汇总") || t.contains("总的")) {
                 daily = true;
             }
-            return sendProductSummary(staffId, daily);
+            return askGroup(session, "product", daily, RobotProductRules.INTENT_ORDER_ERP_PRODUCT_SNAPSHOT);
         }
         if (RobotProductRules.INTENT_ORDER_ERP_SNAPSHOT.equals(intentCode)
                 || t.contains("订单快照")) {
-            return sendOrderSnapshot(staffId);
+            return askGroup(session, "snapshot", false, RobotProductRules.INTENT_ORDER_ERP_SNAPSHOT);
         }
         if (RobotProductRules.INTENT_ORDER_ERP_TRACE_REPLY.equals(intentCode)
                 || t.contains("话术") || t.contains("回客户") || t.contains("回复客户")
@@ -87,124 +94,147 @@ public class OrderErpAssistRobotHandler {
                     || OrderLogisticsUtteranceParser.looksLikeLogisticsUtterance(t));
         }
         return RobotReply.text("""
-                我是 ERP 订单助手，可发送：
-                1）下载ERP — 下载最近下单群生成的导入表
-                2）一天汇总 / 产品汇总 — 本单聊发送产品维 Excel + 竖屏快照
-                3）时段汇总 — 最近 A/B 时段产品维表
-                4）订单快照 — 本单聊发送订单快照 Excel + 竖屏图（同收货人合并）
+                我是 ERP 订单助手。下载 ERP、订单快照、产品汇总会列出已有订单消息的下单群供选择，也可回复「全部」。
+                1）下载ERP — 导入表文件
+                2）一天汇总 / 产品汇总 — 聊天里直接看产品维竖图，并附 Excel
+                3）时段汇总 — 上一时段产品维竖图
+                4）订单快照 — 聊天里直接看的图片（同收货人合并）
                 5）查物流 13800138000 — 按手机号查轨迹
                 6）直接粘贴跟单话术（含 SO 订单号）— 识别字段、查企得宝，并映射四类 AI 对客话术""");
     }
 
-    private RobotReply sendOrderSnapshot(String staffId) {
-        DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
-        if (client == null) {
-            return RobotReply.text("钉钉未配置，无法发送订单快照。");
-        }
-        List<Map<String, Object>> arts = loadLatestOrderSnapshotArtifacts();
-        if (arts.isEmpty()) {
-            arts = generateAndPersistOrderSnapshotArtifacts();
-        }
-        if (arts.isEmpty()) {
-            return RobotReply.text("暂无订单快照。请确认下单群已有订单，或等待时段汇总后再试。");
-        }
-        int sent = 0;
-        StringBuilder detail = new StringBuilder();
-        try {
-            Path dir = Files.createTempDirectory("erp-order-snap-");
-            for (Map<String, Object> row : arts) {
-                byte[] blob = (byte[]) row.get("content_blob");
-                if (blob == null || blob.length == 0) {
-                    continue;
-                }
-                String fileName = str(row.get("file_name"));
-                if (!StringUtils.hasText(fileName)) {
-                    String type = str(row.get("artifact_type"));
-                    fileName = "ORDER_SNAPSHOT".equals(type) ? "订单快照.png" : "订单快照.xlsx";
-                }
-                Path f = dir.resolve(fileName);
-                Files.write(f, blob);
-                var r = client.sendRobotPrivateFile(staffId, f, fileName);
-                if (r.success()) {
-                    sent++;
-                    if (structuredStoreService != null) {
-                        structuredStoreService.markArtifactPushed(
-                                str(row.get("artifact_type")),
-                                str(row.get("open_conversation_id")),
-                                "",
-                                str(row.get("biz_date")),
-                                str(row.get("period_code")),
-                                true, "");
-                    }
-                } else {
-                    detail.append(fileName).append('=').append(r.message()).append(';');
-                }
-            }
-        } catch (Exception ex) {
-            return RobotReply.text("发送订单快照失败：" + ex.getMessage());
-        }
-        if (sent == 0) {
-            return RobotReply.text("订单快照发送失败。" + detail);
-        }
-        return RobotReply.text("已发送订单快照（Excel + 竖屏图）共 " + sent + " 个文件到本单聊。"
-                + (detail.isEmpty() ? "" : "\n部分失败：" + detail));
-    }
-
-    private List<Map<String, Object>> loadLatestOrderSnapshotArtifacts() {
-        try {
-            return jdbc.queryForList("""
-                    SELECT artifact_type, file_name, content_blob, biz_date, period_code, open_conversation_id
-                      FROM robot_order_artifact
-                     WHERE artifact_type IN ('ORDER_SNAPSHOT', 'ORDER_SNAPSHOT_XLSX')
-                       AND period_code IN ('A', 'B')
-                       AND is_active = 1
-                       AND content_blob IS NOT NULL
-                     ORDER BY id DESC
-                     LIMIT 4
-                    """);
-        } catch (Exception ex) {
-            log.warn("load order snapshot artifacts failed: {}", ex.getMessage());
-            return List.of();
-        }
-    }
-
-    private List<Map<String, Object>> generateAndPersistOrderSnapshotArtifacts() {
-        if (orderImportService == null || orderSnapshotService == null) {
-            return List.of();
-        }
-        int ok = 0;
-        List<Map<String, Object>> groups = configService.listMatchedGroups("下单");
+    private RobotReply askGroup(RobotSessionService.Session session, String action, boolean daily,
+                                 String intentCode) {
+        List<Map<String, Object>> groups = configService.listMatchedGroupsWithMessages("下单");
+        List<String> cids = new ArrayList<>();
+        List<String> titles = new ArrayList<>();
         for (Map<String, Object> g : groups) {
             String cid = str(g.get("open_conversation_id"));
             if (!StringUtils.hasText(cid)) {
                 continue;
             }
-            try {
-                OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupWindow(cid);
-                if (generated.batch().getLines().isEmpty()) {
-                    continue;
+            cids.add(cid);
+            String title = str(g.get("title"));
+            titles.add(StringUtils.hasText(title) ? title : "未命名下单群");
+        }
+        if (cids.isEmpty()) {
+            return RobotReply.text("还没有收集到订单消息的下单群。请先在下单群 @小灵通发订单。");
+        }
+        Map<String, Object> slots = new HashMap<>();
+        if (session.slots() != null && session.slots().get(RobotProductRules.SLOT_HISTORY) != null) {
+            slots.put(RobotProductRules.SLOT_HISTORY, session.slots().get(RobotProductRules.SLOT_HISTORY));
+        }
+        slots.put("erpAction", action);
+        slots.put("erpDaily", daily);
+        slots.put("erpCids", cids);
+        slots.put("erpTitles", titles);
+        sessionService.save(session.sessionKey(), RobotProductRules.STATE_WAIT_ERP_GROUP, intentCode, slots);
+        return RobotReply.text(groupMenu(action, daily, titles));
+    }
+
+    private RobotReply onGroupPicked(RobotSessionService.Session session, String text, String staffId) {
+        Map<String, Object> slots = session.slots() == null ? Map.of() : session.slots();
+        List<String> cids = stringList(slots.get("erpCids"));
+        List<String> titles = stringList(slots.get("erpTitles"));
+        String action = str(slots.get("erpAction"));
+        boolean daily = Boolean.TRUE.equals(slots.get("erpDaily")) || "true".equalsIgnoreCase(str(slots.get("erpDaily")));
+        if (cids.isEmpty() || titles.size() != cids.size()) {
+            sessionService.clear(session.sessionKey());
+            return RobotReply.text("选群已失效，请重新说：下载ERP / 订单快照 / 产品汇总。");
+        }
+        int pick = pickGroupChoice(text, titles);
+        if (pick == -2) {
+            return RobotReply.text("没有对上群名。\n" + groupMenu(action, daily, titles));
+        }
+        List<String> useCids = new ArrayList<>();
+        List<String> useTitles = new ArrayList<>();
+        if (pick < 0) {
+            useCids.addAll(cids);
+            useTitles.addAll(titles);
+        } else {
+            useCids.add(cids.get(pick));
+            useTitles.add(titles.get(pick));
+        }
+        sessionService.clear(session.sessionKey());
+        String scope = pick < 0 ? "全部下单群" : useTitles.get(0);
+        if ("download".equals(action)) {
+            return downloadGroups(staffId, useCids, useTitles);
+        }
+        if ("product".equals(action)) {
+            return sendProductSummary(staffId, daily, useCids, useTitles, scope);
+        }
+        return sendOrderSnapshot(staffId, useCids, useTitles, scope);
+    }
+
+    static int pickGroupChoice(String text, List<String> titles) {
+        String t = text == null ? "" : text.trim();
+        String compact = t.replace(" ", "");
+        if (compact.equals("全部") || compact.equals("所有") || compact.equals("全部群")
+                || compact.equals("所有群") || compact.equalsIgnoreCase("all") || compact.equals("0")) {
+            return -1;
+        }
+        if (compact.matches("\\d+")) {
+            int n = Integer.parseInt(compact);
+            if (n >= 1 && n <= titles.size()) {
+                return n - 1;
+            }
+            return -2;
+        }
+        int hit = -1;
+        for (int i = 0; i < titles.size(); i++) {
+            String title = titles.get(i) == null ? "" : titles.get(i).trim();
+            if (!StringUtils.hasText(title)) {
+                continue;
+            }
+            if (title.equals(t) || (t.length() >= 2 && (title.contains(t) || t.contains(title)))) {
+                if (hit >= 0) {
+                    return -2;
                 }
-                OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(cid);
-                String bizDate = period.range().start().toLocalDate().toString();
-                String periodCode = period.range().code();
-                OrderSnapshotService.Files snap = orderSnapshotService.build(
-                        generated.batch(), bizDate, periodCode);
-                String label = snap.sheet().periodLabel();
-                if (structuredStoreService != null) {
-                    structuredStoreService.saveArtifact("ORDER_SNAPSHOT_XLSX", cid, "",
-                            bizDate, periodCode, orderSnapshotService.excelFileName(label),
-                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            snap.excel(), "ERP_DM");
-                    structuredStoreService.saveArtifact("ORDER_SNAPSHOT", cid, "",
-                            bizDate, periodCode, orderSnapshotService.pngFileName(label),
-                            "image/png", snap.png(), "ERP_DM");
-                }
-                ok++;
-            } catch (Exception ex) {
-                log.warn("on-demand order snapshot failed cid={}: {}", cid, ex.getMessage());
+                hit = i;
             }
         }
-        return ok == 0 ? List.of() : loadLatestOrderSnapshotArtifacts();
+        return hit;
+    }
+
+    private static String groupMenu(String action, boolean daily, List<String> titles) {
+        String head = switch (action) {
+            case "download" -> "有订单消息的下单群，选一个下载 ERP：";
+            case "product" -> "有订单消息的下单群，选一个看" + (daily ? "一天产品汇总" : "时段产品汇总") + "：";
+            default -> "有订单消息的下单群，选一个看订单快照：";
+        };
+        String all = "download".equals(action) ? "全部）下面这些群各发一份" : "全部）下面这些群合成一份";
+        StringBuilder sb = new StringBuilder(head).append('\n');
+        for (int i = 0; i < titles.size(); i++) {
+            sb.append(i + 1).append("）").append(titles.get(i)).append('\n');
+        }
+        sb.append(all).append("\n回复序号、群名，或「全部」。");
+        return sb.toString();
+    }
+
+    private RobotReply sendOrderSnapshot(String staffId, List<String> cids, List<String> titles, String scope) {
+        DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
+        if (client == null) {
+            return RobotReply.text("钉钉未配置，无法发送订单快照。");
+        }
+        try {
+            OrderBatch batch = collectGroupBatches(cids, false).batch();
+            if (batch.getLines().isEmpty()) {
+                return RobotReply.text(scope + " 暂无订单快照。请确认该下单群已有订单。");
+            }
+            OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(cids.get(0));
+            String bizDate = period.range().start().toLocalDate().toString();
+            String periodCode = period.range().code();
+            OrderSnapshotService.Files snap = orderSnapshotService.build(batch, bizDate, periodCode);
+            String url = fileStorageService.saveRobotViewPng(snap.png());
+            var sent = client.sendRobotPrivateImage(staffId, url);
+            if (!sent.success()) {
+                return RobotReply.text("订单快照图片发送失败：" + sent.message());
+            }
+            return RobotReply.text("订单快照（" + scope + "）已发到本单聊，图片可直接查看。");
+        } catch (Exception ex) {
+            log.warn("send order snapshot image failed: {}", ex.getMessage(), ex);
+            return RobotReply.text("发送订单快照失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
+        }
     }
 
     private static boolean isDailyProductSummaryRequest(String t) {
@@ -216,191 +246,99 @@ public class OrderErpAssistRobotHandler {
                 || t.contains("出一份总的") || t.contains("出一份一天");
     }
 
-    private RobotReply sendProductSummary(String staffId, boolean daily) {
+    private RobotReply sendProductSummary(String staffId, boolean daily, List<String> cids, List<String> titles,
+                                          String scope) {
         DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
         if (client == null) {
             return RobotReply.text("钉钉未配置，无法发送产品汇总。");
         }
-        // 一天汇总：始终按当前业务日现场重算，避免 20:00 仅含 A 的半成品 DAY 挡住
-        List<Map<String, Object>> arts = daily
-                ? generateAndPersistDailyArtifacts()
-                : loadLatestProductArtifacts(false);
-        if (!daily && arts.isEmpty()) {
-            arts = generateAndPersistPeriodArtifacts();
-        }
-        if (daily && arts.isEmpty()) {
-            arts = loadLatestProductArtifacts(true);
-        }
-        if (arts.isEmpty()) {
-            return RobotReply.text(daily
-                    ? "暂无一天汇总数据。请确认下单群当日已有订单。"
-                    : "暂无时段汇总数据。请确认下单群已有订单，或等待时段汇总后再试。");
-        }
-        int sent = 0;
-        StringBuilder detail = new StringBuilder();
         try {
-            Path dir = Files.createTempDirectory("erp-product-");
-            for (Map<String, Object> row : arts) {
-                byte[] blob = (byte[]) row.get("content_blob");
-                if (blob == null || blob.length == 0) {
-                    continue;
-                }
-                String fileName = str(row.get("file_name"));
-                if (!StringUtils.hasText(fileName)) {
-                    String type = str(row.get("artifact_type"));
-                    fileName = "PRODUCT_SNAPSHOT".equals(type) ? "产品汇总.png" : "产品汇总.xlsx";
-                }
-                Path f = dir.resolve(fileName);
-                Files.write(f, blob);
-                var r = client.sendRobotPrivateFile(staffId, f, fileName);
-                if (r.success()) {
-                    sent++;
-                    String type = str(row.get("artifact_type"));
-                    String cid = str(row.get("open_conversation_id"));
-                    String bizDate = str(row.get("biz_date"));
-                    String periodCode = str(row.get("period_code"));
-                    if (structuredStoreService != null && StringUtils.hasText(type)) {
-                        structuredStoreService.markArtifactPushed(type, cid, "", bizDate, periodCode, true, "");
-                    }
-                } else {
-                    detail.append(fileName).append('=').append(r.message()).append(';');
-                }
+            Collected collected = collectGroupBatches(cids, daily);
+            OrderBatch batch = collected.batch();
+            if (batch.getLines().isEmpty()) {
+                return RobotReply.text(scope + (daily ? " 暂无一天汇总。" : " 暂无时段汇总。")
+                        + "请确认该下单群已有订单。");
             }
-        } catch (Exception ex) {
-            return RobotReply.text("发送产品汇总失败：" + ex.getMessage());
-        }
-        if (sent == 0) {
-            return RobotReply.text("产品汇总发送失败。" + detail);
-        }
-        return RobotReply.text((daily ? "已发送一天汇总" : "已发送时段汇总")
-                + "（Excel + 竖屏快照）共 " + sent + " 个文件到本单聊。"
-                + (detail.isEmpty() ? "" : "\n部分失败：" + detail));
-    }
-
-    private List<Map<String, Object>> loadLatestProductArtifacts(boolean daily) {
-        try {
+            String bizDate;
+            String periodCode;
             if (daily) {
-                return jdbc.queryForList("""
-                        SELECT artifact_type, file_name, content_blob, biz_date, period_code, open_conversation_id
-                          FROM robot_order_artifact
-                         WHERE artifact_type IN ('PRODUCT_SNAPSHOT', 'PRODUCT_SUMMARY_XLSX')
-                           AND period_code = 'DAY'
-                           AND is_active = 1
-                           AND content_blob IS NOT NULL
-                         ORDER BY id DESC
-                         LIMIT 4
-                        """);
+                bizDate = collected.day().toString();
+                periodCode = "DAY";
+            } else {
+                OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(cids.get(0));
+                bizDate = period.range().start().toLocalDate().toString();
+                periodCode = period.range().code();
             }
-            return jdbc.queryForList("""
-                    SELECT artifact_type, file_name, content_blob, biz_date, period_code, open_conversation_id
-                      FROM robot_order_artifact
-                     WHERE artifact_type IN ('PRODUCT_SNAPSHOT', 'PRODUCT_SUMMARY_XLSX')
-                       AND period_code IN ('A', 'B')
-                       AND is_active = 1
-                       AND content_blob IS NOT NULL
-                     ORDER BY id DESC
-                     LIMIT 4
-                    """);
+            OrderProductSummaryService.Files product = productSummaryService.build(batch, bizDate, periodCode);
+            String url = fileStorageService.saveRobotViewPng(product.png());
+            var image = client.sendRobotPrivateImage(staffId, url);
+            if (!image.success()) {
+                return RobotReply.text("产品汇总图片发送失败：" + image.message());
+            }
+            String excelNote = "";
+            if (product.excel() != null && product.excel().length > 0) {
+                Path dir = Files.createTempDirectory("erp-product-");
+                String name = productSummaryService.excelFileName(product.sheet().periodLabel());
+                Path f = dir.resolve(name);
+                Files.write(f, product.excel());
+                var file = client.sendRobotPrivateFile(staffId, f, scope + "-" + name);
+                excelNote = file.success() ? "明细 Excel 也发到本单聊了。" : "明细 Excel 发送失败：" + file.message();
+            }
+            return RobotReply.text((daily ? "一天产品汇总" : "时段产品汇总")
+                    + "（" + scope + "）已发到本单聊，图片可直接查看。"
+                    + (excelNote.isEmpty() ? "" : "\n" + excelNote));
         } catch (Exception ex) {
-            log.warn("load product artifacts failed: {}", ex.getMessage());
-            return List.of();
+            log.warn("send product summary image failed: {}", ex.getMessage(), ex);
+            return RobotReply.text("发送产品汇总失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
         }
     }
 
-    private List<Map<String, Object>> generateAndPersistPeriodArtifacts() {
-        if (orderImportService == null || productSummaryService == null) {
-            return List.of();
-        }
-        int ok = 0;
-        List<Map<String, Object>> groups = configService.listMatchedGroups("下单");
-        for (Map<String, Object> g : groups) {
-            String cid = str(g.get("open_conversation_id"));
-            if (!StringUtils.hasText(cid)) {
-                continue;
-            }
-            try {
+    private record Collected(OrderBatch batch, LocalDate day) {
+    }
+
+    /** daily=false 取上一段 A/B；daily=true 取当前业务日，空则回退上一业务日。 */
+    private Collected collectGroupBatches(List<String> cids, boolean daily) throws Exception {
+        List<OrderBatch> parts = new ArrayList<>();
+        LocalDate day = OrderShipPeriod.businessDayOf(java.time.LocalDateTime.now(OrderPeriodExportScheduler.ZONE));
+        if (!daily) {
+            for (String cid : cids) {
                 OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupWindow(cid);
                 if (generated.batch().getLines().isEmpty()) {
                     continue;
                 }
-                OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(cid);
-                String bizDate = period.range().start().toLocalDate().toString();
-                String periodCode = period.range().code();
-                persistSummary(cid, bizDate, periodCode, generated);
-                ok++;
-            } catch (Exception ex) {
-                log.warn("on-demand period product summary failed cid={}: {}", cid, ex.getMessage());
+                parts.add(generated.batch());
             }
+            return new Collected(OrderTextAiAssist.merge(parts), day);
         }
-        return ok == 0 ? List.of() : loadLatestProductArtifacts(false);
+        parts = batchesForDay(cids, day);
+        if (parts.isEmpty()) {
+            day = day.minusDays(1);
+            parts = batchesForDay(cids, day);
+        }
+        return new Collected(OrderTextAiAssist.merge(parts), day);
     }
 
-    private List<Map<String, Object>> generateAndPersistDailyArtifacts() {
-        if (orderImportService == null || productSummaryService == null) {
-            return List.of();
-        }
-        // 业务日：当前所属 D（<14:00 仍算昨日起的 A+B 周期）
-        LocalDate day = OrderShipPeriod.businessDayOf(java.time.LocalDateTime.now(OrderPeriodExportScheduler.ZONE));
-        int ok = 0;
-        List<Map<String, Object>> groups = configService.listMatchedGroups("下单");
-        for (Map<String, Object> g : groups) {
-            String cid = str(g.get("open_conversation_id"));
-            if (!StringUtils.hasText(cid)) {
-                continue;
-            }
-            try {
-                LocalDate useDay = day;
-                OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupDay(cid, useDay);
-                if (generated.batch().getLines().isEmpty()) {
-                    // 当前业务日尚空，回退上一完整业务日
-                    useDay = day.minusDays(1);
-                    generated = orderImportService.generateForGroupDay(cid, useDay);
-                }
-                if (generated.batch().getLines().isEmpty()) {
-                    continue;
-                }
-                persistSummary(cid, useDay.toString(), "DAY", generated);
-                ok++;
-            } catch (Exception ex) {
-                log.warn("on-demand daily product summary failed cid={}: {}", cid, ex.getMessage());
+    private List<OrderBatch> batchesForDay(List<String> cids, LocalDate day) throws Exception {
+        List<OrderBatch> parts = new ArrayList<>();
+        for (String cid : cids) {
+            OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupDay(cid, day);
+            if (!generated.batch().getLines().isEmpty()) {
+                parts.add(generated.batch());
             }
         }
-        return ok == 0 ? List.of() : loadLatestProductArtifacts(true);
+        return parts;
     }
 
-    private void persistSummary(String cid, String bizDate, String periodCode,
-                                OrderImportService.GeneratedFiles generated) throws Exception {
-        OrderProductSummaryService.Files product = productSummaryService.build(
-                generated.batch(), bizDate, periodCode);
-        String label = product.sheet().periodLabel();
-        if (structuredStoreService == null) {
-            return;
-        }
-        structuredStoreService.saveArtifact("PRODUCT_SUMMARY_XLSX", cid, "",
-                bizDate, periodCode, productSummaryService.excelFileName(label),
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                product.excel(), "ERP_DM");
-        structuredStoreService.saveArtifact("PRODUCT_SNAPSHOT", cid, "",
-                bizDate, periodCode, productSummaryService.pngFileName(label),
-                "image/png", product.png(), "ERP_DM");
-    }
-
-    private RobotReply downloadLatest(String staffId) {
-        List<Map<String, Object>> groups = configService.listMatchedGroups("下单");
-        if (groups.isEmpty()) {
-            return RobotReply.text("尚未建档下单群，请先在下单群 @ 小灵通收集订单并等待时段汇总。");
-        }
+    private RobotReply downloadGroups(String staffId, List<String> cids, List<String> titles) {
         DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
         int sent = 0;
         StringBuilder detail = new StringBuilder();
-        for (Map<String, Object> g : groups) {
-            String cid = str(g.get("open_conversation_id"));
-            String title = str(g.get("title"));
-            if (!StringUtils.hasText(cid)) {
-                continue;
-            }
+        for (int i = 0; i < cids.size(); i++) {
+            String cid = cids.get(i);
+            String title = i < titles.size() ? titles.get(i) : "下单群";
             OrderErpFileStore.StoredErpFiles stored = erpFileStore == null ? null : erpFileStore.load(cid);
             if (stored == null) {
+                detail.append(title).append("还没有导入表；");
                 continue;
             }
             try {
@@ -434,7 +372,20 @@ public class OrderErpAssistRobotHandler {
                     + (detail.isEmpty() ? "请等待下单群时段自动汇总。" : detail.toString()));
         }
         return RobotReply.text("已发送 " + sent + " 个导入文件到本单聊。"
-                + (detail.isEmpty() ? "" : "\n部分失败：" + detail));
+                + (detail.isEmpty() ? "" : "\n" + detail));
+    }
+
+    private static List<String> stringList(Object raw) {
+        List<String> out = new ArrayList<>();
+        if (!(raw instanceof List<?> list)) {
+            return out;
+        }
+        for (Object item : list) {
+            if (item != null && StringUtils.hasText(String.valueOf(item))) {
+                out.add(String.valueOf(item));
+            }
+        }
+        return out;
     }
 
     private RobotReply traceWithReply(String staffId, String text, boolean wantReply) {

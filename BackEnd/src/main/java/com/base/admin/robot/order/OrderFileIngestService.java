@@ -22,7 +22,10 @@ public class OrderFileIngestService {
     private final OrderInboxService orderInboxService;
     private final AiChatService aiChatService;
 
-    public record IngestResult(int blocks, String error) {
+    public record IngestResult(int blocks, String error, List<String> texts) {
+        public IngestResult(int blocks, String error) {
+            this(blocks, error, List.of());
+        }
     }
 
     public IngestResult ingest(String conversationId, String msgId, String staffId, String senderNick,
@@ -61,6 +64,6 @@ public class OrderFileIngestService {
             n++;
         }
         log.info("ingested order file cid={} name={} blocks={}", conversationId, fileName, n);
-        return new IngestResult(n, "");
+        return new IngestResult(n, "", texts);
     }
 }

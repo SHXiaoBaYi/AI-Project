@@ -45,6 +45,8 @@ public final class RobotProductRules {
     public static final String STATE_WAIT_ORDER = "WAIT_ORDER";
     /** 导入 ERP 前等待用户确认 */
     public static final String STATE_WAIT_ERP_CONFIRM = "WAIT_ERP_CONFIRM";
+    /** ERP 助手等待选择下单群（或全部） */
+    public static final String STATE_WAIT_ERP_GROUP = "WAIT_ERP_GROUP";
 
     public static final String INTENT_CALENDAR_FREEBUSY = "calendar.freebusy";
     public static final String INTENT_LINK_ADD = "link_monitor.add";

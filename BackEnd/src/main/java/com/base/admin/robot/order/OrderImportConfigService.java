@@ -338,6 +338,39 @@ public class OrderImportConfigService {
         }
     }
 
+    /** 群名匹配，且 inbox 或群消息里已经有订单正文。 */
+    public List<Map<String, Object>> listMatchedGroupsWithMessages(String keyword) {
+        String kw = normalizeKeyword(keyword);
+        try {
+            return jdbc.queryForList("""
+                    SELECT p.open_conversation_id, p.title
+                      FROM robot_group_profile p
+                     WHERE p.is_active = 1 AND p.enabled = 1
+                       AND p.title LIKE CONCAT('%', ?, '%')
+                       AND (
+                            EXISTS (
+                                SELECT 1 FROM robot_order_inbox i
+                                 WHERE i.open_conversation_id = p.open_conversation_id
+                                   AND i.is_active = 1
+                                   AND i.content IS NOT NULL
+                                   AND CHAR_LENGTH(TRIM(i.content)) > 0
+                            )
+                            OR EXISTS (
+                                SELECT 1 FROM robot_order_group_msg m
+                                 WHERE m.open_conversation_id = p.open_conversation_id
+                                   AND m.is_active = 1
+                                   AND m.content IS NOT NULL
+                                   AND CHAR_LENGTH(TRIM(m.content)) > 0
+                            )
+                       )
+                     ORDER BY p.update_time DESC, p.id DESC
+                    """, kw);
+        } catch (Exception ex) {
+            log.warn("list order groups with messages failed: {}", ex.getMessage());
+            return new ArrayList<>();
+        }
+    }
+
     public void markRuleRun(Long ruleId, String message) {
         String msg = message == null ? "" : message;
         if (msg.length() > 500) {

@@ -346,6 +346,34 @@ class OrderImportP0Test {
     }
 
     @Test
+    void erpGroupPickAcceptsIndexNameOrAll() {
+        List<String> titles = List.of("华东下单群", "门店下单群");
+        assertEquals(-1, OrderErpAssistRobotHandler.pickGroupChoice("全部", titles));
+        assertEquals(-1, OrderErpAssistRobotHandler.pickGroupChoice("全部群", titles));
+        assertEquals(0, OrderErpAssistRobotHandler.pickGroupChoice("1", titles));
+        assertEquals(1, OrderErpAssistRobotHandler.pickGroupChoice("门店下单群", titles));
+        assertEquals(-2, OrderErpAssistRobotHandler.pickGroupChoice("3", titles));
+        assertEquals(-2, OrderErpAssistRobotHandler.pickGroupChoice("下单", titles));
+    }
+
+    @Test
+    void shipCopyFillsAddressAndReturnsPasteableOrder() {
+        String raw = """
+                发件人：张三13800000000
+                收件人1：李四13900000000
+                地址：上海市拱极路88号
+                产品：
+                全羊 1件
+                """;
+        OrderImportService.ShipCopy copy = newService().completeForCopy(raw);
+        assertTrue(copy.orderText().contains("浦东新区"), copy.orderText());
+        assertTrue(copy.orderText().contains("全羊 1件"));
+        assertTrue(copy.orderText().startsWith("发件人："));
+        assertTrue(copy.reply().contains("可直接复制以上内容到下单群"));
+        assertFalse(copy.orderText().contains("可直接复制"));
+    }
+
+    @Test
     void productClassifierDetectsColdFresh() {
         OrderProductClassifier clf = new OrderProductClassifier();
         OrderLine cold = new OrderLine();
@@ -376,6 +404,11 @@ class OrderImportP0Test {
             @Override
             public void enrich(OrderBatch batch) {
                 // unit test: skip Debao
+            }
+
+            @Override
+            public void enrichForShipCopy(OrderBatch batch) {
+                // unit test: skip Debao；品名保持原文
             }
         };
         return new OrderImportService(

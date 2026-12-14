@@ -362,6 +362,41 @@ public class DingTalkCalendarClient {
     }
 
     /**
+     * 单聊图片消息：聊天里直接展示，不作为附件下载。photoURL 必须公网可访问。
+     */
+    public NoticeCall sendRobotPrivateImage(String staffId, String photoUrl) {
+        if (!ready()) {
+            return NoticeCall.fail("钉钉未配置");
+        }
+        if (!StringUtils.hasText(staffId)) {
+            return NoticeCall.fail("缺少单聊用户");
+        }
+        if (!StringUtils.hasText(photoUrl) || !photoUrl.trim().startsWith("http")) {
+            return NoticeCall.fail("图片地址不是公网链接");
+        }
+        try {
+            DingTalkAppService.Credential cred = resolvePrivateFileCredential();
+            if (cred == null || !StringUtils.hasText(cred.clientId())) {
+                return NoticeCall.fail("钉钉 ClientId 未配置，无法发图片");
+            }
+            String token = accessToken(cred);
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("robotCode", cred.clientId().trim());
+            body.putArray("userIds").add(staffId.trim());
+            body.put("msgKey", "sampleImageMsg");
+            ObjectNode param = objectMapper.createObjectNode();
+            param.put("photoURL", photoUrl.trim());
+            body.put("msgParam", objectMapper.writeValueAsString(param));
+            apiPost(token, "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend", body);
+            return NoticeCall.ok(false);
+        } catch (BusinessException ex) {
+            return NoticeCall.fail(ex.getMessage());
+        } catch (Exception ex) {
+            return NoticeCall.fail("机器人发图片失败：" + ex.getMessage());
+        }
+    }
+
+    /**
      * 单聊文件消息：先 media/upload，再 robot/oToMessages/batchSend（msgKey=sampleFile）。
      */
     public NoticeCall sendRobotPrivateFile(String staffId, Path file, String displayFileName) {

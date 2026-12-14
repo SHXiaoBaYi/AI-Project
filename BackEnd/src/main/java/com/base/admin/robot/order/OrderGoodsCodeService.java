@@ -41,6 +41,17 @@ public class OrderGoodsCodeService {
      * 为批次行补齐商品编码；凭证缺失或接口失败时写说明，不抛错阻断出表。
      */
     public void enrich(OrderBatch batch) {
+        enrich(batch, false);
+    }
+
+    /**
+     * 发货单单聊回复制文本时调用：匹配到唯一标准品名后，用主数据全称替换原文品名。
+     */
+    public void enrichForShipCopy(OrderBatch batch) {
+        enrich(batch, true);
+    }
+
+    private void enrich(OrderBatch batch, boolean rewriteProductName) {
         if (batch == null || batch.getLines().isEmpty()) {
             return;
         }
@@ -89,6 +100,9 @@ public class OrderGoodsCodeService {
             }
             if (mr.goods() != null) {
                 line.setGoodsCode(nullToEmpty(mr.goods().goodsCode()));
+                if (rewriteProductName && mr.useStandardName() && StringUtils.hasText(mr.goods().goodsName())) {
+                    line.setProductName(mr.goods().goodsName().trim());
+                }
                 if (!StringUtils.hasText(line.getGoodsSpec()) && StringUtils.hasText(mr.goods().specs())) {
                     line.setGoodsSpec(mr.goods().specs());
                 }
@@ -122,7 +136,7 @@ public class OrderGoodsCodeService {
 
     private MatchResult matchByAi(String productName, List<DebaoPopClient.SysGoods> catalog, MatchResult fallback) {
         if (aiChatService == null || catalog == null || catalog.isEmpty()) {
-            return fallback == null ? new MatchResult(null, "未匹配", false) : fallback;
+            return fallback == null ? new MatchResult(null, "未匹配", false, 0) : fallback;
         }
         try {
             if (!aiChatService.isEnabled()) {
@@ -150,7 +164,7 @@ public class OrderGoodsCodeService {
             }
             for (DebaoPopClient.SysGoods g : catalog) {
                 if (g != null && code.equals(g.goodsCode())) {
-                    return new MatchResult(g, "AI匹配：" + nullToEmpty(g.goodsName()) + "/" + code, false);
+                    return new MatchResult(g, "AI匹配：" + nullToEmpty(g.goodsName()) + "/" + code, false, 1000);
                 }
             }
         } catch (Exception ex) {
@@ -247,13 +261,17 @@ public class OrderGoodsCodeService {
         return copy;
     }
 
-    record MatchResult(DebaoPopClient.SysGoods goods, String note, boolean ambiguous) {
+    record MatchResult(DebaoPopClient.SysGoods goods, String note, boolean ambiguous, int score) {
+        /** 唯一且包含/精确匹配时，才用主数据全称替换客户写法。 */
+        boolean useStandardName() {
+            return goods != null && !ambiguous && score >= 500 && StringUtils.hasText(goods.goodsName());
+        }
     }
 
     static MatchResult match(String productName, List<DebaoPopClient.SysGoods> catalog) {
         String needle = normalize(productName);
         if (!StringUtils.hasText(needle) || catalog == null || catalog.isEmpty()) {
-            return new MatchResult(null, "未匹配", false);
+            return new MatchResult(null, "未匹配", false, 0);
         }
 
         List<Scored> scored = new ArrayList<>();
@@ -268,7 +286,7 @@ public class OrderGoodsCodeService {
             }
         }
         if (scored.isEmpty()) {
-            return new MatchResult(null, "未匹配：" + productName, false);
+            return new MatchResult(null, "未匹配：" + productName, false, 0);
         }
         scored.sort(Comparator.comparingInt(Scored::score).reversed());
         Scored best = scored.get(0);
@@ -276,11 +294,11 @@ public class OrderGoodsCodeService {
         if (ambiguous) {
             return new MatchResult(best.goods(),
                     "多候选取最高分：" + best.goods().goodsName() + "/" + best.goods().goodsCode(),
-                    true);
+                    true, best.score());
         }
         return new MatchResult(best.goods(),
                 "已匹配：" + best.goods().goodsName() + "/" + best.goods().goodsCode(),
-                false);
+                false, best.score());
     }
 
     private record Scored(DebaoPopClient.SysGoods goods, int score) {

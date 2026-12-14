@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -49,6 +50,121 @@ public class OrderImportService {
 
     public boolean looksLikeOrderText(String text) {
         return textParser.looksLikeOrderText(text);
+    }
+
+    /**
+     * 发货单单聊：补全地址和标准品名后，回一段可直接复制到下单群的订单文字。
+     * orderText 只含订单正文；reply 在正文后附一句能不能直接贴。
+     */
+    public record ShipCopy(String orderText, String reply) {
+    }
+
+    public ShipCopy completeForCopy(String text) {
+        OrderBatch batch = parseOne(text);
+        if (batch.getLines().isEmpty()) {
+            return new ShipCopy("", "没识别出订单。请按「收件人、地址、产品」再发一次。");
+        }
+        addressEngine.enrichAll(batch);
+        try {
+            goodsCodeService.enrichForShipCopy(batch);
+        } catch (Exception ex) {
+            batch.setGoodsLookupNote("商品主数据暂不可用：" + (ex.getMessage() == null ? "" : ex.getMessage()));
+        }
+        String orderText = formatCopyText(batch);
+        List<String> issues = new ArrayList<>();
+        for (OrderLine line : batch.getLines()) {
+            if (line.getAddressStatus() == OrderAddressStatus.BLOCK) {
+                issues.add("地址：" + nullToEmpty(line.getReceiverName()) + " "
+                        + nullToEmpty(line.getAddressNote()));
+            }
+            String note = nullToEmpty(line.getGoodsMatchNote());
+            if (note.startsWith("未匹配") && !note.contains("主数据")) {
+                issues.add("产品：「" + nullToEmpty(line.getProductName()) + "」没有对上标准品名");
+            } else if (note.startsWith("多候选")) {
+                issues.add("产品：「" + nullToEmpty(line.getProductName()) + "」有多个标准品名，请写全称");
+            } else if ("无品名".equals(note)) {
+                issues.add("产品：有一行没有品名");
+            }
+        }
+        StringBuilder reply = new StringBuilder(orderText);
+        if (issues.isEmpty()) {
+            reply.append("\n\n可直接复制以上内容到下单群。");
+            if (catalogSoftFail(batch)) {
+                reply.append("品名暂按原文，商品库暂时没连上。");
+            }
+        } else {
+            reply.append("\n\n先改完再复制到下单群：");
+            for (String issue : issues) {
+                reply.append("\n- ").append(issue);
+            }
+        }
+        return new ShipCopy(orderText, reply.toString().trim());
+    }
+
+    private static boolean catalogSoftFail(OrderBatch batch) {
+        String note = batch.getGoodsLookupNote() == null ? "" : batch.getGoodsLookupNote();
+        return note.contains("失败") || note.contains("不可用") || note.contains("为空") || note.contains("异常");
+    }
+
+    /** 下单群能直接解析的正文：地址用补全后的全称，品名用已替换的标准名。 */
+    static String formatCopyText(OrderBatch batch) {
+        if (batch == null || batch.getLines().isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        OrderLine head = batch.getLines().get(0);
+        if (StringUtils.hasText(head.getSenderName()) || StringUtils.hasText(head.getSenderMobile())) {
+            sb.append("发件人：").append(nullToEmpty(head.getSenderName()))
+                    .append(nullToEmpty(head.getSenderMobile())).append('\n');
+        }
+        String lastReceiver = null;
+        int idx = 0;
+        for (OrderLine line : batch.getLines()) {
+            if (line == null) {
+                continue;
+            }
+            String address = StringUtils.hasText(line.getFullAddress())
+                    ? line.getFullAddress() : nullToEmpty(line.getRawAddress());
+            String receiverKey = nullToEmpty(line.getReceiverName()) + "|" + nullToEmpty(line.getReceiverMobile())
+                    + "|" + address;
+            if (!receiverKey.equals(lastReceiver)) {
+                idx++;
+                sb.append("收件人").append(idx).append("：")
+                        .append(nullToEmpty(line.getReceiverName()))
+                        .append(nullToEmpty(line.getReceiverMobile())).append('\n');
+                sb.append("地址：").append(address).append('\n');
+                sb.append("产品：\n");
+                lastReceiver = receiverKey;
+            }
+            if (StringUtils.hasText(line.getProductName())) {
+                sb.append(line.getProductName().trim()).append(' ')
+                        .append(qtyPlain(line.getQuantity())).append("件\n");
+            }
+            if (StringUtils.hasText(line.getRemark())) {
+                sb.append("备注：").append(line.getRemark().trim()).append('\n');
+            }
+        }
+        if (StringUtils.hasText(batch.getFooterRemark())) {
+            sb.append("备注：").append(batch.getFooterRemark().trim()).append('\n');
+        }
+        if (StringUtils.hasText(batch.getPayTime())) {
+            sb.append("款已付：").append(batch.getPayTime()).append('\n');
+        }
+        if (StringUtils.hasText(batch.getMemberMobile()) || StringUtils.hasText(batch.getMemberName())) {
+            sb.append("积分到：").append(nullToEmpty(batch.getMemberName()))
+                    .append(nullToEmpty(batch.getMemberMobile())).append('\n');
+        }
+        if (StringUtils.hasText(batch.getSalesperson())) {
+            sb.append("营业员：").append(batch.getSalesperson()).append('\n');
+        }
+        return sb.toString().trim();
+    }
+
+    private static String qtyPlain(BigDecimal q) {
+        if (q == null) {
+            return "1";
+        }
+        return q.stripTrailingZeros().toPlainString();
     }
 
     public GeneratedFiles generateFromText(String text) throws Exception {
