@@ -40,10 +40,10 @@ public class OrderSnapshotImageRenderer {
             g.setColor(WHITE);
             g.fillRect(0, 0, WIDTH, height);
 
-            Font titleFont = chineseFont(Font.BOLD, 20);
-            Font headerFont = chineseFont(Font.BOLD, 13);
-            Font cellFont = chineseFont(Font.PLAIN, 14);
-            Font boldFont = chineseFont(Font.BOLD, 14);
+            Font titleFont = OrderPortraitFonts.chinese(Font.BOLD, 20);
+            Font headerFont = OrderPortraitFonts.chinese(Font.BOLD, 13);
+            Font cellFont = OrderPortraitFonts.chinese(Font.PLAIN, 14);
+            Font boldFont = OrderPortraitFonts.chinese(Font.BOLD, 14);
 
             int y = 0;
             g.setColor(TITLE_BG);
@@ -198,21 +198,4 @@ public class OrderSnapshotImageRenderer {
         return text.substring(0, Math.max(0, n)) + ellipsis;
     }
 
-    private static Font chineseFont(int style, int size) {
-        String[] candidates = {
-                "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "微软雅黑",
-                "Noto Sans CJK SC", "WenQuanYi Micro Hei", "STHeiti", "SimHei"
-        };
-        for (String name : candidates) {
-            Font font = new Font(name, style, size);
-            String family = font.getFamily();
-            if (family != null && !family.equalsIgnoreCase("Dialog") && !family.equalsIgnoreCase("SansSerif")) {
-                return font;
-            }
-            if (family != null && family.equalsIgnoreCase(name)) {
-                return font;
-            }
-        }
-        return new Font(Font.SANS_SERIF, style, size);
-    }
 }

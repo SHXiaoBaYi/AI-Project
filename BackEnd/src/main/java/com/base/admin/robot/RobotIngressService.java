@@ -355,6 +355,10 @@ public class RobotIngressService {
         if (!shipRobot && !erpRobot && !group && isShipPrivateRequest(text, intent)) {
             return RobotReply.text("生成发货单请在发货单机器人单聊中发送订单，并发送「生成发货单」。");
         }
+        if (RobotProductRules.INTENT_ORDER_ERP.equals(intent)) {
+            return orderErpImportRobotHandler.handle(session, text, route.utteranceType(),
+                    conversationType, conversationId);
+        }
         if (erpRobot) {
             intent = routeErpAssistIntent(text, intent);
         }
@@ -506,6 +510,12 @@ public class RobotIngressService {
 
     private static String routeErpAssistIntent(String text, String fallback) {
         String t = text == null ? "" : text;
+        String compact = t.replaceAll("\\s+", "");
+        if (compact.contains("已核对发货单") || compact.contains("导入企得宝")
+                || compact.contains("导入ERP") || compact.contains("导入erp")
+                || compact.equals("已核对") || compact.equals("核对好了")) {
+            return RobotProductRules.INTENT_ORDER_ERP;
+        }
         if (t.contains("话术") || t.contains("回客户") || t.contains("回复客户")
                 || OrderLogisticsUtteranceParser.looksLikeLogisticsUtterance(t)) {
             return RobotProductRules.INTENT_ORDER_ERP_TRACE_REPLY;

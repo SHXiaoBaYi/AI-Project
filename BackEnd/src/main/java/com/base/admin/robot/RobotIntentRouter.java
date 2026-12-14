@@ -70,9 +70,9 @@ public class RobotIntentRouter {
         if (isHelp(lower)) {
             return new RouteResult(RobotProductRules.INTENT_HELP, 0.95, "start");
         }
-        // 导入 ERP 优先于生成发货单（「导入」二字易混淆）
+        // 自动导入已关闭（C3）：仍路由到关闭说明，不改成帮助/下载
         if (isErpImportTrigger(t)) {
-            return enabledOrFallback(RobotProductRules.INTENT_ORDER_ERP, 0.97, "start");
+            return new RouteResult(RobotProductRules.INTENT_ORDER_ERP, 0.97, "closed");
         }
         // 「生成发货单」/「导单」等才出表；订单正文由 Ingress 收录
         if (isShipTriggerOnly(t)) {

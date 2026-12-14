@@ -44,10 +44,10 @@ public class OrderProductSummaryImageRenderer {
             g.setColor(WHITE);
             g.fillRect(0, 0, WIDTH, height);
 
-            Font titleFont = chineseFont(Font.BOLD, 22);
-            Font headerFont = chineseFont(Font.BOLD, 16);
-            Font cellFont = chineseFont(Font.PLAIN, 15);
-            Font boldFont = chineseFont(Font.BOLD, 15);
+            Font titleFont = OrderPortraitFonts.chinese(Font.BOLD, 22);
+            Font headerFont = OrderPortraitFonts.chinese(Font.BOLD, 16);
+            Font cellFont = OrderPortraitFonts.chinese(Font.PLAIN, 15);
+            Font boldFont = OrderPortraitFonts.chinese(Font.BOLD, 15);
 
             int y = 0;
             // title: left blank product area + blue banner
@@ -175,24 +175,6 @@ public class OrderProductSummaryImageRenderer {
         int tx = center ? x + (w - fm.stringWidth(text)) / 2 : x + 10;
         int ty = y + (h - fm.getHeight()) / 2 + fm.getAscent();
         g.drawString(text, Math.max(x + 4, tx), ty);
-    }
-
-    private static Font chineseFont(int style, int size) {
-        String[] candidates = {
-                "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "微软雅黑",
-                "Noto Sans CJK SC", "WenQuanYi Micro Hei", "STHeiti", "SimHei"
-        };
-        for (String name : candidates) {
-            Font font = new Font(name, style, size);
-            String family = font.getFamily();
-            if (family != null && !family.equalsIgnoreCase("Dialog") && !family.equalsIgnoreCase("SansSerif")) {
-                return font;
-            }
-            if (family != null && family.equalsIgnoreCase(name)) {
-                return font;
-            }
-        }
-        return new Font(Font.SANS_SERIF, style, size);
     }
 
     /** 测试辅助：空数量不画数字。 */

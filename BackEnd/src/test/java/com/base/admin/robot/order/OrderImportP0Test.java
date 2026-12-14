@@ -1,5 +1,7 @@
 package com.base.admin.robot.order;
 
+import com.base.admin.service.DebaoPopClient;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
@@ -803,6 +805,17 @@ class OrderImportP0Test {
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), range.start());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 12, 14, 0), range.endExclusive());
         assertEquals("DAY", range.code());
+    }
+
+    @Test
+    void debaoSoHitsPlatformOrderNoAndTradeNo() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        var byPlatform = mapper.readTree("{\"orderNo\":\"ERP-1\",\"platformOrderNo\":\"SO20261214001\"}");
+        assertTrue(DebaoPopClient.orderIdHit(byPlatform, "SO20261214001", ""));
+        var byTrade = mapper.readTree("{\"orderNo\":\"ERP-2\",\"tradeNo\":\"kfb2026-12-11A-001\"}");
+        assertTrue(DebaoPopClient.orderIdHit(byTrade, "", "kfb2026-12-11A-001"));
+        assertFalse(DebaoPopClient.orderIdHit(byTrade, "SO-NOT-THIS", ""));
+        assertTrue(OrderPortraitFonts.canDrawChinese());
     }
 
     @Test

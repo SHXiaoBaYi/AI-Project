@@ -201,51 +201,27 @@ public class DebaoPopClient {
             return vo;
         }
 
-        int scanned = 0;
-        java.util.List<JsonNode> matched = new java.util.ArrayList<>();
-        for (int page = 1; page <= MAX_ORDER_PAGES; page++) {
-            Map<String, Object> biz = new LinkedHashMap<>();
-            biz.put("pageIndex", page);
-            biz.put("pageSize", ORDER_PAGE_SIZE);
-            biz.put("beginDate", beginDate);
-            biz.put("endDate", endDate);
-            biz.put("timeType", timeType);
-            if (shopId != null) {
-                biz.put("shopId", shopId);
-            }
-            // 部分网关支持按单号缩小范围；不支持时会被忽略，再走本地过滤
-            if (StringUtils.hasText(orderNo)) {
-                biz.put("orderNo", orderNo);
-            }
-            if (StringUtils.hasText(tradeNo)) {
-                biz.put("tradeNo", tradeNo);
-            }
-            CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ORDERS_LIST, biz);
-            if (call.error() != null) {
-                vo.setError("订单查询失败：" + call.error());
+        boolean byNo = StringUtils.hasText(orderNo) || StringUtils.hasText(tradeNo);
+        ScanOrders filtered = scanOrders(gateway, clientId, secret, partnerId,
+                beginDate, endDate, timeType, shopId, mobile, orderNo, tradeNo, true);
+        if (filtered.error() != null) {
+            vo.setError(filtered.error());
+            vo.setElapsedMs(System.currentTimeMillis() - start);
+            return vo;
+        }
+        java.util.List<JsonNode> matched = filtered.matched();
+        int scanned = filtered.scanned();
+        // 网关常忽略 orderNo，或 SO 落在 tradeNo/平台单号上：带单号未命中时去掉单号条件再翻页本地匹配
+        if (matched.isEmpty() && byNo) {
+            ScanOrders wide = scanOrders(gateway, clientId, secret, partnerId,
+                    beginDate, endDate, timeType, shopId, mobile, orderNo, tradeNo, false);
+            if (wide.error() != null) {
+                vo.setError(wide.error());
                 vo.setElapsedMs(System.currentTimeMillis() - start);
                 return vo;
             }
-            JsonNode root = call.json();
-            if (root == null || !root.path("success").asBoolean(false)) {
-                vo.setError("订单查询被网关拒绝：" + root.path("msg").asText(root.path("errorCode").asText("未知错误")));
-                vo.setElapsedMs(System.currentTimeMillis() - start);
-                return vo;
-            }
-            JsonNode list = root.path("data").path("data");
-            if (!list.isArray() || list.isEmpty()) {
-                break;
-            }
-            for (JsonNode order : list) {
-                scanned++;
-                if (orderMatches(order, mobile, orderNo, tradeNo)) {
-                    matched.add(order);
-                }
-            }
-            int total = root.path("data").path("total").asInt(scanned);
-            if (scanned >= total || list.size() < ORDER_PAGE_SIZE) {
-                break;
-            }
+            matched = wide.matched();
+            scanned = wide.scanned();
         }
         vo.setScannedOrders(scanned);
         vo.setMatchedOrders(matched.size());
@@ -298,22 +274,93 @@ public class DebaoPopClient {
         return vo;
     }
 
-    private static boolean orderMatches(JsonNode order, String mobile, String orderNo, String tradeNo) {
+    private record ScanOrders(java.util.List<JsonNode> matched, int scanned, String error) {
+    }
+
+    private ScanOrders scanOrders(String gateway, String clientId, String secret, String partnerId,
+                                  String beginDate, String endDate, String timeType, Long shopId,
+                                  String mobile, String orderNo, String tradeNo, boolean sendNoFilter) {
+        int scanned = 0;
+        java.util.List<JsonNode> matched = new java.util.ArrayList<>();
+        for (int page = 1; page <= MAX_ORDER_PAGES; page++) {
+            Map<String, Object> biz = new LinkedHashMap<>();
+            biz.put("pageIndex", page);
+            biz.put("pageSize", ORDER_PAGE_SIZE);
+            biz.put("beginDate", beginDate);
+            biz.put("endDate", endDate);
+            biz.put("timeType", timeType);
+            if (shopId != null) {
+                biz.put("shopId", shopId);
+            }
+            if (sendNoFilter) {
+                if (StringUtils.hasText(orderNo)) {
+                    biz.put("orderNo", orderNo);
+                    biz.put("platformOrderNo", orderNo);
+                }
+                if (StringUtils.hasText(tradeNo)) {
+                    biz.put("tradeNo", tradeNo);
+                    biz.put("platformOrderNo", tradeNo);
+                }
+            }
+            CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ORDERS_LIST, biz);
+            if (call.error() != null) {
+                return new ScanOrders(matched, scanned, "订单查询失败：" + call.error());
+            }
+            JsonNode root = call.json();
+            if (root == null || !root.path("success").asBoolean(false)) {
+                return new ScanOrders(matched, scanned, "订单查询被网关拒绝："
+                        + root.path("msg").asText(root.path("errorCode").asText("未知错误")));
+            }
+            JsonNode list = root.path("data").path("data");
+            if (!list.isArray() || list.isEmpty()) {
+                break;
+            }
+            for (JsonNode order : list) {
+                scanned++;
+                if (orderMatches(order, mobile, orderNo, tradeNo)) {
+                    matched.add(order);
+                }
+            }
+            int total = root.path("data").path("total").asInt(scanned);
+            if (!matched.isEmpty() && sendNoFilter) {
+                break;
+            }
+            if (scanned >= total || list.size() < ORDER_PAGE_SIZE) {
+                break;
+            }
+        }
+        return new ScanOrders(matched, scanned, null);
+    }
+
+    static boolean orderMatches(JsonNode order, String mobile, String orderNo, String tradeNo) {
         boolean byNo = StringUtils.hasText(orderNo) || StringUtils.hasText(tradeNo);
-        if (byNo) {
-            if (StringUtils.hasText(orderNo)
-                    && orderNo.equalsIgnoreCase(order.path("orderNo").asText(""))) {
-                return true;
-            }
-            if (StringUtils.hasText(tradeNo)
-                    && tradeNo.equalsIgnoreCase(order.path("tradeNo").asText(""))) {
-                return true;
-            }
-            return false;
+        if (byNo && orderIdHit(order, orderNo, tradeNo)) {
+            return true;
         }
         if (StringUtils.hasText(mobile)) {
             return phoneMatches(mobile,
                     order.path("receiverMobile").asText(""), order.path("receiverPhone").asText(""));
+        }
+        return false;
+    }
+
+    /** SO / 交易号可能落在 ERP 单号、交易号或平台单号上。 */
+    static boolean orderIdHit(JsonNode order, String orderNo, String tradeNo) {
+        String[] keys = {
+                "orderNo", "tradeNo", "platformOrderNo", "platformTradeNo",
+                "tid", "outOrderNo", "sourceOrderNo", "shopOrderNo"
+        };
+        for (String key : keys) {
+            String value = order.path(key).asText("");
+            if (!StringUtils.hasText(value)) {
+                continue;
+            }
+            if (StringUtils.hasText(orderNo) && value.equalsIgnoreCase(orderNo.trim())) {
+                return true;
+            }
+            if (StringUtils.hasText(tradeNo) && value.equalsIgnoreCase(tradeNo.trim())) {
+                return true;
+            }
         }
         return false;
     }
