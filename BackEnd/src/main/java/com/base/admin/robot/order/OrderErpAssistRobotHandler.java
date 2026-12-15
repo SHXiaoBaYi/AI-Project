@@ -546,7 +546,7 @@ public class OrderErpAssistRobotHandler {
     }
 
     /**
-     * 有订单号时与导单配置相同：状态确认后只按订单号、每 30 天一段往前查，直到命中。没有订单号时按手机号查。
+     * 有订单号时与导单配置相同：状态确认后只按订单号、每 30 天一段往前查，最多一个季度。没有订单号时按手机号查。
      */
     private TraceLookup queryErpOrder(String orderNo, String mobile) {
         var stored = debaoAppService.requireStored();
@@ -566,6 +566,9 @@ public class OrderErpAssistRobotHandler {
         OnlineKfDebaoTraceVO.OrderTrace hit = pickMatchedOrder(vo, orderNo);
         if (hit == null) {
             String error = vo == null ? "" : vo.getError();
+            if (DebaoPopClient.ORDER_BEYOND_QUARTER.equals(error)) {
+                return error;
+            }
             return isErpCallFailure(error) ? "ERP查询失败：" + error : "ERP查无此订单";
         }
         String orderFacts = formatOrderBasic(hit, parsed);

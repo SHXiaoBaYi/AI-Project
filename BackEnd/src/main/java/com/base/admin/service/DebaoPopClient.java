@@ -73,6 +73,11 @@ public class DebaoPopClient {
     private static final int MAX_ORDER_PAGES = 5;
     /** 文档单页上限。一天超过这个数就继续翻页，直到当天读完再匹配 */
     public static final int ORDER_NO_DAY_PAGE_SIZE = 500;
+    /** 按订单号最多往前查 3 段，每段 30 天，合计近一个季度 */
+    public static final int ORDER_NO_QUARTER_WINDOWS = 3;
+    /** 近一个季度仍未命中时，助手和导单配置原样返回这句话 */
+    public static final String ORDER_BEYOND_QUARTER =
+            "近一个季度查不到该订单信息，超过1个季度的订单暂不支持工具查询，请联系客服";
     /** 单日翻页保护（500 × 40 = 20000），避免 total 异常时不停请求 */
     private static final int ORDER_NO_DAY_MAX_PAGES = 40;
     /** 最多查询轨迹的运单号数量 */
@@ -154,7 +159,7 @@ public class DebaoPopClient {
 
     /**
      * 按手机号 / 订单号 / 交易单号查物流（机器人跟单话术用）。
-     * 有订单编号时，助手和导单配置走 {@link #tryWebOrderNo}：状态确认后只按订单号、每 30 天一段往前查，直到命中。
+     * 有订单编号时，助手和导单配置走 {@link #tryWebOrderNo}：状态确认后只按订单号、每 30 天一段往前查，最多一个季度。
      * 没有单号时按修改时间查近 14 天手机号。
      */
     public OnlineKfDebaoTraceVO traceByKeys(Stored stored, String mobile, String orderNo, String tradeNo) {
@@ -249,7 +254,7 @@ public class DebaoPopClient {
     }
 
     /**
-     * 订单号查询：状态接口没有该单就结束。有的话只带订单号，起止时间每 30 天一段往前移，直到命中。
+     * 订单号查询：状态接口没有该单就结束。有的话只带订单号，起止时间每 30 天一段往前移，最多 3 段。
      */
     public WebOrderNoAttempt tryWebOrderNo(Stored stored, String orderNoRaw) {
         long start = System.currentTimeMillis();
@@ -275,7 +280,7 @@ public class DebaoPopClient {
         }
         LocalDateTime windowEnd = LocalDateTime.now();
         String summary = "";
-        while (true) {
+        for (int window = 0; window < ORDER_NO_QUARTER_WINDOWS; window++) {
             if (Thread.currentThread().isInterrupted()) {
                 return new WebOrderNoAttempt(emptyTrace(start, "订单号查询被中断"), 0, 0, false, true,
                         "订单号查询被中断");
@@ -323,6 +328,7 @@ public class DebaoPopClient {
             // 网关时间是开区间，下一段终点叠 1 秒，避免卡在整点上的订单两边都对不上
             windowEnd = windowBegin.plusSeconds(1);
         }
+        return new WebOrderNoAttempt(emptyTrace(start, ORDER_BEYOND_QUARTER), 0, 0, false, true, summary);
     }
 
     /**

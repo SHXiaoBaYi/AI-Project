@@ -261,7 +261,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
         <p className='mb-3 text-sm text-neutral-500'>
           与 ERP
           订单助手相同：先确认订单是否存在。存在则只按订单号查，不带店铺、状态等条件。网关要求必须带起止时间，所以按 30
-          天一段往前找，直到对上这笔订单。
+          天一段往前找，最多查近一个季度。超过一个季度会提示联系客服。
         </p>
         <div className='flex flex-wrap items-center gap-2'>
           <Input
