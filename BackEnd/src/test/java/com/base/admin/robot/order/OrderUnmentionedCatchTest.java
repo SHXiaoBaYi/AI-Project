@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,6 +35,18 @@ class OrderUnmentionedCatchTest {
         assertFalse(OrderUnmentionedCatchService.blocksSpaceBackfill("FILE", " "));
         assertFalse(OrderUnmentionedCatchService.blocksSpaceBackfill("TEXT", "收件人：李巧玉"));
         assertTrue(OrderUnmentionedCatchService.blocksSpaceBackfill("FILE", "收件人：李巧玉"));
+    }
+
+    @Test
+    void bareAtKeepsRecentFileWhenCreatorIsMissing() {
+        Instant now = Instant.parse("2026-12-15T06:00:00Z");
+        OrderGroupFilePullService.GroupFile recent = new OrderGroupFilePullService.GroupFile(
+                "f1", "发货单.xlsx", "2026-12-15T05:40:00Z", 100, "");
+        OrderGroupFilePullService.GroupFile old = new OrderGroupFilePullService.GroupFile(
+                "f2", "昨天.xlsx", "2026-12-14T01:00:00Z", 100, "someone-else");
+        List<OrderGroupFilePullService.GroupFile> picked = OrderGroupFilePullService.pickSenderFiles(
+                List.of(recent, old), "", "staff-1", now.minus(OrderGroupFilePullService.SENDER_RECENT), 2);
+        assertEquals(List.of(recent), picked);
     }
 
     @Test

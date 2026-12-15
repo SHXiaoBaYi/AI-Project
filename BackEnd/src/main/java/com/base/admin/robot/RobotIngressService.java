@@ -244,11 +244,14 @@ public class RobotIngressService {
             }
             if ("2".equals(conversationType)) {
                 if (orderGroup && mentioned) {
-                    int caught = orderUnmentionedCatchService.collectOnBareAt(
+                    OrderUnmentionedCatchService.BareAtResult caught = orderUnmentionedCatchService.collectOnBareAt(
                             conversationId, staffId, blank(message.getSenderNick()));
-                    log.info("bare @ backfill cid={} staff={} collected={}", conversationId, staffId, caught);
-                    if (caught <= 0) {
-                        assistant.replyPlain(webhook, "没有收录到你刚发的文件。请先把文件发到本群，再单独 @ 我。");
+                    log.info("bare @ backfill cid={} staff={} collected={} note={}",
+                            conversationId, staffId, caught.collected(), caught.note());
+                    if (caught.collected() <= 0) {
+                        assistant.replyPlain(webhook, StringUtils.hasText(caught.note())
+                                ? caught.note()
+                                : "没有收录到你刚发的文件。请先把文件发到本群，再单独 @ 我。");
                     }
                 }
                 return;

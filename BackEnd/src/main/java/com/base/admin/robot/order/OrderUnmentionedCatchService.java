@@ -93,9 +93,12 @@ public class OrderUnmentionedCatchService {
      * 纯 @、没有正文。回看该发送人最近 {@link #LOOKBACK} 条没 @ 的消息并收录。
      * 回调里没收到文件时，再按创建者从群文件空间补，仍不超过 2 条。
      */
-    public int collectOnBareAt(String openConversationId, String staffId, String senderNick) {
+    public record BareAtResult(int collected, String note) {
+    }
+
+    public BareAtResult collectOnBareAt(String openConversationId, String staffId, String senderNick) {
         if (!StringUtils.hasText(openConversationId)) {
-            return 0;
+            return new BareAtResult(0, "");
         }
         List<Held> held = loadLatest(openConversationId, staffId, senderNick, LOOKBACK);
         int collected = 0;
@@ -108,12 +111,17 @@ public class OrderUnmentionedCatchService {
             }
         }
         int slots = spaceSlots(occupied);
+        String note = "";
         if (slots > 0 && groupFilePullService != null && StringUtils.hasText(staffId)) {
-            List<OrderGroupFilePullService.CaughtFile> files =
+            OrderGroupFilePullService.SenderPull pulled =
                     groupFilePullService.latestSenderFiles(openConversationId, staffId, LOOKBACK);
+            note = pulled.note() == null ? "" : pulled.note();
             int added = 0;
-            for (OrderGroupFilePullService.CaughtFile file : files) {
+            for (OrderGroupFilePullService.CaughtFile file : pulled.files()) {
                 if (added >= slots || file == null || !StringUtils.hasText(file.fileId())) {
+                    continue;
+                }
+                if (!StringUtils.hasText(file.orderText())) {
                     continue;
                 }
                 if (heldFileAlreadyParsed(held, file.name()) || alreadyCaughtFile(openConversationId, file.name())) {
@@ -130,8 +138,9 @@ public class OrderUnmentionedCatchService {
         }
         if (collected > 0) {
             log.info("bare @ collected unmentioned cid={} staff={} rows={}", openConversationId, staffId, collected);
+            return new BareAtResult(collected, "");
         }
-        return collected;
+        return new BareAtResult(0, note);
     }
 
     static int spaceSlots(int heldCount) {

@@ -351,68 +351,126 @@ public class OrderGroupFilePullService {
         return text.contains("convfile.space.read") || text.contains("群文件空间读权限");
     }
 
-    private record GroupFile(String id, String name, String createTime, long size, String creatorId) {
+    record GroupFile(String id, String name, String createTime, long size, String creatorId) {
     }
 
     public record CaughtFile(String fileId, String name, String orderText, long createAtMs) {
     }
 
+    public record SenderPull(List<CaughtFile> files, String note) {
+    }
+
+    /** 创建者对不上时，仍收下这段时间内最新的群文件。先发文件再 @，中间常会隔一会儿。 */
+    static final Duration SENDER_RECENT = Duration.ofHours(2);
+
     /**
-     * 群里发文件无法 @。纯 @ 时按发送人补最近若干个群文件（创建者 unionId 对得上才算）。
+     * 群里发文件无法 @。纯 @ 时补这个人刚发的群文件。
+     * 创建者能对上就用对上的；群文件接口经常不带回创建者，就收下最近两小时里最新的文件。
      */
-    public List<CaughtFile> latestSenderFiles(String openConversationId, String staffId, int limit) {
+    public SenderPull latestSenderFiles(String openConversationId, String staffId, int limit) {
         int cap = Math.max(0, Math.min(limit, 2));
         if (cap == 0 || !StringUtils.hasText(openConversationId) || !StringUtils.hasText(staffId)) {
-            return List.of();
+            return new SenderPull(List.of(), "");
         }
         DingTalkAppService.Credential cred = xiaolingTongCredential();
         if (cred == null) {
-            return List.of();
+            return new SenderPull(List.of(), "小灵通应用未配置，读不到群文件。");
         }
         try {
             String token = accessToken(cred);
             String senderUnion = unionIdOf(oldAccessToken(cred), staffId.trim());
-            if (!StringUtils.hasText(senderUnion)) {
-                log.info("bare @ file backfill skipped, no unionId staff={}", staffId);
-                return List.of();
-            }
             LocalDateTime windowStart = LocalDateTime.now().minusHours(24);
             List<String> operators = senderFirst(senderUnion, operatorUnionIds(cred, openConversationId, windowStart));
+            if (operators.isEmpty()) {
+                log.info("bare @ file backfill skipped, no operator cid={} staff={}", openConversationId, staffId);
+                return new SenderPull(List.of(), "没有可用于读取群文件的成员。");
+            }
             String spaceId = "";
             String unionId = "";
+            String lastError = "";
             for (String candidate : operators) {
                 SpaceQuery space = querySpace(token, candidate, openConversationId.trim());
                 if (space.missingPermission()) {
-                    return List.of();
+                    log.info("bare @ space denied cid={} {}", openConversationId, space.error());
+                    return new SenderPull(List.of(), "小灵通应用未开通群文件读取权限，读不到刚发的文件。");
                 }
                 if (space.ok()) {
                     spaceId = space.spaceId();
                     unionId = candidate;
                     break;
                 }
+                lastError = space.error();
             }
             if (!StringUtils.hasText(spaceId)) {
-                return List.of();
+                log.info("bare @ space empty cid={} staff={} err={}", openConversationId, staffId, lastError);
+                return new SenderPull(List.of(), "读取群文件空间失败。");
             }
+            List<GroupFile> listed = listRecentFiles(token, spaceId, unionId, windowStart);
+            Instant recentSince = Instant.now().minus(SENDER_RECENT);
+            List<GroupFile> picked = pickSenderFiles(listed, senderUnion, staffId, recentSince, cap);
             List<CaughtFile> out = new ArrayList<>();
-            for (GroupFile file : listWindowFiles(token, spaceId, unionId, windowStart)) {
-                if (!sameFileSender(file.creatorId(), senderUnion, staffId)) {
-                    continue;
-                }
+            int unparsed = 0;
+            String unparsedName = "";
+            for (GroupFile file : picked) {
                 byte[] bytes = download(token, spaceId, unionId, file);
                 List<String> texts = bytes == null ? List.of() : parseBytes(file.name(), bytes);
                 String joined = String.join("\n\n", texts).trim();
-                out.add(new CaughtFile(file.id(), file.name(), joined, 0L));
-                if (out.size() >= cap) {
-                    break;
+                if (!StringUtils.hasText(joined)) {
+                    unparsed++;
+                    unparsedName = file.name();
                 }
+                out.add(new CaughtFile(file.id(), file.name(), joined, 0L));
             }
-            log.info("bare @ sender files cid={} staff={} files={}", openConversationId, staffId, out.size());
-            return out;
+            String note = "";
+            if (out.isEmpty()) {
+                note = listed.isEmpty()
+                        ? "群文件空间里没有最近的文件。"
+                        : "群文件里没有对上你刚发的文件。";
+            } else if (unparsed == out.size()) {
+                note = "找到了文件「" + unparsedName + "」，但没有解析出订单内容。";
+            }
+            log.info("bare @ sender files cid={} staff={} union={} listed={} picked={} unparsed={}",
+                    openConversationId, staffId, StringUtils.hasText(senderUnion), listed.size(), out.size(), unparsed);
+            return new SenderPull(out, note);
         } catch (Exception ex) {
             log.warn("bare @ sender files failed cid={}: {}", openConversationId, ex.getMessage());
+            String msg = ex.getMessage() == null ? "" : ex.getMessage();
+            return new SenderPull(List.of(), StringUtils.hasText(msg) ? msg : "读取群文件失败。");
+        }
+    }
+
+    private List<GroupFile> listRecentFiles(String token, String spaceId, String unionId, LocalDateTime windowStart)
+            throws Exception {
+        List<GroupFile> out = new ArrayList<>();
+        java.util.Set<String> seen = new LinkedHashSet<>();
+        collectListAll(out, seen, token, spaceId, unionId, windowStart);
+        return out;
+    }
+
+    static List<GroupFile> pickSenderFiles(List<GroupFile> files, String unionId, String staffId,
+                                           Instant recentSince, int cap) {
+        if (files == null || cap <= 0) {
             return List.of();
         }
+        List<GroupFile> matched = new ArrayList<>();
+        List<GroupFile> recent = new ArrayList<>();
+        for (GroupFile file : files) {
+            if (file == null || !StringUtils.hasText(file.id())) {
+                continue;
+            }
+            if (sameFileSender(file.creatorId(), unionId, staffId)) {
+                matched.add(file);
+            }
+            Instant time = parseTime(file.createTime());
+            if (time == null || !time.isBefore(recentSince)) {
+                recent.add(file);
+            }
+        }
+        List<GroupFile> source = matched.isEmpty() ? recent : matched;
+        if (source.size() <= cap) {
+            return source;
+        }
+        return new ArrayList<>(source.subList(0, cap));
     }
 
     private List<GroupFile> listWindowFiles(String token, String spaceId, String unionId, LocalDateTime windowStart)
@@ -534,7 +592,11 @@ public class OrderGroupFilePullService {
         if (!StringUtils.hasText(id) || !seen.add(id)) {
             return out.size() >= MAX_FILES;
         }
-        out.add(new GroupFile(id, name, item.path("createTime").asText(""), size, creatorOf(item)));
+        String time = item.path("modifiedTime").asText("");
+        if (!StringUtils.hasText(time)) {
+            time = item.path("createTime").asText("");
+        }
+        out.add(new GroupFile(id, name, time, size, creatorOf(item)));
         return out.size() >= MAX_FILES;
     }
 
@@ -564,16 +626,37 @@ public class OrderGroupFilePullService {
                 || creator.equals(staffId == null ? "" : staffId.trim());
     }
 
+    private static String personId(JsonNode person) {
+        if (person == null || !person.isObject()) {
+            return "";
+        }
+        String id = firstText(person, "unionId", "userId", "staffId");
+        return id == null ? "" : id;
+    }
+
+    private static String firstText(JsonNode node, String... fields) {
+        if (node == null) {
+            return "";
+        }
+        for (String field : fields) {
+            String value = node.path(field).asText("");
+            if (StringUtils.hasText(value)) {
+                return value.trim();
+            }
+        }
+        return "";
+    }
+
     static String creatorOf(JsonNode item) {
         if (item == null) {
             return "";
         }
-        String id = item.path("creatorId").asText("");
+        String id = firstText(item, "creatorId", "modifierId", "ownerId");
         if (!StringUtils.hasText(id)) {
-            id = item.path("modifierId").asText("");
+            id = personId(item.path("creator"));
         }
-        if (!StringUtils.hasText(id) && item.path("creator").isObject()) {
-            id = item.path("creator").path("unionId").asText("");
+        if (!StringUtils.hasText(id)) {
+            id = personId(item.path("modifier"));
         }
         return id == null ? "" : id.trim();
     }
