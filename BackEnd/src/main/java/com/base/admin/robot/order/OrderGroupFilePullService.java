@@ -12,6 +12,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -26,10 +30,13 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.zip.GZIPInputStream;
 
 /**
  * 定期汇总时读取群文件空间：群里发出的文件会落到群文件，不依赖机器人回调。
@@ -411,6 +418,7 @@ public class OrderGroupFilePullService {
             List<CaughtFile> out = new ArrayList<>();
             int unparsed = 0;
             String unparsedName = "";
+            int unparsedBytes = 0;
             for (GroupFile file : picked) {
                 byte[] bytes = download(token, spaceId, unionId, file);
                 List<String> texts = bytes == null ? List.of() : parseBytes(file.name(), bytes);
@@ -418,6 +426,7 @@ public class OrderGroupFilePullService {
                 if (!StringUtils.hasText(joined)) {
                     unparsed++;
                     unparsedName = file.name();
+                    unparsedBytes = bytes == null ? 0 : bytes.length;
                 }
                 out.add(new CaughtFile(file.id(), file.name(), joined, 0L));
             }
@@ -427,7 +436,8 @@ public class OrderGroupFilePullService {
                         ? "群文件空间里没有最近的文件。"
                         : "群文件里没有对上你刚发的文件。";
             } else if (unparsed == out.size()) {
-                note = "找到了文件「" + unparsedName + "」，但没有解析出订单内容。";
+                note = "找到了文件「" + unparsedName + "」，已下载 " + unparsedBytes
+                        + " 字节，但没有读出订单行。";
             }
             log.info("bare @ sender files cid={} staff={} union={} listed={} picked={} unparsed={}",
                     openConversationId, staffId, StringUtils.hasText(senderUnion), listed.size(), out.size(), unparsed);
@@ -720,29 +730,208 @@ public class OrderGroupFilePullService {
                         + "/dentries/" + enc(file.id()) + "/downloadInfos/query?unionId=" + enc(unionId),
                 body);
         JsonNode info = json.path("headerSignatureInfo");
-        JsonNode urls = info.path("resourceUrls");
-        if (!urls.isArray() || urls.isEmpty()) {
+        if (!info.isObject() || info.isMissingNode()) {
+            info = json.path("headerSignatureDownloadInfo");
+        }
+        List<String> urls = downloadUrls(info);
+        if (urls.isEmpty()) {
             throw new IllegalStateException("群文件未返回下载地址：" + brief(json));
         }
-        HttpRequest.Builder builder = HttpRequest.newBuilder()
-                .uri(URI.create(urls.get(0).asText()))
-                .timeout(Duration.ofSeconds(40))
-                .GET();
-        JsonNode headers = info.path("headers");
-        if (headers.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> it = headers.fields();
-            while (it.hasNext()) {
-                Map.Entry<String, JsonNode> e = it.next();
-                if (StringUtils.hasText(e.getKey()) && e.getValue() != null) {
-                    builder.header(e.getKey(), e.getValue().asText(""));
+        Map<String, String> headers = signatureHeaders(info.path("headers"));
+        StringBuilder problems = new StringBuilder();
+        for (String url : urls) {
+            SignedFetch fetched = fetchSigned(url, headers);
+            byte[] got = ungzipIfNeeded(fetched.body());
+            if (acceptableDownload(file.name(), file.size(), got)) {
+                log.info("group file downloaded name={} listed={} got={} status={}",
+                        file.name(), file.size(), got.length, fetched.status());
+                return got;
+            }
+            if (problems.length() > 0) {
+                problems.append("；");
+            }
+            problems.append("HTTP ").append(fetched.status()).append(" ").append(bodyHint(got));
+            log.info("group file download rejected name={} listed={} status={} hint={}",
+                    file.name(), file.size(), fetched.status(), bodyHint(got));
+        }
+        throw new IllegalStateException("群文件「" + file.name() + "」下载到的不是表格。" + problems);
+    }
+
+    /**
+     * 钉钉下载地址会 302 到另一台 OSS。java.net.http 跨主机跳转会丢掉 Authorization，
+     * 后面那一跳拿到的是报错页，Excel 手动下载仍是原文件。这里自己跟跳转，并把签名头带过去。
+     */
+    static SignedFetch fetchSigned(String url, Map<String, String> headers) throws IOException {
+        String current = url;
+        for (int hop = 0; hop < 5; hop++) {
+            HttpURLConnection conn = (HttpURLConnection) URI.create(current).toURL().openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(10_000);
+            conn.setReadTimeout(40_000);
+            conn.setRequestMethod("GET");
+            if (headers != null) {
+                for (Map.Entry<String, String> header : headers.entrySet()) {
+                    conn.setRequestProperty(header.getKey(), header.getValue());
                 }
             }
+            int status = conn.getResponseCode();
+            if (status >= 300 && status < 400) {
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (!StringUtils.hasText(location)) {
+                    return new SignedFetch(status, new byte[0]);
+                }
+                current = URI.create(current).resolve(location.trim()).toString();
+                continue;
+            }
+            InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            byte[] got = readMax(in);
+            conn.disconnect();
+            return new SignedFetch(status, got);
         }
-        HttpResponse<byte[]> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
-        if (response.statusCode() >= 300) {
-            throw new IllegalStateException("下载群文件失败 HTTP " + response.statusCode());
+        return new SignedFetch(0, new byte[0]);
+    }
+
+    record SignedFetch(int status, byte[] body) {
+    }
+
+    static List<String> downloadUrls(JsonNode info) {
+        List<String> urls = new ArrayList<>();
+        if (info == null) {
+            return urls;
         }
-        return response.body();
+        addUrls(urls, info.path("resourceUrls"));
+        addUrls(urls, info.path("internalResourceUrls"));
+        String one = info.path("resourceUrl").asText("");
+        if (StringUtils.hasText(one) && !urls.contains(one.trim())) {
+            urls.add(one.trim());
+        }
+        return urls;
+    }
+
+    private static void addUrls(List<String> urls, JsonNode node) {
+        if (node == null || !node.isArray()) {
+            return;
+        }
+        for (JsonNode item : node) {
+            String url = item.asText("");
+            if (StringUtils.hasText(url) && !urls.contains(url.trim())) {
+                urls.add(url.trim());
+            }
+        }
+    }
+
+    /** headers 的值有时是字符串，有时是数组。数组用 asText 会变成空，签名就失效。 */
+    static Map<String, String> signatureHeaders(JsonNode headers) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (headers == null || !headers.isObject()) {
+            return out;
+        }
+        Iterator<Map.Entry<String, JsonNode>> it = headers.fields();
+        while (it.hasNext()) {
+            Map.Entry<String, JsonNode> entry = it.next();
+            String key = entry.getKey() == null ? "" : entry.getKey().trim();
+            if (!StringUtils.hasText(key) || restrictedHeader(key)) {
+                continue;
+            }
+            String value = headerText(entry.getValue()).trim();
+            if (StringUtils.hasText(value)) {
+                out.put(key, value);
+            }
+        }
+        return out;
+    }
+
+    private static boolean restrictedHeader(String key) {
+        String lower = key.toLowerCase(Locale.ROOT);
+        return lower.equals("host") || lower.equals("connection") || lower.equals("content-length")
+                || lower.equals("expect") || lower.equals("upgrade") || lower.equals("transfer-encoding");
+    }
+
+    static String headerText(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return "";
+        }
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                String text = headerText(item);
+                if (StringUtils.hasText(text)) {
+                    return text;
+                }
+            }
+            return "";
+        }
+        return node.asText("");
+    }
+
+    static byte[] ungzipIfNeeded(byte[] body) {
+        if (body == null || body.length < 2 || (body[0] & 0xFF) != 0x1F || (body[1] & 0xFF) != 0x8B) {
+            return body;
+        }
+        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(body))) {
+            return in.readNBytes(MAX_BYTES + 1);
+        } catch (IOException ex) {
+            return body;
+        }
+    }
+
+    static boolean acceptableDownload(String name, long listedSize, byte[] body) {
+        if (body == null || body.length < 8 || body.length > MAX_BYTES || looksLikeErrorPage(body)) {
+            return false;
+        }
+        if (OrderFileContentParser.looksLikeImage(name, body)) {
+            return true;
+        }
+        boolean zip = body[0] == 'P' && body[1] == 'K';
+        boolean ole = (body[0] & 0xFF) == 0xD0 && (body[1] & 0xFF) == 0xCF;
+        boolean pdf = body[0] == '%' && body[1] == 'P' && body[2] == 'D' && body[3] == 'F';
+        if (!zip && !ole && !pdf) {
+            return false;
+        }
+        if (listedSize > 512 && body.length + 512 < listedSize && body.length * 2 < listedSize) {
+            return false;
+        }
+        return true;
+    }
+
+    static boolean looksLikeErrorPage(byte[] body) {
+        int n = Math.min(body.length, 180);
+        String head = new String(body, 0, n, StandardCharsets.UTF_8).stripLeading().toLowerCase(Locale.ROOT);
+        return head.startsWith("<") || head.startsWith("{") || head.startsWith("[")
+                || head.contains("<error") || head.contains("accessdenied") || head.contains("<html");
+    }
+
+    static String bodyHint(byte[] body) {
+        if (body == null || body.length == 0) {
+            return "空内容";
+        }
+        int n = Math.min(body.length, 40);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            int c = body[i] & 0xFF;
+            sb.append(c >= 32 && c < 127 ? (char) c : '.');
+        }
+        return body.length + "字节，开头 " + sb;
+    }
+
+    private static byte[] readMax(InputStream in) throws IOException {
+        if (in == null) {
+            return new byte[0];
+        }
+        try (in) {
+            byte[] buf = new byte[8192];
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                total += n;
+                if (total > MAX_BYTES) {
+                    throw new IllegalStateException("群文件超过 10MB");
+                }
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
     }
 
     /**
