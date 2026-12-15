@@ -500,11 +500,8 @@ public class OrderErpAssistRobotHandler {
         }
         // 话术里已经有订单号时只查这一单，不把同一手机号的其他订单带回来
         String lookupMobile = StringUtils.hasText(parsed.orderNo()) ? "" : parsed.mobile();
-        OnlineKfDebaoTraceVO vo = debaoPopClient.traceByKeys(
-                debaoAppService.requireStored(),
-                lookupMobile,
-                parsed.orderNo(),
-                "");
+        TraceLookup looked = queryErpOrder(parsed.orderNo(), lookupMobile);
+        OnlineKfDebaoTraceVO vo = looked.trace();
         if (!StringUtils.hasText(parsed.orderNo())
                 && vo.getOrders() != null && vo.getOrders().size() > 1) {
             return "这个手机号对应多笔订单。请带上订单号（SO…）再查，避免把不相关的订单一起返回。";
@@ -538,23 +535,29 @@ public class OrderErpAssistRobotHandler {
         RobotOrderDebaoLookupVO out = new RobotOrderDebaoLookupVO();
         out.setOrderNo(no);
         var parsed = new OrderLogisticsUtteranceParser.Parsed(no, "", "", "", "", "", "", "", "", no);
-        DebaoPopClient.WebOrderNoAttempt filtered = debaoPopClient.tryWebOrderNo(debaoAppService.requireStored(), no);
-        out.setFilterSummary(filtered.summary());
-        if (filtered.stop()) {
-            OnlineKfDebaoTraceVO vo = filtered.trace();
-            out.setElapsedMs(vo == null ? 0 : vo.getElapsedMs());
-            out.setError(vo == null ? null : vo.getError());
-            out.setFound(pickMatchedOrder(vo, no) != null);
-            out.setReply(orderInfoText(vo, parsed));
-            return out;
-        }
-        OnlineKfDebaoTraceVO vo = debaoPopClient.traceByKeys(debaoAppService.requireStored(), "", no, "");
-        out.setElapsedMs(vo.getElapsedMs());
-        out.setError(vo.getError());
+        TraceLookup looked = queryErpOrder(no, "");
+        OnlineKfDebaoTraceVO vo = looked.trace();
+        out.setFilterSummary(looked.summary());
+        out.setElapsedMs(vo == null ? 0 : vo.getElapsedMs());
+        out.setError(vo == null ? null : vo.getError());
         out.setFound(pickMatchedOrder(vo, no) != null);
-        String info = orderInfoText(vo, parsed);
-        out.setReply(StringUtils.hasText(filtered.summary()) ? filtered.summary() + "\n\n" + info : info);
+        out.setReply(orderInfoText(vo, parsed));
         return out;
+    }
+
+    /**
+     * 有订单号时与导单配置相同：状态确认后只按订单号、每 30 天一段往前查，直到命中。没有订单号时按手机号查。
+     */
+    private TraceLookup queryErpOrder(String orderNo, String mobile) {
+        var stored = debaoAppService.requireStored();
+        if (StringUtils.hasText(orderNo)) {
+            DebaoPopClient.WebOrderNoAttempt filtered = debaoPopClient.tryWebOrderNo(stored, orderNo);
+            return new TraceLookup(filtered.trace(), filtered.summary());
+        }
+        return new TraceLookup(debaoPopClient.traceByKeys(stored, mobile, "", ""), "");
+    }
+
+    private record TraceLookup(OnlineKfDebaoTraceVO trace, String summary) {
     }
 
     /** 助手和导单配置共用的订单信息正文。查不到时返回「ERP查无此订单」或「ERP查询失败」。 */

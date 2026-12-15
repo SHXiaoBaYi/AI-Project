@@ -154,9 +154,7 @@ public class DebaoPopClient {
 
     /**
      * 按手机号 / 订单号 / 交易单号查物流（机器人跟单话术用）。
-     * 有订单编号时先调 {@code foonsu.erp.orders.listOrderStatus}。返回里没有该单号就直接结束。
-     * 确认存在后走 {@code foonsu.erp.orders.list}：从今天起逐天往前，一天的订单拉全再匹配，匹配到就停。
-     * 当天超过 500 条时，多出来的页并行拉取。不设天数上限。
+     * 有订单编号时，助手和导单配置走 {@link #tryWebOrderNo}：状态确认后只按订单号、每 30 天一段往前查，直到命中。
      * 没有单号时按修改时间查近 14 天手机号。
      */
     public OnlineKfDebaoTraceVO traceByKeys(Stored stored, String mobile, String orderNo, String tradeNo) {
@@ -251,9 +249,7 @@ public class DebaoPopClient {
     }
 
     /**
-     * 导单配置页：orders.list 只按订单号查，不带店铺、状态等条件。
-     * 网关要求起止时间必须成对出现且不超过 31 天，因此按 30 天一段往前移，命中即停。
-     * 返回列表里没有该订单号时，由调用方再逐天查。
+     * 订单号查询：状态接口没有该单就结束。有的话只带订单号，起止时间每 30 天一段往前移，直到命中。
      */
     public WebOrderNoAttempt tryWebOrderNo(Stored stored, String orderNoRaw) {
         long start = System.currentTimeMillis();
@@ -278,30 +274,27 @@ public class DebaoPopClient {
             return new WebOrderNoAttempt(miss, 0, 0, false, true, "状态接口未返回该订单，未再按订单号条件查列表");
         }
         LocalDateTime windowEnd = LocalDateTime.now();
-        LocalDateTime floor = LocalDateTime.of(2016, 1, 1, 0, 0);
         String summary = "";
-        while (windowEnd.isAfter(floor)) {
+        while (true) {
             if (Thread.currentThread().isInterrupted()) {
-                return new WebOrderNoAttempt(null, 0, 0, false, false, "订单号查询被中断");
+                return new WebOrderNoAttempt(emptyTrace(start, "订单号查询被中断"), 0, 0, false, true,
+                        "订单号查询被中断");
             }
             LocalDateTime windowBegin = windowEnd.minusDays(30);
-            if (windowBegin.isBefore(floor)) {
-                windowBegin = floor;
-            }
             String beginDate = windowBegin.format(GATEWAY_TIME);
             String endDate = windowEnd.format(GATEWAY_TIME);
             Map<String, Object> biz = orderNoWebFilterQuery(beginDate, endDate, orderNo);
             CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ORDERS_LIST, biz);
             if (call.error() != null) {
-                return new WebOrderNoAttempt(null, 0, 0, false, false,
-                        "订单号条件查询失败：" + call.error());
+                String message = "订单号条件查询失败：" + call.error();
+                return new WebOrderNoAttempt(emptyTrace(start, message), 0, 0, false, true, message);
             }
             JsonNode root = call.json();
             if (root == null || !root.path("success").asBoolean(false)) {
                 String msg = root == null ? "空响应"
                         : root.path("msg").asText(root.path("errorCode").asText("未知错误"));
-                return new WebOrderNoAttempt(null, 0, 0, false, false,
-                        "订单号条件被网关拒绝：" + msg);
+                String message = "订单号条件被网关拒绝：" + msg;
+                return new WebOrderNoAttempt(emptyTrace(start, message), 0, 0, false, true, message);
             }
             JsonNode list = orderListOf(root);
             List<JsonNode> matched = new ArrayList<>();
@@ -327,9 +320,9 @@ public class DebaoPopClient {
                 vo.setElapsedMs(System.currentTimeMillis() - start);
                 return new WebOrderNoAttempt(vo, total, returned, true, true, summary);
             }
-            windowEnd = windowBegin;
+            // 网关时间是开区间，下一段终点叠 1 秒，避免卡在整点上的订单两边都对不上
+            windowEnd = windowBegin.plusSeconds(1);
         }
-        return new WebOrderNoAttempt(null, 0, 0, false, false, summary);
     }
 
     /**
