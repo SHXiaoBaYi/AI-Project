@@ -65,9 +65,12 @@ public class DebaoPopClient {
     public static final int RECENT_ORDERS_PROBE_PAGE_SIZE = 5;
     /** 订单查询最多翻页数，防止拉全量（5 × 200 = 1000） */
     private static final int MAX_ORDER_PAGES = 5;
-    /** 按单号查询用创建时间，单段不超过接口 31 天限制 */
-    private static final int ORDER_NO_WINDOW_DAYS = 31;
-    /** 按单号最多往前翻的时间段数（31 × 12 ≈ 一年） */
+    /**
+     * 按单号查询的时间窗。与导单配置「近 30 天订单」一致。
+     * 接口限制单次不超过 31 天；用 31 天时，多出来的那一天会把近 30 天的第一笔挤出首页，再叠加提前停翻页就对不上。
+     */
+    static final int ORDER_NO_WINDOW_DAYS = 30;
+    /** 按单号最多往前翻的时间段数（30 × 12 ≈ 一年） */
     private static final int ORDER_NO_WINDOW_COUNT = 12;
     /** 接口不能按订单编号过滤，单段内要翻完才能本地对上 orderNo */
     private static final int ORDER_NO_MAX_PAGES = 25;
@@ -150,7 +153,8 @@ public class DebaoPopClient {
 
     /**
      * 按手机号 / 订单号 / 交易单号查物流（机器人跟单话术用）。
-     * orders.list 不支持按 orderNo 查询。有订单编号时按时间窗把列表拉回来，只用返回的 orderNo 全匹配。
+     * 有订单编号时走 {@code foonsu.erp.orders.list}，条件和导单配置「近 30 天订单」相同：
+     * 创建时间、每段 30 天、请求不带单号，再在返回列表里按 orderNo 全匹配。
      * 没有单号时按修改时间查近 14 天手机号。
      */
     public OnlineKfDebaoTraceVO traceByKeys(Stored stored, String mobile, String orderNo, String tradeNo) {
@@ -289,12 +293,22 @@ public class DebaoPopClient {
     }
 
     /**
-     * 按订单编号查。orders.list 不能按 orderNo 过滤，请求里不传单号。
-     * 按创建时间、再按修改时间，每 31 天一段往前翻，把列表拉回后只和 orderNo 全匹配。
+     * 按订单编号查。走 {@code foonsu.erp.orders.list}，请求体与「近 30 天订单」相同，不传单号。
+     * 先按创建时间、再按修改时间，每 30 天一段往前翻，列表里只和 orderNo 全匹配。
      */
     private ScanOrders scanByOrderNo(String gateway, String clientId, String secret, String partnerId,
                                      Long shopId, String mobile, String orderNo, String tradeNo) {
         int scanned = 0;
+        LocalDateTime end = LocalDateTime.now();
+        LocalDateTime begin = end.minusDays(ORDER_NO_WINDOW_DAYS);
+        // 先打和导单配置「近 30 天订单」相同的一页：foonsu.erp.orders.list，创建时间，不传单号。
+        ScanOrders first = scanOrders(gateway, clientId, secret, partnerId,
+                begin.format(GATEWAY_TIME), end.format(GATEWAY_TIME), "0",
+                shopId, mobile, orderNo, tradeNo, false, 1, RECENT_ORDERS_PROBE_PAGE_SIZE);
+        scanned += first.scanned();
+        if (first.error() != null || !first.matched().isEmpty()) {
+            return new ScanOrders(first.matched(), scanned, first.error(), false);
+        }
         for (String timeType : new String[]{"0", "1"}) {
             ScanOrders local = scanNoAcrossWindows(gateway, clientId, secret, partnerId, shopId,
                     mobile, orderNo, tradeNo, timeType);
@@ -314,9 +328,17 @@ public class DebaoPopClient {
         LocalDateTime windowEnd = LocalDateTime.now();
         for (int i = 0; i < ORDER_NO_WINDOW_COUNT; i++) {
             LocalDateTime windowBegin = windowEnd.minusDays(ORDER_NO_WINDOW_DAYS);
+            String begin = windowBegin.format(GATEWAY_TIME);
+            String end = windowEnd.format(GATEWAY_TIME);
             ScanOrders one = scanOrders(gateway, clientId, secret, partnerId,
-                    windowBegin.format(GATEWAY_TIME), windowEnd.format(GATEWAY_TIME), timeType,
-                    shopId, mobile, orderNo, tradeNo, false, ORDER_NO_MAX_PAGES);
+                    begin, end, timeType, shopId, mobile, orderNo, tradeNo, false,
+                    ORDER_NO_MAX_PAGES, ORDER_PAGE_SIZE);
+            // 大页空返回时，改用和导单页抽样相同的 pageSize 再查这一段。近 30 天抽样就是这条能出数的请求。
+            if (one.error() == null && one.scanned() == 0 && one.matched().isEmpty()) {
+                one = scanOrders(gateway, clientId, secret, partnerId,
+                        begin, end, timeType, shopId, mobile, orderNo, tradeNo, false,
+                        ORDER_NO_MAX_PAGES, RECENT_ORDERS_PROBE_PAGE_SIZE);
+            }
             if (one.error() != null) {
                 return one;
             }
@@ -421,9 +443,16 @@ public class DebaoPopClient {
     public static Map<String, Object> orderListQuery(int page, String beginDate, String endDate, String timeType,
                                                      Long shopId, String orderNo, String tradeNo,
                                                      boolean sendNoFilter) {
+        return orderListQuery(page, beginDate, endDate, timeType, shopId, orderNo, tradeNo,
+                sendNoFilter, ORDER_PAGE_SIZE);
+    }
+
+    public static Map<String, Object> orderListQuery(int page, String beginDate, String endDate, String timeType,
+                                                     Long shopId, String orderNo, String tradeNo,
+                                                     boolean sendNoFilter, int pageSize) {
         Map<String, Object> biz = new LinkedHashMap<>();
         biz.put("pageIndex", page);
-        biz.put("pageSize", ORDER_PAGE_SIZE);
+        biz.put("pageSize", pageSize > 0 ? pageSize : ORDER_PAGE_SIZE);
         biz.put("beginDate", beginDate);
         biz.put("endDate", endDate);
         biz.put("timeType", timeType);
@@ -447,20 +476,30 @@ public class DebaoPopClient {
                                   String beginDate, String endDate, String timeType, Long shopId,
                                   String mobile, String orderNo, String tradeNo, boolean sendNoFilter,
                                   int maxPages) {
+        return scanOrders(gateway, clientId, secret, partnerId, beginDate, endDate, timeType, shopId,
+                mobile, orderNo, tradeNo, sendNoFilter, maxPages, ORDER_PAGE_SIZE);
+    }
+
+    private ScanOrders scanOrders(String gateway, String clientId, String secret, String partnerId,
+                                  String beginDate, String endDate, String timeType, Long shopId,
+                                  String mobile, String orderNo, String tradeNo, boolean sendNoFilter,
+                                  int maxPages, int pageSize) {
         int scanned = 0;
         java.util.List<JsonNode> matched = new java.util.ArrayList<>();
         int pageCap = Math.max(1, maxPages);
+        int size = pageSize > 0 ? pageSize : ORDER_PAGE_SIZE;
         for (int page = 1; page <= pageCap; page++) {
             Map<String, Object> biz = orderListQuery(page, beginDate, endDate, timeType, shopId,
-                    orderNo, tradeNo, sendNoFilter);
+                    orderNo, tradeNo, sendNoFilter, size);
             CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ORDERS_LIST, biz);
             if (call.error() != null) {
                 return new ScanOrders(matched, scanned, "订单查询失败：" + call.error(), false);
             }
             JsonNode root = call.json();
             if (root == null || !root.path("success").asBoolean(false)) {
-                return new ScanOrders(matched, scanned, "订单查询被网关拒绝："
-                        + root.path("msg").asText(root.path("errorCode").asText("未知错误")), false);
+                String msg = root == null ? "空响应"
+                        : root.path("msg").asText(root.path("errorCode").asText("未知错误"));
+                return new ScanOrders(matched, scanned, "订单查询被网关拒绝：" + msg, false);
             }
             JsonNode list = orderListOf(root);
             if (!list.isArray() || list.isEmpty()) {
@@ -475,12 +514,27 @@ public class DebaoPopClient {
             if (!matched.isEmpty()) {
                 break;
             }
-            int total = root.path("data").path("total").asInt(scanned);
-            if (scanned >= total || list.size() < ORDER_PAGE_SIZE) {
+            int total = root.path("data").has("total")
+                    ? root.path("data").path("total").asInt(0) : -1;
+            if (!orderPageHasMore(scanned, list.size(), size, total)) {
                 break;
             }
         }
         return new ScanOrders(matched, scanned, null, false);
+    }
+
+    /**
+     * 本页没凑满 pageSize 时，只要 total 还没读完就要继续翻。
+     * total 缺失时，才把「本页条数小于 pageSize」当成最后一页。
+     */
+    public static boolean orderPageHasMore(int scanned, int pageRows, int pageSize, int total) {
+        if (pageRows <= 0) {
+            return false;
+        }
+        if (total > 0) {
+            return scanned < total;
+        }
+        return pageRows >= pageSize;
     }
 
     /** 列表节点兼容 data.data / data.list / data 本身是数组。 */
@@ -540,7 +594,8 @@ public class DebaoPopClient {
             return false;
         }
         if (StringUtils.hasText(orderNo)) {
-            return exact(order.path("orderNo").asText(""), orderNo);
+            JsonNode head = unwrapOrder(order);
+            return exactIgnoreCase(head.path("orderNo").asText(""), orderNo);
         }
         if (StringUtils.hasText(tradeNo)) {
             return exact(order.path("tradeNo").asText(""), tradeNo);
@@ -550,6 +605,10 @@ public class DebaoPopClient {
 
     private static boolean exact(String value, String want) {
         return StringUtils.hasText(value) && StringUtils.hasText(want) && value.trim().equals(want.trim());
+    }
+
+    private static boolean exactIgnoreCase(String value, String want) {
+        return StringUtils.hasText(value) && StringUtils.hasText(want) && value.trim().equalsIgnoreCase(want.trim());
     }
 
     /**

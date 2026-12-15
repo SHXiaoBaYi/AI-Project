@@ -100,14 +100,39 @@ class DebaoOrderTraceMapTest {
     }
 
     @Test
+    void orderNoLookupUsesTheSameThirtyDayListQuery() {
+        assertEquals(30, DebaoPopClient.ORDER_NO_WINDOW_DAYS);
+        var biz = DebaoPopClient.orderListQuery(1, "2026-11-15 10:00:00", "2026-12-15 10:00:00",
+                "0", null, "SO3290897502467", "", false, DebaoPopClient.RECENT_ORDERS_PROBE_PAGE_SIZE);
+        assertEquals(DebaoPopClient.RECENT_ORDERS_PROBE_PAGE_SIZE, biz.get("pageSize"));
+        assertEquals("0", biz.get("timeType"));
+        assertEquals("2026-11-15 10:00:00", biz.get("beginDate"));
+        assertEquals("2026-12-15 10:00:00", biz.get("endDate"));
+        assertTrue(!biz.containsKey("orderNo"));
+        assertTrue(!biz.containsKey("platformOrderNo"));
+    }
+
+    @Test
+    void shortPageStillContinuesWhenTotalIsLarger() {
+        assertTrue(DebaoPopClient.orderPageHasMore(5, 5, 200, 800));
+        assertTrue(!DebaoPopClient.orderPageHasMore(800, 5, 200, 800));
+        assertTrue(!DebaoPopClient.orderPageHasMore(20, 20, 200, -1));
+        assertTrue(DebaoPopClient.orderPageHasMore(200, 200, 200, -1));
+        assertTrue(!DebaoPopClient.orderPageHasMore(0, 0, 5, 100));
+    }
+
+    @Test
     void orderNoMatchesOnlyTheOrderNoField() throws Exception {
         var mapper = new ObjectMapper();
         var hit = mapper.readTree("{\"orderNo\":\"SO281A0902211948\",\"platformOrderNo\":\"其他\"}");
         var platformOnly = mapper.readTree("{\"orderNo\":\"ERP-1\",\"platformOrderNo\":\"SO281A0902211948\"}");
         var prefix = mapper.readTree("{\"orderNo\":\"SO281A0902211948-1\"}");
         assertTrue(DebaoPopClient.orderIdHit(hit, "SO281A0902211948", ""));
+        assertTrue(DebaoPopClient.orderIdHit(hit, "so281a0902211948", ""));
         assertTrue(!DebaoPopClient.orderIdHit(platformOnly, "SO281A0902211948", ""));
         assertTrue(!DebaoPopClient.orderIdHit(prefix, "SO281A0902211948", ""));
+        var wrapped = mapper.readTree("{\"order\":{\"orderNo\":\"SO3290897502467\"}}");
+        assertTrue(DebaoPopClient.orderIdHit(wrapped, "SO3290897502467", ""));
     }
 
     @Test
