@@ -9,7 +9,7 @@ description: >-
 
 # ECS 发布
 
-用户说「重新编译并发布到 ECS」时，**必须带环境**：测试或生产。没说就先问，不要猜、不要默认生产。
+用户说「发测试」或「发布测试」时，直接按 [publish-test](../publish-test/SKILL.md) 发测试，不要再追问。用户说「发生产」或「发布生产」时，直接按 [publish-prod](../publish-prod/SKILL.md) 发生产。只说「发布到 ECS」却没指定环境时，先问，不要猜、不要默认生产。
 
 ## 对照
 
@@ -47,9 +47,11 @@ description: >-
 
 ## 编译
 
+这台电脑是 Windows，按 publish-test / publish-prod 里的 JDK、Maven、Node 路径编译。不要用 Homebrew 的 `mvn`。
+
 并行：
 
-- 后端：Homebrew `/usr/local/opt/maven/bin/mvn -DskipTests clean package`（不要用坏掉的 `~/bin/mvn`），`all` 权限写 `~/.m2`
+- 后端：`mvn -DskipTests package`（不要 `clean`，Playwright 的 Linux Node 已在 `BackEnd/target/playwright-node`）
 - 前端：node `v20.20.2`；缺 `docx-preview` 则中止；`npx vite build`（`.env.production` 已有 `VITE_BASE=/shxby/`）
 
 打完再上传。缺 jar / `dist/index.html` 不要发。

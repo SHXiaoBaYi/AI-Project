@@ -22,6 +22,12 @@ case "$ENV_NAME" in
   *) echo "环境必须是 test 或 prod，收到: $ENV_NAME" >&2; exit 1 ;;
 esac
 
+if [[ -f "$ROOT/deploy/.ecs-auth.local" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT/deploy/.ecs-auth.local"
+  set +a
+fi
 if [[ "$ENV_NAME" == "test" && -f "$ROOT/deploy/.ecs-test.local" ]]; then
   set -a
   # shellcheck disable=SC1091
@@ -67,26 +73,38 @@ SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o Connect
 if [[ -n "${ECS_IDENTITY:-}" ]]; then
   SSH_OPTS+=(-o IdentitiesOnly=yes -i "$ECS_IDENTITY")
 elif [[ -n "${SSHPASS:-}" ]]; then
-  SSH_OPTS+=(-o PreferredAuthentications=password -o PubkeyAuthentication=no)
+  SSH_OPTS+=(-o PreferredAuthentications=password -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1)
 else
   SSH_OPTS+=(-o BatchMode=yes)
 fi
 
-ssh_run() {
+# 本机 Git Bash 没有 sshpass。有 SSHPASS 时写一次性 askpass，OpenSSH 10 会用它而不是卡住等终端输入。
+if [[ -n "${SSHPASS:-}" && -z "${ECS_IDENTITY:-}" ]] && ! command -v sshpass >/dev/null 2>&1; then
+  PW_FILE="$(mktemp)"
+  ASK_FILE="$(mktemp)"
+  printf '%s\n' "$SSHPASS" >"$PW_FILE"
+  printf '#!/bin/sh\ncat "%s"\n' "$PW_FILE" >"$ASK_FILE"
+  chmod 600 "$PW_FILE"
+  chmod 700 "$ASK_FILE"
+  export SSH_ASKPASS="$ASK_FILE" SSH_ASKPASS_REQUIRE=force DISPLAY="${DISPLAY:-localhost:0}"
+  trap 'rm -f "$PW_FILE" "$ASK_FILE"' EXIT
+fi
+
+with_auth() {
   if [[ -n "${SSHPASS:-}" ]] && command -v sshpass >/dev/null 2>&1 && [[ -z "${ECS_IDENTITY:-}" ]]; then
-    sshpass -e ssh "${SSH_OPTS[@]}" "$REMOTE" "$@"
+    sshpass -e "$@"
   else
-    ssh "${SSH_OPTS[@]}" "$REMOTE" "$@"
+    "$@"
   fi
+}
+
+ssh_run() {
+  with_auth ssh "${SSH_OPTS[@]}" "$REMOTE" "$@"
 }
 
 scp_file() {
   local src="$1" dest="$2"
-  if [[ -n "${SSHPASS:-}" ]] && command -v sshpass >/dev/null 2>&1 && [[ -z "${ECS_IDENTITY:-}" ]]; then
-    sshpass -e scp "${SSH_OPTS[@]}" "$src" "$dest"
-  else
-    scp "${SSH_OPTS[@]}" "$src" "$dest"
-  fi
+  with_auth scp "${SSH_OPTS[@]}" "$src" "$dest"
 }
 
 read_kv() {
@@ -152,13 +170,8 @@ if [[ "$LOCAL_PW_SHA" == "$REMOTE_PW_SHA" && -n "$LOCAL_PW_SHA" ]]; then
 else
   echo "==> 上传 Playwright Node（$ARCH，gzip，仅版本变化时）"
   ssh_run "mkdir -p '$ECS_DIR/playwright'"
-  if [[ -n "${SSHPASS:-}" ]] && command -v sshpass >/dev/null 2>&1 && [[ -z "${ECS_IDENTITY:-}" ]]; then
-    gzip -c "$PW_NODE" | sshpass -e ssh "${SSH_OPTS[@]}" "$REMOTE" \
-      "gzip -dc > '$ECS_DIR/playwright/node.tmp' && mv -f '$ECS_DIR/playwright/node.tmp' '$ECS_DIR/playwright/node' && chmod 755 '$ECS_DIR/playwright/node'"
-  else
-    gzip -c "$PW_NODE" | ssh "${SSH_OPTS[@]}" "$REMOTE" \
-      "gzip -dc > '$ECS_DIR/playwright/node.tmp' && mv -f '$ECS_DIR/playwright/node.tmp' '$ECS_DIR/playwright/node' && chmod 755 '$ECS_DIR/playwright/node'"
-  fi
+  gzip -c "$PW_NODE" | with_auth ssh "${SSH_OPTS[@]}" "$REMOTE" \
+    "gzip -dc > '$ECS_DIR/playwright/node.tmp' && mv -f '$ECS_DIR/playwright/node.tmp' '$ECS_DIR/playwright/node' && chmod 755 '$ECS_DIR/playwright/node'"
 fi
 
 echo "==> 上传 nginx / systemd"
@@ -174,13 +187,8 @@ TAR_FLAGS=(-C "$DIST" -czf - .)
 if tar --help 2>&1 | grep -q -- '--disable-copyfile'; then
   TAR_FLAGS=(--disable-copyfile --no-xattrs "${TAR_FLAGS[@]}")
 fi
-if [[ -n "${SSHPASS:-}" ]] && command -v sshpass >/dev/null 2>&1 && [[ -z "${ECS_IDENTITY:-}" ]]; then
-  COPYFILE_DISABLE=1 tar "${TAR_FLAGS[@]}" \
-    | sshpass -e ssh "${SSH_OPTS[@]}" "$REMOTE" "tar -C '$ECS_DIR/html/shxby' -xzf -"
-else
-  COPYFILE_DISABLE=1 tar "${TAR_FLAGS[@]}" \
-    | ssh "${SSH_OPTS[@]}" "$REMOTE" "tar -C '$ECS_DIR/html/shxby' -xzf -"
-fi
+COPYFILE_DISABLE=1 tar "${TAR_FLAGS[@]}" \
+  | with_auth ssh "${SSH_OPTS[@]}" "$REMOTE" "tar -C '$ECS_DIR/html/shxby' -xzf -"
 
 if [[ "$ENV_NAME" == "prod" ]]; then
   echo "==> 清除上次 schema 完成标记"
