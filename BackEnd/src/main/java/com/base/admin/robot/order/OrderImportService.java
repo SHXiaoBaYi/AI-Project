@@ -256,8 +256,12 @@ public class OrderImportService {
 
     /** 窗口内多条订单合并：不同收件人都保留，同一收件人以后来的完整订单或修改为准。 */
     GeneratedFiles generateFromWindow(List<String> texts) throws Exception {
+        return generateFromWindow(texts, "");
+    }
+
+    GeneratedFiles generateFromWindow(List<String> texts, String periodCode) throws Exception {
         OrderBatch merged = OrderWindowMerger.merge(texts, this::parseOnePreferAi);
-        return finish(merged);
+        return finish(merged, periodCode);
     }
 
     public GeneratedFiles generateFromShipSheet(byte[] xlsxBytes) throws Exception {
@@ -289,16 +293,17 @@ public class OrderImportService {
         if (current.range() != null) {
             GeneratedFiles files = shipOnly
                     ? generateShipFromTexts(current.texts())
-                    : generateFromWindow(current.texts());
+                    : generateFromWindow(current.texts(), current.range().code());
             if (!files.batch().getLines().isEmpty()) {
                 return new PeriodGeneration(attachFileNote(files, current.fileNote()), current.range(), true);
             }
         }
         OrderInboxService.PeriodLoad previous = orderInboxService.loadPreviousPeriodTexts(conversationId);
         String fileNote = firstFileNote(current.fileNote(), previous.fileNote());
+        String previousCode = previous.range() == null ? "" : previous.range().code();
         GeneratedFiles files = shipOnly
                 ? generateShipFromTexts(previous.texts())
-                : generateFromWindow(previous.texts());
+                : generateFromWindow(previous.texts(), previousCode);
         if (files.batch().getLines().isEmpty()) {
             files = new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
                     files.hasBoutique(), files.hasCold(),
@@ -368,7 +373,8 @@ public class OrderImportService {
      */
     public GeneratedFiles generateForGroupWindow(String openConversationId) throws Exception {
         OrderInboxService.PeriodLoad loaded = orderInboxService.loadPreviousPeriodTexts(openConversationId);
-        GeneratedFiles files = generateFromWindow(loaded.texts());
+        String periodCode = loaded.range() == null ? "" : loaded.range().code();
+        GeneratedFiles files = generateFromWindow(loaded.texts(), periodCode);
         if (files.batch().getLines().isEmpty()) {
             String note = "上个时间段（" + loaded.range().label() + "）内没有已记录的订单。";
             return new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
@@ -377,7 +383,7 @@ public class OrderImportService {
         return files;
     }
 
-    /** 业务日产品汇总用：合并 D 14:00～次日 14:00（A 下午 + B 上午）。 */
+    /** 业务日产品汇总用：合并 D 14:00～次日 14:00（B 下午 + A 上午）。 */
     public GeneratedFiles generateForGroupDay(String openConversationId, java.time.LocalDate businessDay)
             throws Exception {
         OrderInboxService.DayLoad loaded = orderInboxService.loadDayTexts(openConversationId, businessDay);
@@ -455,6 +461,10 @@ public class OrderImportService {
     }
 
     private GeneratedFiles finish(OrderBatch batch) throws Exception {
+        return finish(batch, "");
+    }
+
+    private GeneratedFiles finish(OrderBatch batch, String periodCode) throws Exception {
         addressEngine.enrichAll(batch);
         try {
             goodsCodeService.enrich(batch);
@@ -474,7 +484,7 @@ public class OrderImportService {
             }
         }
         if (tradeNoService != null) {
-            tradeNoService.assign(boutique, cold);
+            tradeNoService.assign(boutique, cold, periodCode);
         } else {
             OrderTradeNoService.assignLocal(boutique, cold);
         }

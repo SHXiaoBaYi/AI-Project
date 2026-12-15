@@ -361,6 +361,39 @@ public class DingTalkCalendarClient {
         }
     }
 
+    /** 群图片：聊天里直接展示。photoURL 必须公网可访问。 */
+    public NoticeCall sendRobotGroupImage(String openConversationId, String photoUrl) {
+        if (!ready()) {
+            return NoticeCall.fail("钉钉未配置");
+        }
+        if (!StringUtils.hasText(openConversationId)) {
+            return NoticeCall.fail("缺少群 openConversationId");
+        }
+        if (!StringUtils.hasText(photoUrl) || !photoUrl.trim().startsWith("http")) {
+            return NoticeCall.fail("图片地址不是公网链接");
+        }
+        try {
+            DingTalkAppService.Credential cred = credential();
+            if (cred == null || !StringUtils.hasText(cred.clientId())) {
+                return NoticeCall.fail("钉钉 ClientId 未配置，无法发群图片");
+            }
+            String token = accessToken(cred);
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("robotCode", cred.clientId().trim());
+            body.put("openConversationId", openConversationId.trim());
+            body.put("msgKey", "sampleImageMsg");
+            ObjectNode param = objectMapper.createObjectNode();
+            param.put("photoURL", photoUrl.trim());
+            body.put("msgParam", objectMapper.writeValueAsString(param));
+            apiPost(token, "https://api.dingtalk.com/v1.0/robot/groupMessages/send", body);
+            return NoticeCall.ok(false);
+        } catch (BusinessException ex) {
+            return NoticeCall.fail(ex.getMessage());
+        } catch (Exception ex) {
+            return NoticeCall.fail("机器人发群图片失败：" + ex.getMessage());
+        }
+    }
+
     /**
      * 单聊图片消息：聊天里直接展示，不作为附件下载。photoURL 必须公网可访问。
      */

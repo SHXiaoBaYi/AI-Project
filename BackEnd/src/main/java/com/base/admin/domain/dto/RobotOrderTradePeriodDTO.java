@@ -31,4 +31,8 @@ public class RobotOrderTradePeriodDTO {
 
     @Schema(description = "排序")
     private Integer sortOrder;
+
+    @NotNull(message = "请选择下单群规则")
+    @Schema(description = "所属下单群规则 ID", requiredMode = Schema.RequiredMode.REQUIRED)
+    private Long ruleId;
 }

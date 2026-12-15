@@ -36,6 +36,7 @@ public class OrderImportRobotHandler {
     private final OrderStructuredStoreService structuredStoreService;
     private final OrderShipExcelReply shipExcelReply;
     private final FileStorageService fileStorageService;
+    private final OrderImportConfigService orderImportConfigService;
 
     public RobotReply handle(RobotSessionService.Session session, String text, String utteranceType,
                              String conversationType, String conversationId, String staffId,
@@ -169,7 +170,7 @@ public class OrderImportRobotHandler {
                 【能做什么】
                 1）补全订单 — 发订单文字 / 截图，回可复制正文；发 Excel 则回补全后的 Excel 和可直接查看的竖屏图
                 2）生成发货单 — 默认汇总当前时段已记下的订单；当前没有则用上一段。只出发货单 Excel
-                3）时段自动推送 — A（14:00–20:00）、B（20:00–次日14:00）到点后，把上一段发货单推给你
+                3）时段自动推送 — B（14:00–20:00）、A（20:00–次日14:00）到点后，把上一段发货单推给你
 
                 【建议怎么用】
                 · 先把确认好的订单发过来（可多笔），核对补全后的文字
@@ -196,8 +197,12 @@ public class OrderImportRobotHandler {
         return exportGroupWindowSilent(openConversationId);
     }
 
+    public OrderInboxService.PeriodLoad previousPeriod(String openConversationId) {
+        return orderImportService.previousPeriodOf(openConversationId);
+    }
+
     /**
-     * 时段任务：群内仅推送 ERP 文件；产品汇总只落库供 ERP 助手单聊按需取用，不回群、不私聊推送。
+     * 时段任务：按本群规则的上一段，回群推送下载ERP、报单、审单，并带上该规则的导单结果提示。
      * 空窗时不向群发任何消息。发文件失败返回「失败：…」，不消费 inbox，便于重试。
      */
     public String exportGroupWindowSilent(String openConversationId) {
@@ -210,25 +215,30 @@ public class OrderImportRobotHandler {
             String bizDate = period.range().start().toLocalDate()
                     .format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
             String periodCode = period.range().code();
-            persistProductSummaryArtifacts(generated, openConversationId, bizDate, periodCode);
-            // 仅 B 段结束（业务日闭合）时落 DAY，避免 20:00 只有 A 的半成品挡住「一天汇总」
-            if ("B".equalsIgnoreCase(periodCode)) {
+            String reportFail = deliverPeriodReports(generated, openConversationId, bizDate, periodCode);
+            if (period.range().endExclusive().toLocalTime().equals(OrderShipPeriod.BUSINESS_DAY_EDGE)) {
                 persistDailyProductSummaryArtifacts(openConversationId, bizDate);
             }
-            persistOrderSnapshotArtifacts(generated, openConversationId, bizDate, periodCode);
-            if (!generated.hasBoutique() && !generated.hasCold()) {
-                return "窗口内无订单";
+            String summary = "已回群推送下载ERP、报单、审单";
+            if (generated.hasBoutique() || generated.hasCold()) {
+                Delivery delivery = deliverFiles(generated, "2", openConversationId, "", true);
+                if (!delivery.ok()) {
+                    return "失败：" + delivery.message();
+                }
+                if (StringUtils.hasText(delivery.message())) {
+                    summary = delivery.message();
+                }
             }
-            Delivery delivery = deliverFiles(generated, "2", openConversationId, "", true);
-            if (!delivery.ok()) {
-                return "失败：" + delivery.message();
+            if (StringUtils.hasText(reportFail)) {
+                return "失败：" + reportFail;
             }
+            sendRuleHint(openConversationId);
             orderInboxService.markPeriodConsumed(openConversationId, period.range().start(), period.range().endExclusive());
             orderInboxService.markSuccess(openConversationId,
                     "period=" + periodCode
                             + ",lines=" + generated.batch().getLines().size()
                             + ",ok=" + generated.batch().importableCount());
-            return delivery.message();
+            return summary;
         } catch (Exception ex) {
             log.warn("period group erp export failed cid={}: {}", openConversationId, ex.getMessage(), ex);
             return "失败：" + (ex.getMessage() == null ? "unknown" : ex.getMessage());
@@ -263,56 +273,137 @@ public class OrderImportRobotHandler {
                 : "已记下发货单文件中的订单。补全后的文字可直接复制到下单群。");
     }
 
-    /** 产品汇总只落库，供 ERP 助手单聊下载；绝不发到下单群。 */
-    private void persistProductSummaryArtifacts(OrderImportService.GeneratedFiles generated,
-                                                String openConversationId, String bizDate, String periodCode) {
-        if (productSummaryService == null || structuredStoreService == null || generated == null) {
+    /** 落库并回群发送这一段的报单、审单。返回发送失败说明，空串表示已发出。 */
+    private String deliverPeriodReports(OrderImportService.GeneratedFiles generated,
+                                        String openConversationId, String bizDate, String periodCode) {
+        StringBuilder fail = new StringBuilder();
+        DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
+        if (productSummaryService != null) {
+            try {
+                OrderProductSummaryService.Files product = productSummaryService.build(
+                        generated.batch(), bizDate, periodCode);
+                saveProductArtifacts(product, openConversationId, bizDate, periodCode);
+                fail.append(sendPeriodFile(client, openConversationId, product.png(),
+                        productSummaryService.pngFileName(product.sheet().periodLabel()), true));
+                fail.append(sendPeriodFile(client, openConversationId, product.excel(),
+                        productSummaryService.excelFileName(product.sheet().periodLabel()), false));
+            } catch (Exception ex) {
+                log.warn("period 报单 failed cid={}: {}", openConversationId, ex.getMessage());
+                fail.append("报单：").append(ex.getMessage()).append('；');
+            }
+        }
+        if (orderSnapshotService != null) {
+            try {
+                OrderSnapshotService.Files snap = orderSnapshotService.build(
+                        generated.batch(), bizDate, periodCode);
+                saveSnapshotArtifacts(snap, openConversationId, bizDate, periodCode);
+                String excelName = orderSnapshotService.excelFileName(snap.sheet().periodLabel()).replace("订单快照", "审单");
+                String pngName = orderSnapshotService.pngFileName(snap.sheet().periodLabel()).replace("订单快照", "审单");
+                fail.append(sendPeriodFile(client, openConversationId, snap.png(), pngName, true));
+                fail.append(sendPeriodFile(client, openConversationId, snap.excel(), excelName, false));
+            } catch (Exception ex) {
+                log.warn("period 审单 failed cid={}: {}", openConversationId, ex.getMessage());
+                fail.append("审单：").append(ex.getMessage()).append('；');
+            }
+        }
+        return fail.toString().trim();
+    }
+
+    private void saveProductArtifacts(OrderProductSummaryService.Files product, String openConversationId,
+                                      String bizDate, String periodCode) {
+        if (structuredStoreService == null || product == null) {
             return;
         }
+        String label = product.sheet().periodLabel();
+        structuredStoreService.saveArtifact("PRODUCT_SUMMARY_XLSX", openConversationId, "",
+                nullToEmpty(bizDate), nullToEmpty(periodCode),
+                productSummaryService.excelFileName(label),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                product.excel(), "ERP_DM");
+        structuredStoreService.saveArtifact("PRODUCT_SNAPSHOT", openConversationId, "",
+                nullToEmpty(bizDate), nullToEmpty(periodCode),
+                productSummaryService.pngFileName(label),
+                "image/png", product.png(), "ERP_DM");
+    }
+
+    private void saveSnapshotArtifacts(OrderSnapshotService.Files snap, String openConversationId,
+                                       String bizDate, String periodCode) {
+        if (structuredStoreService == null || snap == null) {
+            return;
+        }
+        String label = snap.sheet().periodLabel();
+        structuredStoreService.saveArtifact("ORDER_SNAPSHOT_XLSX", openConversationId, "",
+                nullToEmpty(bizDate), nullToEmpty(periodCode),
+                orderSnapshotService.excelFileName(label),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                snap.excel(), "ERP_DM");
+        structuredStoreService.saveArtifact("ORDER_SNAPSHOT", openConversationId, "",
+                nullToEmpty(bizDate), nullToEmpty(periodCode),
+                orderSnapshotService.pngFileName(label),
+                "image/png", snap.png(), "ERP_DM");
+    }
+
+    private String sendPeriodFile(DingTalkCalendarClient client, String conversationId, byte[] bytes,
+                                  String fileName, boolean image) {
+        if (bytes == null || bytes.length == 0) {
+            return "";
+        }
+        if (client == null || !StringUtils.hasText(conversationId)) {
+            return fileName + "：钉钉未配置；";
+        }
         try {
-            OrderProductSummaryService.Files product = productSummaryService.build(
-                    generated.batch(), bizDate, periodCode);
-            String label = product.sheet().periodLabel();
-            structuredStoreService.saveArtifact("PRODUCT_SUMMARY_XLSX", openConversationId, "",
-                    nullToEmpty(bizDate), nullToEmpty(periodCode),
-                    productSummaryService.excelFileName(label),
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    product.excel(), "ERP_DM");
-            structuredStoreService.saveArtifact("PRODUCT_SNAPSHOT", openConversationId, "",
-                    nullToEmpty(bizDate), nullToEmpty(periodCode),
-                    productSummaryService.pngFileName(label),
-                    "image/png", product.png(), "ERP_DM");
+            if (image && fileStorageService != null) {
+                String url = fileStorageService.saveRobotViewPng(bytes);
+                var sent = client.sendRobotGroupImage(conversationId, url);
+                if (sent.success()) {
+                    return "";
+                }
+            }
+            Path dir = Files.createTempDirectory("period-report-");
+            try {
+                Path file = dir.resolve(fileName);
+                Files.write(file, bytes);
+                var sent = client.sendRobotGroupFile(conversationId, file, fileName);
+                return sent.success() ? "" : fileName + "：" + sent.message() + "；";
+            } finally {
+                try {
+                    Files.list(dir).forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (Exception ignored) {
+                            // best-effort
+                        }
+                    });
+                    Files.deleteIfExists(dir);
+                } catch (Exception ignored) {
+                    // best-effort
+                }
+            }
         } catch (Exception ex) {
-            log.warn("persist product summary failed cid={}: {}", openConversationId, ex.getMessage());
+            return fileName + "：" + ex.getMessage() + "；";
         }
     }
 
-    /** 订单快照只落库，供 ERP 助手单聊下载；绝不发到下单群。 */
-    private void persistOrderSnapshotArtifacts(OrderImportService.GeneratedFiles generated,
-                                               String openConversationId, String bizDate, String periodCode) {
-        if (orderSnapshotService == null || structuredStoreService == null || generated == null) {
+    private void sendRuleHint(String openConversationId) {
+        if (orderImportConfigService == null || dingTalkCalendarClient == null) {
             return;
         }
-        try {
-            OrderSnapshotService.Files snap = orderSnapshotService.build(
-                    generated.batch(), bizDate, periodCode);
-            String label = snap.sheet().periodLabel();
-            structuredStoreService.saveArtifact("ORDER_SNAPSHOT_XLSX", openConversationId, "",
-                    nullToEmpty(bizDate), nullToEmpty(periodCode),
-                    orderSnapshotService.excelFileName(label),
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    snap.excel(), "ERP_DM");
-            structuredStoreService.saveArtifact("ORDER_SNAPSHOT", openConversationId, "",
-                    nullToEmpty(bizDate), nullToEmpty(periodCode),
-                    orderSnapshotService.pngFileName(label),
-                    "image/png", snap.png(), "ERP_DM");
-        } catch (Exception ex) {
-            log.warn("persist order snapshot failed cid={}: {}", openConversationId, ex.getMessage());
+        String hint = orderImportConfigService.resolveResultHint(openConversationId);
+        if (!StringUtils.hasText(hint)) {
+            return;
+        }
+        DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
+        if (client == null) {
+            return;
+        }
+        var sent = client.sendRobotGroupMarkdown(openConversationId, "导单结果提示", hint);
+        if (!sent.success()) {
+            log.warn("period hint send failed cid={}: {}", openConversationId, sent.message());
         }
     }
 
     /**
-     * 同步刷新业务日一天汇总（D 14:00～次日 14:00 = A 下午 + B 上午；仍只落库，不回群）。
+     * 同步刷新业务日一天汇总（D 14:00～次日 14:00 = B 下午 + A 上午；只落库，群里发的是刚结束的那一段）。
      * {@code bizDate} 取时段起点日期（A/B 的 start 日），即业务日 D。
      */
     private void persistDailyProductSummaryArtifacts(String openConversationId, String bizDate) {

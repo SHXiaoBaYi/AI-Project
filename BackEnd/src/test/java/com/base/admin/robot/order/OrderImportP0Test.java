@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -279,47 +280,47 @@ class OrderImportP0Test {
 
     @Test
     void tradePeriodLetterFollowsConfiguredRange() {
-        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(13, 59)));
-        assertEquals("A", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(14, 0)));
-        assertEquals("A", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(19, 59)));
-        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(20, 0)));
-        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(23, 30)));
-        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(0, 30)));
-        var periods = List.of(period("A", "14:00", "20:00"), period("B", "20:00", "14:00"));
-        assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(13, 30), periods));
-        assertEquals("A", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(16, 30), periods));
-        assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(20, 0), periods));
-        assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(23, 30), periods));
+        assertEquals("A", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(13, 59)));
+        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(14, 0)));
+        assertEquals("B", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(19, 59)));
+        assertEquals("A", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(20, 0)));
+        assertEquals("A", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(23, 30)));
+        assertEquals("A", OrderTradeNoService.defaultPeriod(java.time.LocalTime.of(0, 30)));
+        var periods = List.of(period("B", "14:00", "20:00"), period("A", "20:00", "14:00"));
+        assertEquals("A", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(13, 30), periods));
+        assertEquals("B", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(16, 30), periods));
+        assertEquals("A", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(20, 0), periods));
+        assertEquals("A", OrderTradeNoService.matchPeriod(java.time.LocalTime.of(23, 30), periods));
         var afternoon = OrderShipPeriod.previous(java.time.LocalDateTime.of(2026, 12, 11, 15, 0), periods);
-        assertEquals("B", afternoon.code());
+        assertEquals("A", afternoon.code());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 20, 0), afternoon.start());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), afternoon.endExclusive());
         var evening = OrderShipPeriod.previous(java.time.LocalDateTime.of(2026, 12, 11, 21, 0), periods);
-        assertEquals("A", evening.code());
+        assertEquals("B", evening.code());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), evening.start());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 20, 0), evening.endExclusive());
         var morning = OrderShipPeriod.previous(java.time.LocalDateTime.of(2026, 12, 11, 10, 0), periods);
-        assertEquals("A", morning.code());
+        assertEquals("B", morning.code());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 14, 0), morning.start());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 20, 0), morning.endExclusive());
         var atSplit = OrderShipPeriod.previous(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), periods);
-        assertEquals("B", atSplit.code());
+        assertEquals("A", atSplit.code());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 20, 0), atSplit.start());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), atSplit.endExclusive());
         var curAfternoon = OrderShipPeriod.current(java.time.LocalDateTime.of(2026, 12, 11, 15, 0), periods);
-        assertEquals("A", curAfternoon.code());
+        assertEquals("B", curAfternoon.code());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), curAfternoon.start());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 20, 0), curAfternoon.endExclusive());
         var curEvening = OrderShipPeriod.current(java.time.LocalDateTime.of(2026, 12, 11, 21, 0), periods);
-        assertEquals("B", curEvening.code());
+        assertEquals("A", curEvening.code());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 20, 0), curEvening.start());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 12, 14, 0), curEvening.endExclusive());
         var curMorning = OrderShipPeriod.current(java.time.LocalDateTime.of(2026, 12, 11, 10, 0), periods);
-        assertEquals("B", curMorning.code());
+        assertEquals("A", curMorning.code());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 10, 20, 0), curMorning.start());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), curMorning.endExclusive());
         var curAtSplit = OrderShipPeriod.current(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), periods);
-        assertEquals("A", curAtSplit.code());
+        assertEquals("B", curAtSplit.code());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), curAtSplit.start());
         assertEquals("kfb2026-12-11B-001",
                 OrderTradeNoService.format("kfb", java.time.LocalDate.of(2026, 12, 11), "B", 1));
@@ -907,7 +908,7 @@ class OrderImportP0Test {
 
         OrderProductSummarySheet sheet = OrderProductSummarySheet.fromLines(List.of(a, b, c), "2026-12-11", "A");
         assertEquals("2026.12.11A", sheet.periodLabel());
-        assertEquals("下午", sheet.periodSubLabel());
+        assertEquals("上午", sheet.periodSubLabel());
         assertEquals(0, new BigDecimal("11").compareTo(sheet.grandTotal().total()));
         assertEquals(0, new BigDecimal("4").compareTo(
                 sheet.rows().stream().filter(r -> r.displayName().equals("冰碴驹俐全羊")).findFirst().orElseThrow()
@@ -931,6 +932,27 @@ class OrderImportP0Test {
     }
 
     @Test
+    void reportUsesCurrentDebaoGoodsName() {
+        OrderLine line = new OrderLine();
+        line.setProductName("乳羔羊全羊");
+        line.setQuantity(new BigDecimal("3"));
+        OrderProductSummarySheet sheet = OrderProductSummarySheet.fromDebaoNames(
+                List.of(line), "2026-12-15", "A", Map.of("乳羔羊全羊", "乳羔羊全羊（新）"));
+        assertEquals("乳羔羊全羊（新）", sheet.rows().get(0).displayName());
+        assertEquals(0, new BigDecimal("3").compareTo(sheet.rows().get(0).qty().total()));
+        assertEquals("download", OrderErpAssistRobotHandler.groupWakeAction("下载ERP"));
+        assertEquals("product", OrderErpAssistRobotHandler.groupWakeAction("报单"));
+        assertEquals("product", OrderErpAssistRobotHandler.groupWakeAction("时段报单"));
+        assertEquals("snapshot", OrderErpAssistRobotHandler.groupWakeAction("审单"));
+        assertEquals("", OrderErpAssistRobotHandler.groupWakeAction("收件人：潘雪梅 地址：襄阳 产品：乳羔羊全羊 1件"));
+        assertFalse(OrderErpAssistRobotHandler.groupWakeDaily("报单"));
+        assertFalse(OrderErpAssistRobotHandler.groupWakeDaily("时段报单"));
+        assertTrue(OrderErpAssistRobotHandler.groupWakeDaily("一天报单"));
+        assertTrue(OrderErpAssistRobotHandler.sameParty("潘雪梅", "13871061923", "潘雪梅", "13871061923"));
+        assertFalse(OrderErpAssistRobotHandler.sameParty("小巴依", "4000005181", "潘雪梅", "13871061923"));
+    }
+
+    @Test
     void productSummaryDailyLabelIsFullDay() throws Exception {
         OrderLine a = new OrderLine();
         a.setProductName("冰碴驹俐全羊");
@@ -941,8 +963,8 @@ class OrderImportP0Test {
         OrderProductSummarySheet sheet = OrderProductSummarySheet.fromLinesDaily(List.of(a, b), "2026-12-11");
         assertEquals("2026.12.11", sheet.periodLabel());
         assertEquals("全天", sheet.periodSubLabel());
-        assertEquals("下午", OrderProductSummarySheet.periodSubLabel("A"));
-        assertEquals("上午", OrderProductSummarySheet.periodSubLabel("B"));
+        assertEquals("上午", OrderProductSummarySheet.periodSubLabel("A"));
+        assertEquals("下午", OrderProductSummarySheet.periodSubLabel("B"));
         assertEquals(0, new BigDecimal("9").compareTo(sheet.grandTotal().total()));
         byte[] xlsx = new OrderProductSummaryExcelWriter().write(sheet);
         byte[] png = new OrderProductSummaryImageRenderer().renderPng(sheet);

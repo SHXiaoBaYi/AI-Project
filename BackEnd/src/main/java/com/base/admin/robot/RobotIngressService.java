@@ -268,6 +268,35 @@ public class RobotIngressService {
 
         messageLogService.logIn(staffId, conversationId, conversationType, "", text);
 
+        // 下单群 @「下载ERP / 报单 / 审单」：按本群直接回复，不把这句话当成订单收录。
+        if (orderGroup && mentioned && StringUtils.hasText(OrderErpAssistRobotHandler.groupWakeAction(text))) {
+            String wakeText = text;
+            String wakeRobot = robotCode;
+            String wakeCid = conversationId;
+            String wakeStaff = staffId;
+            String wakeType = conversationType;
+            String wakeWebhook = webhook;
+            worker.execute(() -> {
+                RobotCallContext.set(wakeRobot);
+                DingTalkRobotAssistantService asst = dingTalkRobotAssistantService.getObject();
+                try {
+                    RobotReply reply = orderErpAssistRobotHandler.replyInOrderGroup(wakeCid, wakeText);
+                    if (reply != null && StringUtils.hasText(reply.markdown())) {
+                        asst.replyRobot(wakeWebhook, reply);
+                        messageLogService.logOut(wakeStaff, wakeCid, wakeType, "",
+                                reply.markdown(), true, "");
+                    }
+                } catch (Exception ex) {
+                    log.warn("order group wake failed cid={}: {}", wakeCid, ex.getMessage());
+                    asst.replyPlain(wakeWebhook,
+                            "处理失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
+                } finally {
+                    RobotCallContext.clear();
+                }
+            });
+            return;
+        }
+
         // 下单群：@ 一律当导单（文字/文件说明都入库，不进闲忙）。其它群仍只收像订单的话术。
         boolean orderUtterance = isOrderCollectUtterance(text);
         if (agent == RobotAgentCode.COLLECT && "2".equals(conversationType) && mentioned
@@ -588,7 +617,11 @@ public class RobotIngressService {
             reply = orderErpImportRobotHandler.handle(session, text, route.utteranceType(),
                     conversationType, conversationId);
         } else if (isErpAssistIntent(intent)) {
-            reply = orderErpAssistRobotHandler.handle(session, text, intent, staffId);
+            if (group && !erpRobot && StringUtils.hasText(OrderErpAssistRobotHandler.groupWakeAction(text))) {
+                reply = orderErpAssistRobotHandler.replyInOrderGroup(conversationId, text);
+            } else {
+                reply = orderErpAssistRobotHandler.handle(session, text, intent, staffId);
+            }
         } else if (RobotProductRules.INTENT_LINK_ADD.equals(intent)) {
             reply = linkMonitorRobotHandler.handleAdd(session, text, route.utteranceType(), staffId, userId);
         } else if (RobotProductRules.INTENT_LINK_LIST.equals(intent)) {
@@ -630,8 +663,9 @@ public class RobotIngressService {
         for (String line : lines) {
             sb.append(line).append("\n");
         }
-        sb.append("\n下单群：须 @我 发送已确认订单文字/发货单文件/改单（平时不回复）；A/B 时段自动推送 ERP 导入文件。")
-                .append("\n发货单请在发货单机器人单聊；ERP 下载/物流请在 ERP 订单助手单聊。")
+        sb.append("\n下单群：须 @我 发送已确认订单文字/发货单文件/改单（平时不回复）。")
+                .append("\n@我 发送「下载ERP」「报单」「审单」，我按本群把对应文件发回群里。报单上的产品名取企得宝当前商品。")
+                .append("\n发货单请在发货单机器人单聊；物流请在 ERP 订单助手单聊。")
                 .append("\n其它能力请 @ 我发起；添加链接监控后请点卡片填写。")
                 .append("群内添加的监控，告警会推回该群。每天 09:30 探测。");
         return RobotReply.text(sb.toString());
@@ -643,7 +677,8 @@ public class RobotIngressService {
                 本群可对我说：
 
                 1）记录订单 / 改单
-                   请 @我 发送已确认订单文字或发货单文件；平时不回复，A/B 时段自动推送 ERP 导入文件。
+                   请 @我 发送已确认订单文字或发货单文件；平时不回复。
+                   @我 发送「下载ERP」「报单」「审单」，我会把对应文件发回本群。
 
                 2）闲忙 / 链接监控
                    查闲忙、添加或查询监控链接。
@@ -661,8 +696,8 @@ public class RobotIngressService {
         if (OrderErpAssistRobotHandler.isCapabilityQuestion(t)) {
             return true;
         }
-        return t.contains("下载") || t.contains("导入表") || t.contains("订单快照")
-                || t.contains("产品汇总") || t.contains("产品维") || t.contains("一天汇总")
+        return t.contains("下载") || t.contains("导入表") || t.contains("订单快照") || t.contains("审单")
+                || t.contains("产品汇总") || t.contains("报单") || t.contains("产品维") || t.contains("一天汇总")
                 || t.contains("时段汇总") || t.contains("日汇总") || t.contains("全天汇总")
                 || t.contains("物流") || t.contains("轨迹") || t.contains("快递")
                 || t.contains("话术") || t.contains("回客户");
@@ -698,15 +733,15 @@ public class RobotIngressService {
         if (t.contains("物流") || t.contains("轨迹") || t.contains("快递")) {
             return RobotProductRules.INTENT_ORDER_ERP_TRACE;
         }
-        if (t.contains("一天汇总") || t.contains("日汇总") || t.contains("全天汇总")
+        if (t.contains("审单") || t.contains("订单快照")) {
+            return RobotProductRules.INTENT_ORDER_ERP_SNAPSHOT;
+        }
+        if (t.contains("报单") || t.contains("一天汇总") || t.contains("日汇总") || t.contains("全天汇总")
                 || t.contains("产品汇总") || t.contains("时段汇总") || t.contains("全日汇总")) {
             return RobotProductRules.INTENT_ORDER_ERP_PRODUCT_SNAPSHOT;
         }
-        if (t.contains("汇总") && !t.contains("订单快照")) {
+        if (t.contains("汇总") && !t.contains("订单快照") && !t.contains("审单")) {
             return RobotProductRules.INTENT_ORDER_ERP_PRODUCT_SNAPSHOT;
-        }
-        if (t.contains("订单快照")) {
-            return RobotProductRules.INTENT_ORDER_ERP_SNAPSHOT;
         }
         if (t.contains("快照") && !t.contains("产品")) {
             return RobotProductRules.INTENT_ORDER_ERP_SNAPSHOT;

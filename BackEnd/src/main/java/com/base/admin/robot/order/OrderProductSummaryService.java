@@ -6,7 +6,9 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 产品维时段汇总：Excel + 竖屏 PNG。
@@ -19,6 +21,7 @@ public class OrderProductSummaryService {
 
     private final OrderProductSummaryExcelWriter excelWriter;
     private final OrderProductSummaryImageRenderer imageRenderer;
+    private final OrderGoodsCodeService goodsCodeService;
 
     public record Files(OrderProductSummarySheet sheet, byte[] excel, byte[] png) {
     }
@@ -26,9 +29,8 @@ public class OrderProductSummaryService {
     public Files build(List<OrderLine> lines, String bizDate, String periodCode) throws Exception {
         String day = StringUtils.hasText(bizDate) ? bizDate.trim() : LocalDate.now().format(DAY);
         String period = StringUtils.hasText(periodCode) ? periodCode.trim().toUpperCase() : "";
-        OrderProductSummarySheet sheet = OrderProductSummarySheet.isDaily(period)
-                ? OrderProductSummarySheet.fromLinesDaily(lines, day)
-                : OrderProductSummarySheet.fromLines(lines, day, period);
+        Map<String, String> names = debaoNames(lines);
+        OrderProductSummarySheet sheet = OrderProductSummarySheet.fromDebaoNames(lines, day, period, names);
         byte[] excel = excelWriter.write(sheet);
         byte[] png = imageRenderer.renderPng(sheet);
         return new Files(sheet, excel, png);
@@ -43,12 +45,42 @@ public class OrderProductSummaryService {
     }
 
     public String excelFileName(String periodLabel) {
-        String label = StringUtils.hasText(periodLabel) ? periodLabel.trim() : "产品汇总";
-        return "产品汇总-" + label + ".xlsx";
+        String label = StringUtils.hasText(periodLabel) ? periodLabel.trim() : "报单";
+        return "报单-" + label + ".xlsx";
     }
 
     public String pngFileName(String periodLabel) {
-        String label = StringUtils.hasText(periodLabel) ? periodLabel.trim() : "产品汇总";
-        return "产品汇总-" + label + ".png";
+        String label = StringUtils.hasText(periodLabel) ? periodLabel.trim() : "报单";
+        return "报单-" + label + ".png";
+    }
+
+    private Map<String, String> debaoNames(List<OrderLine> lines) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (lines == null || lines.isEmpty() || goodsCodeService == null) {
+            return out;
+        }
+        List<com.base.admin.service.DebaoPopClient.SysGoods> catalog;
+        try {
+            catalog = goodsCodeService.loadFreshCatalog();
+        } catch (Exception ex) {
+            return out;
+        }
+        if (catalog == null || catalog.isEmpty()) {
+            return out;
+        }
+        for (OrderLine line : lines) {
+            if (line == null || !StringUtils.hasText(line.getProductName())) {
+                continue;
+            }
+            String raw = line.getProductName().trim();
+            if (out.containsKey(raw)) {
+                continue;
+            }
+            String standard = goodsCodeService.standardName(raw, catalog);
+            if (StringUtils.hasText(standard)) {
+                out.put(raw, standard);
+            }
+        }
+        return out;
     }
 }

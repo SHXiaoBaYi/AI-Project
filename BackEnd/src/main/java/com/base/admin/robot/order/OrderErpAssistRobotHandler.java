@@ -46,6 +46,7 @@ public class OrderErpAssistRobotHandler {
     private final DebaoAppService debaoAppService;
     private final DebaoPopClient debaoPopClient;
     private final OrderTraceReplyAiAssist traceReplyAiAssist;
+    private final OrderTextParser textParser;
     private final ObjectProvider<DingTalkCalendarClient> dingTalkCalendarClient;
     private final FileStorageService fileStorageService;
     private final JdbcTemplate jdbc;
@@ -69,22 +70,16 @@ public class OrderErpAssistRobotHandler {
             return askGroup(session, "download", false, RobotProductRules.INTENT_ORDER_ERP_DOWNLOAD);
         }
         if (RobotProductRules.INTENT_ORDER_ERP_PRODUCT_SNAPSHOT.equals(intentCode)
-                || t.contains("产品汇总") || t.contains("时段汇总")
+                || t.contains("报单") || t.contains("产品汇总") || t.contains("时段汇总")
                 || isDailyProductSummaryRequest(t)
-                || (t.contains("汇总") && !t.contains("订单快照"))) {
-            // 默认一天总表；明确说「时段」才出 A/B
-            boolean daily = true;
-            if (t.contains("时段") || t.contains("A时段") || t.contains("B时段")) {
-                daily = false;
-            }
-            if (isDailyProductSummaryRequest(t) || t.contains("一天") || t.contains("全日")
-                    || t.contains("全天") || t.contains("日汇总") || t.contains("总的")) {
-                daily = true;
-            }
+                || (t.contains("汇总") && !t.contains("订单快照") && !t.contains("审单"))) {
+            // 报单先当前时段，没有再用上一段。只有明确说一天/全天才出业务日。
+            boolean daily = isDailyProductSummaryRequest(t) || t.contains("一天") || t.contains("全日")
+                    || t.contains("全天") || t.contains("日汇总") || t.contains("总的");
             return askGroup(session, "product", daily, RobotProductRules.INTENT_ORDER_ERP_PRODUCT_SNAPSHOT);
         }
         if (RobotProductRules.INTENT_ORDER_ERP_SNAPSHOT.equals(intentCode)
-                || t.contains("订单快照")) {
+                || t.contains("审单") || t.contains("订单快照")) {
             return askGroup(session, "snapshot", false, RobotProductRules.INTENT_ORDER_ERP_SNAPSHOT);
         }
         if (RobotProductRules.INTENT_ORDER_ERP_TRACE_REPLY.equals(intentCode)
@@ -120,20 +115,229 @@ public class OrderErpAssistRobotHandler {
 
                 【能做什么】
                 1）下载 ERP 导入表（精品门店；有冷鲜再加冷鲜顺丰）
-                2）一天汇总 / 产品汇总 — 业务日产品维竖图 + Excel
-                3）时段汇总 — 默认当前时段的产品维竖图；当前没有则用上一段
-                4）订单快照 — 同样先当前时段，聊天里直接看图
-                5）查物流 — 按收件手机号查轨迹
-                6）物流话术 — 粘贴跟单话术（含 SO 单号），查企得宝后给可对客回复
+                2）报单 — 产品汇总，先当前时段，没有再用上一段（说「一天报单」则出业务日）
+                3）审单 — 同样先当前时段，聊天里直接看图
+                4）查物流 — 按收件手机号查轨迹
+                5）物流话术 — 粘贴跟单话术（含 SO 单号），查企得宝后给可对客回复
 
                 【建议怎么用】
-                · 先说意图，例如：「下载ERP」「一天汇总」「订单快照」「查物流 13800138000」
+                · 先说意图，例如：「下载ERP」「报单」「审单」「查物流 13800138000」
                 · 需要选群时，会列出下单群；回复序号、群名或「全部」即可
                 · 群名对不上不会代选，可再发一次「帮助」看菜单
-                · 下载 ERP、订单快照、时段汇总都先用当前时段；当前没有再用上一段
+                · 下载 ERP、报单、审单都先用当前时段；当前没有再用上一段
+                · 下单群里 @小灵通 发送「下载ERP」「报单」「审单」，直接发到本群
                 · 下单群里直接发的发货单文件不用 @，出表时从群文件读取
 
                 也可直接发：帮助 / 菜单""");
+    }
+
+    /**
+     * 下单群 @小灵通 的短指令。空串表示这不是下载 / 报单 / 审单，仍按订单收录。
+     * 只认较短的一句，避免订单正文里偶然出现这几个字被当成指令。
+     */
+    public static String groupWakeAction(String text) {
+        String compact = text == null ? "" : text.replaceAll("\\s+", "");
+        if (!StringUtils.hasText(compact) || compact.length() > 24) {
+            return "";
+        }
+        String lower = compact.toLowerCase(java.util.Locale.ROOT);
+        if (compact.contains("审单") || compact.contains("订单快照")) {
+            return "snapshot";
+        }
+        if (compact.contains("报单") || compact.contains("产品汇总") || compact.contains("时段汇总")
+                || compact.contains("一天汇总") || compact.contains("日汇总") || compact.contains("全天汇总")
+                || compact.contains("全日汇总")) {
+            return "product";
+        }
+        if (lower.contains("下载erp") || compact.contains("导出导入表") || compact.contains("下载导入表")
+                || compact.contains("ERP表")) {
+            return "download";
+        }
+        return "";
+    }
+
+    /** 报单先当前时段。只有一天、全天、日汇总才出业务日。 */
+    public static boolean groupWakeDaily(String text) {
+        if (text == null) {
+            return false;
+        }
+        return text.contains("一天") || text.contains("全日") || text.contains("全天")
+                || text.contains("日汇总") || text.contains("总的");
+    }
+
+    /** 下单群 @小灵通：按本群直接回复，不再让人选群，文件发回这个群。 */
+    public RobotReply replyInOrderGroup(String conversationId, String text) {
+        String action = groupWakeAction(text);
+        if (!StringUtils.hasText(conversationId) || !StringUtils.hasText(action)) {
+            return RobotReply.text("请 @我 发送：下载ERP、报单，或审单。");
+        }
+        DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
+        if (client == null) {
+            return RobotReply.text("钉钉未配置，发不出文件。");
+        }
+        List<String> cids = List.of(conversationId.trim());
+        if ("download".equals(action)) {
+            return downloadIntoGroup(client, conversationId.trim());
+        }
+        if ("product".equals(action)) {
+            return productIntoGroup(client, conversationId.trim(), groupWakeDaily(text));
+        }
+        return snapshotIntoGroup(client, cids);
+    }
+
+    private RobotReply downloadIntoGroup(DingTalkCalendarClient client, String conversationId) {
+        try {
+            OrderImportService.PeriodGeneration gen = orderImportService.generateForCollectedPeriod(conversationId);
+            OrderImportService.GeneratedFiles files = gen.files();
+            if (files.batch().getLines().isEmpty() || (!files.hasBoutique() && !files.hasCold())) {
+                return RobotReply.text("本群当前时段和上个时段都没有可导入的订单。");
+            }
+            if (erpFileStore != null) {
+                erpFileStore.save(conversationId,
+                        files.hasBoutique() ? files.boutiqueErp() : null,
+                        files.hasCold() ? files.coldErp() : null);
+            }
+            String which = gen.fromCurrent() ? "当前时段" : "上个时段";
+            StringBuilder fail = new StringBuilder();
+            int sent = 0;
+            Path dir = Files.createTempDirectory("erp-group-");
+            try {
+                if (files.hasBoutique()) {
+                    Path f = dir.resolve("ERP-精品门店订单导入表格.xls");
+                    Files.write(f, files.boutiqueErp());
+                    var r = client.sendRobotGroupFile(conversationId, f, "ERP-精品门店订单导入表格.xls");
+                    if (r.success()) {
+                        sent++;
+                    } else {
+                        fail.append("精品导入表：").append(r.message()).append("；");
+                    }
+                }
+                if (files.hasCold()) {
+                    Path f = dir.resolve("ERP-冷鲜顺丰导入表格.xls");
+                    Files.write(f, files.coldErp());
+                    var r = client.sendRobotGroupFile(conversationId, f, "ERP-冷鲜顺丰导入表格.xls");
+                    if (r.success()) {
+                        sent++;
+                    } else {
+                        fail.append("冷鲜导入表：").append(r.message()).append("；");
+                    }
+                }
+            } finally {
+                deleteDir(dir);
+            }
+            if (sent == 0) {
+                return RobotReply.text("ERP 导入表没有发到群里。" + fail);
+            }
+            return RobotReply.text("已把" + which + "的 ERP 导入表发到本群。"
+                    + (fail.isEmpty() ? "" : "\n" + fail));
+        } catch (Exception ex) {
+            log.warn("group download erp failed cid={}: {}", conversationId, ex.getMessage());
+            return RobotReply.text("下载 ERP 失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
+        }
+    }
+
+    private RobotReply productIntoGroup(DingTalkCalendarClient client, String conversationId, boolean daily) {
+        try {
+            Collected collected = collectGroupBatches(List.of(conversationId), daily);
+            OrderBatch batch = collected.batch();
+            if (batch.getLines().isEmpty()) {
+                return RobotReply.text(daily
+                        ? "本群暂无报单。请确认这个群已经收录了订单。"
+                        : "本群当前时段和上个时段都没有已记录的订单。");
+            }
+            String bizDate = daily ? collected.day().toString()
+                    : (collected.range() == null ? collected.day().toString()
+                    : collected.range().start().toLocalDate().toString());
+            String periodCode = daily ? "DAY"
+                    : (collected.range() == null ? "" : collected.range().code());
+            OrderProductSummaryService.Files product = productSummaryService.build(batch, bizDate, periodCode);
+            String imageNote = sendGroupPicture(client, conversationId, product.png(), "报单.png");
+            String excelNote = "";
+            if (product.excel() != null && product.excel().length > 0) {
+                excelNote = sendGroupBytes(client, conversationId, product.excel(),
+                        productSummaryService.excelFileName(product.sheet().periodLabel()).replace("产品汇总", "报单"));
+            }
+            String when = daily ? collected.day().toString() : periodHint(collected);
+            return RobotReply.text((daily ? "一天报单" : "报单") + "（" + when + "）已发到本群。"
+                    + imageNote + excelNote);
+        } catch (Exception ex) {
+            log.warn("group 报单 failed cid={}: {}", conversationId, ex.getMessage());
+            return RobotReply.text("报单失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
+        }
+    }
+
+    private RobotReply snapshotIntoGroup(DingTalkCalendarClient client, List<String> cids) {
+        String conversationId = cids.get(0);
+        try {
+            Collected collected = collectGroupBatches(cids, false);
+            OrderBatch batch = collected.batch();
+            if (batch.getLines().isEmpty()) {
+                return RobotReply.text("本群当前时段和上个时段都没有已记录的订单。");
+            }
+            String bizDate = collected.range() == null
+                    ? OrderShipPeriod.businessDayOf(java.time.LocalDateTime.now(OrderPeriodExportScheduler.ZONE)).toString()
+                    : collected.range().start().toLocalDate().toString();
+            String periodCode = collected.range() == null ? "" : collected.range().code();
+            OrderSnapshotService.Files snap = orderSnapshotService.build(batch, bizDate, periodCode);
+            String imageNote = sendGroupPicture(client, conversationId, snap.png(), "审单.png");
+            String excelNote = "";
+            if (snap.excel() != null && snap.excel().length > 0) {
+                excelNote = sendGroupBytes(client, conversationId, snap.excel(),
+                        orderSnapshotService.excelFileName(snap.sheet().periodLabel()).replace("订单快照", "审单"));
+            }
+            return RobotReply.text("审单（" + periodHint(collected) + "）已发到本群。" + imageNote + excelNote);
+        } catch (Exception ex) {
+            log.warn("group 审单 failed cid={}: {}", conversationId, ex.getMessage());
+            return RobotReply.text("审单失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
+        }
+    }
+
+    private String sendGroupPicture(DingTalkCalendarClient client, String conversationId, byte[] png, String fileName)
+            throws Exception {
+        if (png == null || png.length == 0) {
+            return "";
+        }
+        String url = fileStorageService.saveRobotViewPng(png);
+        var image = client.sendRobotGroupImage(conversationId, url);
+        if (image.success()) {
+            return "";
+        }
+        String fileNote = sendGroupBytes(client, conversationId, png, fileName);
+        if (fileNote.startsWith("\n文件发送失败")) {
+            return "\n图片发送失败：" + image.message();
+        }
+        return fileNote;
+    }
+
+    private String sendGroupBytes(DingTalkCalendarClient client, String conversationId, byte[] bytes, String fileName)
+            throws Exception {
+        Path dir = Files.createTempDirectory("erp-group-file-");
+        try {
+            Path file = dir.resolve(fileName);
+            Files.write(file, bytes);
+            var sent = client.sendRobotGroupFile(conversationId, file, fileName);
+            return sent.success() ? "" : "\n文件发送失败：" + sent.message();
+        } finally {
+            deleteDir(dir);
+        }
+    }
+
+    private static void deleteDir(Path dir) {
+        if (dir == null) {
+            return;
+        }
+        try {
+            Files.list(dir).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (Exception ignored) {
+                    // best-effort
+                }
+            });
+            Files.deleteIfExists(dir);
+        } catch (Exception ignored) {
+            // best-effort
+        }
     }
 
     private RobotReply askGroup(RobotSessionService.Session session, String action, boolean daily,
@@ -173,7 +377,7 @@ public class OrderErpAssistRobotHandler {
         boolean daily = Boolean.TRUE.equals(slots.get("erpDaily")) || "true".equalsIgnoreCase(str(slots.get("erpDaily")));
         if (cids.isEmpty() || titles.size() != cids.size()) {
             sessionService.clear(session.sessionKey());
-            return RobotReply.text("选群已失效，请重新说：下载ERP / 订单快照 / 产品汇总。");
+            return RobotReply.text("选群已失效，请重新说：下载ERP / 审单 / 报单。");
         }
         int pick = pickGroupChoice(text, titles);
         if (pick == -2) {
@@ -232,8 +436,8 @@ public class OrderErpAssistRobotHandler {
     private static String groupMenu(String action, boolean daily, List<String> titles) {
         String head = switch (action) {
             case "download" -> "有订单消息的下单群，选一个下载 ERP：";
-            case "product" -> "有订单消息的下单群，选一个看" + (daily ? "一天产品汇总" : "时段产品汇总") + "：";
-            default -> "有订单消息的下单群，选一个看订单快照：";
+            case "product" -> "有订单消息的下单群，选一个看" + (daily ? "一天报单" : "报单") + "：";
+            default -> "有订单消息的下单群，选一个看审单：";
         };
         String all = "download".equals(action) ? "全部）下面这些群各发一份" : "全部）下面这些群合成一份";
         StringBuilder sb = new StringBuilder(head).append('\n');
@@ -323,7 +527,7 @@ public class OrderErpAssistRobotHandler {
                 excelNote = file.success() ? "明细 Excel 也发到本单聊了。" : "明细 Excel 发送失败：" + file.message();
             }
             String when = daily ? collected.day().toString() : periodHint(collected);
-            return RobotReply.text((daily ? "一天产品汇总" : "时段产品汇总")
+            return RobotReply.text((daily ? "一天报单" : "报单")
                     + "（" + scope + "，" + when + "）已发到本单聊，图片可直接查看。"
                     + (excelNote.isEmpty() ? "" : "\n" + excelNote));
         } catch (Exception ex) {
@@ -507,14 +711,14 @@ public class OrderErpAssistRobotHandler {
             return "这个手机号对应多笔订单。请带上订单号（SO…）再查，避免把不相关的订单一起返回。";
         }
         OnlineKfDebaoTraceVO.OrderTrace hit = pickMatchedOrder(vo, parsed.orderNo());
-        String info = orderInfoText(vo, parsed);
         if (hit == null) {
+            String info = orderInfoText(vo, parsed);
             String error = vo == null ? "" : vo.getError();
             logLogistics(staffId, parsed.mobile(), "", "", scene == null ? "" : scene.intent(), info,
                     false, error);
             return info;
         }
-        String orderFacts = formatOrderBasic(hit, parsed);
+        String orderFacts = collectedBasic(hit, parsed);
         String traceFacts = formatRoutes(hit);
         String script = wantReply ? customerScript(scene, hit, parsed) : "";
         String intent = scene == null ? "" : scene.intent();
@@ -522,9 +726,13 @@ public class OrderErpAssistRobotHandler {
                 !StringUtils.hasText(vo == null ? null : vo.getError()),
                 vo == null ? "" : nullToEmpty(vo.getError()));
         if (!wantReply) {
-            return info;
+            return "### 订单基本信息\n" + orderFacts
+                    + "\n\n### 物流轨迹\n" + (StringUtils.hasText(traceFacts) ? traceFacts : "暂无物流轨迹");
         }
-        return info + "\n\n### 给客户的标准回复\n" + script;
+        String traceBlock = "### 物流轨迹\n" + (StringUtils.hasText(traceFacts) ? traceFacts : "暂无物流轨迹");
+        return "### 订单基本信息\n" + orderFacts
+                + "\n\n### 给客户的标准回复\n" + script
+                + "\n\n" + traceBlock;
     }
 
     /**
@@ -561,7 +769,7 @@ public class OrderErpAssistRobotHandler {
     }
 
     /** 助手和导单配置共用的订单信息正文。查不到时返回「ERP查无此订单」或「ERP查询失败」。 */
-    static String orderInfoText(OnlineKfDebaoTraceVO vo, OrderLogisticsUtteranceParser.Parsed parsed) {
+    String orderInfoText(OnlineKfDebaoTraceVO vo, OrderLogisticsUtteranceParser.Parsed parsed) {
         String orderNo = parsed == null ? "" : parsed.orderNo();
         OnlineKfDebaoTraceVO.OrderTrace hit = pickMatchedOrder(vo, orderNo);
         if (hit == null) {
@@ -571,11 +779,137 @@ public class OrderErpAssistRobotHandler {
             }
             return isErpCallFailure(error) ? "ERP查询失败：" + error : "ERP查无此订单";
         }
-        String orderFacts = formatOrderBasic(hit, parsed);
+        String orderFacts = collectedBasic(hit, parsed);
         String traceFacts = formatRoutes(hit);
         return "### 订单基本信息\n" + orderFacts
                 + "\n\n### 物流轨迹\n" + (StringUtils.hasText(traceFacts) ? traceFacts : "暂无物流轨迹");
     }
+
+    /**
+     * 订单号只用来确认企得宝里有这笔单。基本信息按下单群近 90 天、收件人手机号取收集到的营业员、购买人、会员。
+     * 购买人是发件人。会员只取积分到。发件人和收件人是同一人时另标自买。没有营业员就留空。
+     */
+    private String collectedBasic(OnlineKfDebaoTraceVO.OrderTrace hit, OrderLogisticsUtteranceParser.Parsed parsed) {
+        String mobile = digits(firstNonBlank(
+                hit == null ? "" : hit.getReceiverMobile(),
+                parsed == null ? "" : parsed.mobile()));
+        if (mobile.length() < 11) {
+            return QUARTER_LIMIT;
+        }
+        List<Map<String, Object>> rows;
+        try {
+            rows = jdbc.queryForList("""
+                    SELECT source_msg_id, sender_name, sender_mobile, receiver_name, receiver_mobile,
+                           salesperson, normalized_text, create_time
+                      FROM robot_order_line
+                     WHERE is_active = 1
+                       AND create_time >= ?
+                       AND receiver_mobile LIKE ?
+                     ORDER BY id DESC
+                     LIMIT 200
+                    """, java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusDays(90)),
+                    "%" + mobile + "%");
+        } catch (Exception ex) {
+            log.warn("load collected orders failed mobile={}: {}", mobile, ex.getMessage());
+            return QUARTER_LIMIT;
+        }
+        java.util.LinkedHashMap<String, Map<String, Object>> distinct = new java.util.LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            String key = str(row.get("source_msg_id"));
+            if (!StringUtils.hasText(key)) {
+                key = str(row.get("normalized_text"));
+            }
+            if (!StringUtils.hasText(key)) {
+                key = str(row.get("create_time"));
+            }
+            distinct.putIfAbsent(key, row);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map<String, Object> row : distinct.values()) {
+            String block = formatCollected(row, mobile);
+            if (!StringUtils.hasText(block)) {
+                continue;
+            }
+            if (!sb.isEmpty()) {
+                sb.append("\n\n");
+            }
+            sb.append(block);
+        }
+        return sb.isEmpty() ? QUARTER_LIMIT : sb.toString();
+    }
+
+    private String formatCollected(Map<String, Object> row, String receiverMobile) {
+        String text = str(row.get("normalized_text"));
+        OrderBatch batch = StringUtils.hasText(text) && textParser != null ? textParser.parse(text) : new OrderBatch();
+        OrderLine matched = null;
+        if (batch.getLines() != null) {
+            for (OrderLine line : batch.getLines()) {
+                if (line != null && digits(line.getReceiverMobile()).contains(receiverMobile)) {
+                    matched = line;
+                    break;
+                }
+            }
+            if (matched == null && !batch.getLines().isEmpty()) {
+                matched = batch.getLines().get(0);
+            }
+        }
+        String senderName = firstNonBlank(matched == null ? "" : matched.getSenderName(), str(row.get("sender_name")));
+        String senderMobile = firstNonBlank(matched == null ? "" : matched.getSenderMobile(), str(row.get("sender_mobile")));
+        String recvName = firstNonBlank(matched == null ? "" : matched.getReceiverName(), str(row.get("receiver_name")));
+        String recvMobile = firstNonBlank(matched == null ? "" : matched.getReceiverMobile(), str(row.get("receiver_mobile")));
+        String salesperson = firstNonBlank(batch.getSalesperson(), str(row.get("salesperson")));
+        boolean wrotePoints = text.contains("积分到");
+        String member = wrotePoints ? joinNamePhone(batch.getMemberName(), batch.getMemberMobile()) : "";
+        boolean self = sameParty(senderName, senderMobile, recvName, recvMobile);
+        String buyer = joinNamePhone(senderName, senderMobile);
+        Object at = row.get("create_time");
+        return formatCollectedIdentity(at == null ? "" : String.valueOf(at), buyer, member, salesperson, self);
+    }
+
+    /** 会员只展示积分到。自买单独成行，不写进会员。 */
+    static String formatCollectedIdentity(String when, String buyer, String member, String salesperson, boolean selfBuy) {
+        StringBuilder sb = new StringBuilder();
+        if (StringUtils.hasText(when)) {
+            sb.append(when.trim());
+        }
+        line(sb, pair("购买人", buyer));
+        line(sb, pair("会员", member));
+        line(sb, pair("营业员", salesperson));
+        if (selfBuy) {
+            line(sb, "自买");
+        }
+        return sb.toString().trim();
+    }
+
+    static boolean sameParty(String nameA, String mobileA, String nameB, String mobileB) {
+        String da = digits(mobileA);
+        String db = digits(mobileB);
+        if (da.length() >= 11 && da.equals(db)) {
+            return true;
+        }
+        String na = nameA == null ? "" : nameA.replaceAll("\\d", "").trim();
+        String nb = nameB == null ? "" : nameB.replaceAll("\\d", "").trim();
+        return na.length() >= 2 && na.equals(nb);
+    }
+
+    private static String digits(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c >= '0' && c <= '9') {
+                sb.append(c);
+            }
+        }
+        if (sb.length() > 11) {
+            return sb.substring(sb.length() - 11);
+        }
+        return sb.toString();
+    }
+
+    private static final String QUARTER_LIMIT = "小工具仅支持查一个季度的订单信息";
 
     private String customerScript(OrderTraceReplyAiAssist.Scene scene,
                                   OnlineKfDebaoTraceVO.OrderTrace hit,
@@ -613,46 +947,6 @@ public class OrderErpAssistRobotHandler {
             }
         }
         return null;
-    }
-
-    /**
-     * 订单基本信息按行成组，同一行用间隔号拼多个字段。没有值的字段不占行。
-     */
-    static String formatOrderBasic(OnlineKfDebaoTraceVO.OrderTrace hit,
-                                   OrderLogisticsUtteranceParser.Parsed parsed) {
-        String buyer = joinNamePhone(
-                hit == null ? "" : hit.getBuyerName(),
-                hit == null ? "" : hit.getBuyerContact());
-        String goods = hit == null ? "" : nullToEmpty(hit.getGoodsSummary()).trim();
-        String count = hit == null ? "" : nullToEmpty(hit.getGoodsCount()).trim();
-        if (StringUtils.hasText(goods) && StringUtils.hasText(count)
-                && (goods.contains("；") || !goods.endsWith(count))) {
-            goods = goods + "（共 " + count + "）";
-        } else if (!StringUtils.hasText(goods)) {
-            goods = count;
-        }
-        StringBuilder sb = new StringBuilder();
-        line(sb, pair("", firstNonBlank(hit == null ? "" : hit.getOrderNo(), parsed == null ? "" : parsed.orderNo())),
-                pair("", hit == null ? "" : hit.getShopName()),
-                pair("", hit == null ? "" : hit.getOrderCategory()));
-        line(sb, pair("下单", hit == null ? "" : hit.getOrderTime()),
-                pair("来源", hit == null ? "" : hit.getOrderSource()));
-        line(sb, pair("销售", hit == null ? "" : hit.getSalesperson()),
-                pair("发货", hit == null ? "" : hit.getSenderName()),
-                pair("下单人", buyer),
-                pair("跟进", firstNonBlank(
-                        hit == null ? "" : hit.getFollowerName(),
-                        parsed == null ? "" : parsed.staffName())));
-        line(sb, pair("", goods));
-        line(sb, pair("让利", hit == null ? "" : hit.getThirdDiscountAmount()),
-                pair("重量", hit == null ? "" : hit.getOrderWeight()),
-                pair("包裹", hit == null ? "" : hit.getPackageWeight()),
-                pair("运单", hit == null ? "" : hit.getLogisticsNo()));
-        line(sb, pair("卖家备注", hit == null ? "" : hit.getSellerMessage()),
-                pair("买家留言", hit == null ? "" : hit.getBuyerMessage()));
-        line(sb, pair("平台备注", hit == null ? "" : hit.getPlatformRemark()),
-                pair("系统备注", hit == null ? "" : hit.getSystemRemark()));
-        return sb.toString().trim();
     }
 
     private static String joinNamePhone(String name, String phone) {

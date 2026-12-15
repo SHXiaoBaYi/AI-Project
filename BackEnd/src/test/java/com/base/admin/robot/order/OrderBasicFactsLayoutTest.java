@@ -1,6 +1,5 @@
 package com.base.admin.robot.order;
 
-import com.base.admin.domain.vo.OnlineKfDebaoTraceVO;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -9,24 +8,35 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 class OrderBasicFactsLayoutTest {
 
     @Test
-    void orderFactsShareLinesAndSkipBlanks() {
-        OnlineKfDebaoTraceVO.OrderTrace hit = new OnlineKfDebaoTraceVO.OrderTrace();
-        hit.setOrderNo("SO3290897502467");
-        hit.setShopName("XBY自建商城");
-        hit.setOrderCategory("销售订单");
-        hit.setOrderTime("2026-11-21 10:15:19");
-        hit.setGoodsSummary("小羯羊全羊 1件；小羯羊全羊 1件；冰碴驹俐全羊 1件");
-        hit.setGoodsCount("3件");
-        hit.setThirdDiscountAmount("0");
-        hit.setOrderWeight("0");
-        String text = OrderErpAssistRobotHandler.formatOrderBasic(hit, null);
+    void memberStaysPointsAndSelfBuyIsSeparate() {
+        String text = OrderErpAssistRobotHandler.formatCollectedIdentity(
+                "2026-12-10 10:00:00",
+                "潘雪梅 13871061923",
+                "李四 13900001111",
+                "",
+                true);
         assertEquals("""
-                SO3290897502467 · XBY自建商城 · 销售订单
-                下单 2026-11-21 10:15:19
-                小羯羊全羊 1件；小羯羊全羊 1件；冰碴驹俐全羊 1件（共 3 件）
-                让利 0 · 重量 0""", text);
-        assertFalse(text.contains("销售"));
-        assertFalse(text.contains("—"));
-        assertFalse(text.contains("\n\n"));
+                2026-12-10 10:00:00
+                购买人 潘雪梅 13871061923
+                会员 李四 13900001111
+                自买""", text);
+        assertFalse(text.contains("营业员"));
+        assertFalse(text.contains("发货"));
+        assertFalse(text.contains("下单人"));
+    }
+
+    @Test
+    void salespersonShownWhenPresent() {
+        String text = OrderErpAssistRobotHandler.formatCollectedIdentity(
+                "",
+                "小巴依 4000005181",
+                "潘雪梅 13871061923",
+                "李巧玉",
+                false);
+        assertEquals("""
+                购买人 小巴依 4000005181
+                会员 潘雪梅 13871061923
+                营业员 李巧玉""", text);
+        assertFalse(text.contains("自买"));
     }
 }

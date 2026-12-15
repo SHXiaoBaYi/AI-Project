@@ -30,8 +30,13 @@ public class OrderTradeNoService {
     private final OrderImportConfigService configService;
 
     public void assign(List<OrderLine> boutique, List<OrderLine> cold) {
+        assign(boutique, cold, "");
+    }
+
+    /** periodCode 有值时按该时段编号，否则按当前时刻落在的时段。 */
+    public void assign(List<OrderLine> boutique, List<OrderLine> cold, String periodCode) {
         LocalDate today = LocalDate.now();
-        String period = currentPeriod(LocalTime.now());
+        String period = StringUtils.hasText(periodCode) ? periodCode.trim() : currentPeriod(LocalTime.now());
         int groups = countGroups(boutique) + countGroups(cold);
         int start = allocate(today.toString(), period, Math.max(groups, 0));
         int seq = start;
@@ -76,9 +81,9 @@ public class OrderTradeNoService {
     static String defaultPeriod(LocalTime now) {
         LocalTime t = now == null ? LocalTime.now() : now;
         if (!t.isBefore(LocalTime.of(14, 0)) && t.isBefore(LocalTime.of(20, 0))) {
-            return "A";
+            return "B";
         }
-        return "B";
+        return "A";
     }
 
     static String format(String prefix, LocalDate date, String period, int seq) {
@@ -179,8 +184,8 @@ public class OrderTradeNoService {
 
     static List<RobotOrderTradePeriodVO> defaults() {
         List<RobotOrderTradePeriodVO> list = new ArrayList<>();
-        list.add(period("A", "14:00", "20:00"));
-        list.add(period("B", "20:00", "14:00"));
+        list.add(period("B", "14:00", "20:00"));
+        list.add(period("A", "20:00", "14:00"));
         return list;
     }
 

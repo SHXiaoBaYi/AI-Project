@@ -121,6 +121,51 @@ public class OrderProductSummarySheet {
         return fromLines(lines, bizDate, "DAY");
     }
 
+    /**
+     * 报单行名用企得宝当前商品全称。只列出本段有数量的产品。
+     * standardNames 的 key 是订单上的品名，value 是企得宝 goodsName；没有映射时仍用订单品名。
+     */
+    public static OrderProductSummarySheet fromDebaoNames(List<OrderLine> lines, String bizDate, String periodCode,
+                                                          Map<String, String> standardNames) {
+        Map<String, Qty> byDisplay = new LinkedHashMap<>();
+        if (lines != null) {
+            for (OrderLine line : lines) {
+                if (line == null) {
+                    continue;
+                }
+                BigDecimal q = line.getQuantity() == null ? BigDecimal.ONE : line.getQuantity();
+                if (q.compareTo(BigDecimal.ZERO) <= 0) {
+                    continue;
+                }
+                OrderProductSummaryCatalog.Channel channel = OrderProductSummaryCatalog.detectChannel(line);
+                String raw = line.getProductName() == null ? "" : line.getProductName().trim();
+                String mapped = standardNames == null ? "" : standardNames.getOrDefault(raw, "");
+                String name = mapped == null || mapped.isBlank()
+                        ? (raw.isBlank() ? "未命名商品" : raw)
+                        : mapped.trim();
+                byDisplay.put(name, byDisplay.getOrDefault(name, Qty.zero()).add(channel, q));
+            }
+        }
+        List<Row> rows = new ArrayList<>();
+        Qty total = Qty.zero();
+        OrderProductSummaryCatalog.Band[] bands = {
+                OrderProductSummaryCatalog.Band.BLUE,
+                OrderProductSummaryCatalog.Band.ORANGE,
+                OrderProductSummaryCatalog.Band.GREEN,
+                OrderProductSummaryCatalog.Band.RED
+        };
+        int i = 0;
+        for (Map.Entry<String, Qty> e : byDisplay.entrySet()) {
+            OrderProductSummaryCatalog.Band band = bands[i % bands.length];
+            boolean nanjiang = e.getKey().contains("南疆");
+            rows.add(new Row(e.getKey(), band, nanjiang, e.getValue(), false));
+            total = addQty(total, e.getValue());
+            i++;
+        }
+        return new OrderProductSummarySheet("小巴依客服部", formatPeriodLabel(bizDate, periodCode),
+                periodSubLabel(periodCode), rows, total);
+    }
+
     private static Qty addQty(Qty a, Qty b) {
         return new Qty(a.systemQty().add(b.systemQty()), a.a4Qty().add(b.a4Qty()), a.ticketQty().add(b.ticketQty()));
     }
@@ -139,10 +184,10 @@ public class OrderProductSummarySheet {
 
     static String periodSubLabel(String periodCode) {
         String p = periodCode == null ? "" : periodCode.trim().toUpperCase();
-        if ("A".equals(p)) {
+        if ("B".equals(p)) {
             return "下午";
         }
-        if ("B".equals(p)) {
+        if ("A".equals(p)) {
             return "上午";
         }
         if ("DAY".equals(p) || "全日".equals(p) || "全天".equals(p) || p.isEmpty()) {

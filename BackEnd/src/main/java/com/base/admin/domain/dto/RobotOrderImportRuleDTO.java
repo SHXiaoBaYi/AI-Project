@@ -32,4 +32,7 @@ public class RobotOrderImportRuleDTO {
 
     @Schema(description = "排序")
     private Integer sortOrder;
+
+    @Schema(description = "本规则的导单结果提示，空则用默认文案")
+    private String resultHint;
 }

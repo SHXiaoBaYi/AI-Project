@@ -204,7 +204,7 @@ public class OrderInboxService {
 
     /** 当前时刻所在时段内已记录的订单。不在任何时段内时 range 为 null、正文为空。 */
     public PeriodLoad loadCurrentPeriodTexts(String conversationId) {
-        OrderShipPeriod.Range range = OrderShipPeriod.current(LocalDateTime.now(), listPeriods());
+        OrderShipPeriod.Range range = OrderShipPeriod.current(LocalDateTime.now(), listPeriods(conversationId));
         if (range == null) {
             return new PeriodLoad(List.of(), null);
         }
@@ -216,12 +216,19 @@ public class OrderInboxService {
      * 发货单单聊与下单群时段导出共用。
      */
     public PeriodLoad loadPreviousPeriodTexts(String conversationId) {
-        OrderShipPeriod.Range range = OrderShipPeriod.previous(LocalDateTime.now(), listPeriods());
+        OrderShipPeriod.Range range = OrderShipPeriod.previous(LocalDateTime.now(), listPeriods(conversationId));
         return loadRange(conversationId, range);
     }
 
-    private List<com.base.admin.domain.vo.RobotOrderTradePeriodVO> listPeriods() {
-        return orderImportConfigService == null ? List.of() : orderImportConfigService.listPeriods();
+    private List<com.base.admin.domain.vo.RobotOrderTradePeriodVO> listPeriods(String conversationId) {
+        if (orderImportConfigService == null) {
+            return List.of();
+        }
+        Long ruleId = orderImportConfigService.matchRuleId(conversationId);
+        if (ruleId == null) {
+            return orderImportConfigService.listPeriods();
+        }
+        return orderImportConfigService.listPeriods(ruleId);
     }
 
     private PeriodLoad loadRange(String conversationId, OrderShipPeriod.Range range) {
@@ -272,7 +279,7 @@ public class OrderInboxService {
     }
 
     /**
-     * 业务日汇总：D 14:00（含）～ D+1 14:00（不含）= A 下午 + B 上午。
+     * 业务日汇总：D 14:00（含）～ D+1 14:00（不含）= B 下午 + A 上午。
      */
     public DayLoad loadDayTexts(String conversationId, LocalDate businessDay) {
         OrderShipPeriod.Range range = OrderShipPeriod.businessDayRange(

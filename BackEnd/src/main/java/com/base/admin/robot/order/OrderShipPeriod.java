@@ -15,7 +15,7 @@ import java.util.List;
  * 配置时间段。手动出表先取 {@link #current}，没有订单再取 {@link #previous}。
  * 时段调度仍只用上一段。时段结束时刻不含在本段内，23:59 含在该段内。
  * <p>
- * 业务日（一天汇总）：D 14:00（含）～ D+1 14:00（不含）= A 下午（14:00–20:00）+ B 上午（20:00–次日14:00）。
+ * 业务日（一天汇总）：D 14:00（含）～ D+1 14:00（不含）= B 下午（14:00–20:00）+ A 上午（20:00–次日14:00）。
  */
 public final class OrderShipPeriod {
 
@@ -115,8 +115,8 @@ public final class OrderShipPeriod {
             }
         }
         if (slots.isEmpty()) {
-            slots.add(new Slot("A", LocalTime.of(14, 0), LocalTime.of(20, 0)));
-            slots.add(new Slot("B", LocalTime.of(20, 0), LocalTime.of(14, 0)));
+            slots.add(new Slot("B", LocalTime.of(14, 0), LocalTime.of(20, 0)));
+            slots.add(new Slot("A", LocalTime.of(20, 0), LocalTime.of(14, 0)));
         }
         slots.sort(Comparator.comparing(Slot::start));
         return slots;

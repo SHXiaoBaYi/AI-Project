@@ -18,7 +18,7 @@ import java.util.Map;
 /**
  * A/B 时段边界任务：
  * 1）发货单机器人：上一段<strong>单聊</strong>订单 → 推给对应员工；
- * 2）下单群：上一段收集订单 → 仅回群推送 ERP 导入文件（群内唯一主动回复；不推指定人）。
+ * 2）下单群：按该规则自己的时间段，上一段到点后回群推送下载ERP、报单、审单。
  * <p>
  * 用 DB 水位认领 fire_key，错过整点分钟后在本段内仍可补跑；发文件失败不标 SENT，可重试。
  */
@@ -41,31 +41,53 @@ public class OrderPeriodExportScheduler {
             zone = "${robot.order-import.daily-zone:Asia/Shanghai}")
     public void tickPeriodEdges() {
         LocalDateTime now = LocalDateTime.now(ZONE);
-        OrderShipPeriod.Range previous = OrderShipPeriod.previous(now, configService.listPeriods());
-        LocalDateTime edgeAt = previous.endExclusive();
-        if (now.isBefore(edgeAt)) {
-            return;
+        List<RobotOrderImportRuleVO> rules = configService.listRules();
+        Long shipRuleId = null;
+        for (RobotOrderImportRuleVO rule : rules) {
+            if (rule.getEnabled() == null || rule.getEnabled() != 1 || rule.getId() == null) {
+                continue;
+            }
+            if (shipRuleId == null) {
+                shipRuleId = rule.getId();
+            }
+            if (rule.getUnifyChangeEnabled() == null || rule.getUnifyChangeEnabled() != 1) {
+                continue;
+            }
+            fireGroupRule(now, rule);
         }
-        String fireKey = FIRE.format(edgeAt);
-        if (!tryClaimFire(fireKey, previous)) {
-            // 已认领过：仍尝试未 SENT 的失败重试（不重复认领）
-            retryPending(previous);
-            return;
+        if (shipRuleId != null) {
+            fireShip(now, configService.listPeriods(shipRuleId));
         }
-        String bizDate = previous.start().toLocalDate().format(DAY);
-        String periodCode = previous.code();
-        log.info("order period export fire key={} period={} {} ~ {}",
-                fireKey, periodCode, previous.start(), previous.endExclusive());
-        runShipExports(previous, bizDate, periodCode);
-        runGroupErpExports(bizDate, periodCode);
     }
 
-    /** 同一时段内对未 SENT 的目标重试推送（发文件失败后）。 */
-    private void retryPending(OrderShipPeriod.Range previous) {
+    private void fireGroupRule(LocalDateTime now, RobotOrderImportRuleVO rule) {
+        OrderShipPeriod.Range previous = OrderShipPeriod.previous(now, configService.listPeriods(rule.getId()));
+        if (now.isBefore(previous.endExclusive())) {
+            return;
+        }
+        String fireKey = "R" + rule.getId() + "|" + FIRE.format(previous.endExclusive());
+        if (!tryClaimFire(fireKey, previous)) {
+            runGroupErpExports(rule);
+            return;
+        }
+        log.info("order period export fire key={} rule={} period={} {} ~ {}",
+                fireKey, rule.getId(), previous.code(), previous.start(), previous.endExclusive());
+        runGroupErpExports(rule);
+    }
+
+    private void fireShip(LocalDateTime now, List<com.base.admin.domain.vo.RobotOrderTradePeriodVO> periods) {
+        OrderShipPeriod.Range previous = OrderShipPeriod.previous(now, periods);
+        if (now.isBefore(previous.endExclusive())) {
+            return;
+        }
+        String fireKey = "SHIP|" + FIRE.format(previous.endExclusive());
         String bizDate = previous.start().toLocalDate().format(DAY);
         String periodCode = previous.code();
+        if (!tryClaimFire(fireKey, previous)) {
+            runShipExports(previous, bizDate, periodCode);
+            return;
+        }
         runShipExports(previous, bizDate, periodCode);
-        runGroupErpExports(bizDate, periodCode);
     }
 
     /**
@@ -147,46 +169,50 @@ public class OrderPeriodExportScheduler {
         }
     }
 
-    private void runGroupErpExports(String bizDate, String periodCode) {
-        List<RobotOrderImportRuleVO> rules = configService.listRules();
-        for (RobotOrderImportRuleVO rule : rules) {
-            if (rule.getEnabled() == null || rule.getEnabled() != 1) {
+    private void runGroupErpExports(RobotOrderImportRuleVO rule) {
+        String keyword = rule.getGroupTitleKeyword();
+        List<Map<String, Object>> groups = configService.listMatchedGroups(keyword);
+        for (Map<String, Object> g : groups) {
+            String cid = str(g.get("open_conversation_id"));
+            if (!StringUtils.hasText(cid)) {
                 continue;
             }
-            if (rule.getUnifyChangeEnabled() == null || rule.getUnifyChangeEnabled() != 1) {
+            if (!rule.getId().equals(configService.matchRuleId(cid))) {
                 continue;
             }
-            String keyword = rule.getGroupTitleKeyword();
-            List<Map<String, Object>> groups = configService.listMatchedGroups(keyword);
-            for (Map<String, Object> g : groups) {
-                String cid = str(g.get("open_conversation_id"));
-                if (!StringUtils.hasText(cid)) {
-                    continue;
-                }
-                if (structuredStoreService.artifactAlreadySent("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode)) {
-                    continue;
-                }
-                try {
-                    String result = orderImportRobotHandler.exportGroupWindowSilent(cid);
-                    if (isEmptyWindow(result)) {
-                        structuredStoreService.saveArtifact("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
-                                "ERP-period-push.marker", "text/plain", new byte[0], cid);
-                        structuredStoreService.markArtifactPushed("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
-                                true, "empty");
-                        continue;
-                    }
-                    boolean ok = isExportSuccess(result);
+            OrderInboxService.PeriodLoad period = orderImportServicePeriod(cid);
+            if (period == null || period.range() == null) {
+                continue;
+            }
+            String bizDate = period.range().start().toLocalDate().format(DAY);
+            String periodCode = period.range().code();
+            if (structuredStoreService.artifactAlreadySent("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode)) {
+                continue;
+            }
+            try {
+                String result = orderImportRobotHandler.exportGroupWindowSilent(cid);
+                if (isEmptyWindow(result)) {
                     structuredStoreService.saveArtifact("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
                             "ERP-period-push.marker", "text/plain", new byte[0], cid);
                     structuredStoreService.markArtifactPushed("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
-                            ok, ok ? "" : nullToEmpty(result));
-                    configService.markRuleRun(rule.getId(),
-                            "period " + periodCode + " cid=" + cid + " result=" + nullToEmpty(result));
-                } catch (Exception ex) {
-                    log.warn("group erp period export failed cid={}: {}", cid, ex.getMessage());
+                            true, "empty");
+                    continue;
                 }
+                boolean ok = isExportSuccess(result);
+                structuredStoreService.saveArtifact("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
+                        "ERP-period-push.marker", "text/plain", new byte[0], cid);
+                structuredStoreService.markArtifactPushed("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
+                        ok, ok ? "" : nullToEmpty(result));
+                configService.markRuleRun(rule.getId(),
+                        "period " + periodCode + " cid=" + cid + " result=" + nullToEmpty(result));
+            } catch (Exception ex) {
+                log.warn("group erp period export failed cid={}: {}", cid, ex.getMessage());
             }
         }
+    }
+
+    private OrderInboxService.PeriodLoad orderImportServicePeriod(String cid) {
+        return orderImportRobotHandler.previousPeriod(cid);
     }
 
     static boolean isEmptyWindow(String result) {

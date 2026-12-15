@@ -175,13 +175,16 @@ export type RobotOrderImportRule = {
   collectTime?: string;
   enabled?: number;
   unifyChangeEnabled?: number;
+  resultHint?: string;
   sortOrder?: number;
   lastRunAt?: string;
   lastRunMsg?: string;
+  periods?: RobotOrderTradePeriod[];
 };
 
 export type RobotOrderTradePeriod = {
   id: number;
+  ruleId?: number;
   periodCode?: string;
   startTime?: string;
   endTime?: string;
@@ -201,6 +204,7 @@ export type RobotOrderTradePeriodSave = {
   endTime: string;
   enabled: number;
   sortOrder?: number;
+  ruleId: number;
 };
 
 export type RobotOrderImportRuleSave = {
@@ -210,6 +214,7 @@ export type RobotOrderImportRuleSave = {
   enabled: number;
   unifyChangeEnabled: number;
   sortOrder?: number;
+  resultHint?: string;
 };
 
 export function getRobotOrderImportConfigApi() {

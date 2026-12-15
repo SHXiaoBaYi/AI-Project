@@ -39,80 +39,165 @@ public class OrderImportConfigService {
 
     public RobotOrderImportSettingsVO getSettings() {
         ensureGlobal();
-        ensureDefaultPeriods();
         ensureDefaultRule();
         RobotOrderImportSettingsVO vo = new RobotOrderImportSettingsVO();
+        List<RobotOrderImportRuleVO> rules = listRules();
         vo.setResultHint(resolveResultHint());
-        vo.setRules(listRules());
-        vo.setPeriods(listPeriods());
+        vo.setRules(rules);
+        List<RobotOrderTradePeriodVO> periods = new ArrayList<>();
+        for (RobotOrderImportRuleVO rule : rules) {
+            if (rule.getPeriods() != null) {
+                periods.addAll(rule.getPeriods());
+            }
+        }
+        vo.setPeriods(periods);
         return vo;
     }
 
+    /** 没有指定规则时，用排序最靠前的启用规则。单测无库时返回空。 */
     public List<RobotOrderTradePeriodVO> listPeriods() {
-        ensureDefaultPeriods();
         try {
-            return jdbc.query("""
-                    SELECT id, period_code, start_time, end_time, enabled, sort_order
-                      FROM robot_order_trade_period
-                     WHERE is_active = 1
-                     ORDER BY sort_order ASC, id ASC
-                    """, (rs, i) -> {
-                RobotOrderTradePeriodVO vo = new RobotOrderTradePeriodVO();
-                vo.setId(rs.getLong("id"));
-                vo.setPeriodCode(rs.getString("period_code"));
-                vo.setStartTime(rs.getString("start_time"));
-                vo.setEndTime(rs.getString("end_time"));
-                vo.setEnabled(rs.getInt("enabled"));
-                vo.setSortOrder(rs.getInt("sort_order"));
-                return vo;
-            });
+            Long ruleId = firstEnabledRuleId();
+            if (ruleId == null) {
+                return new ArrayList<>();
+            }
+            return listPeriods(ruleId);
         } catch (Exception ex) {
             log.debug("load trade periods failed: {}", ex.getMessage());
             return new ArrayList<>();
         }
     }
 
-    /** 无启用时段时写入默认 A/B（14:00–20:00 / 20:00–次日14:00）。 */
-    private void ensureDefaultPeriods() {
+    public List<RobotOrderTradePeriodVO> listPeriods(Long ruleId) {
+        if (ruleId == null) {
+            return new ArrayList<>();
+        }
+        ensureRulePeriods(ruleId);
+        try {
+            return jdbc.query("""
+                    SELECT id, rule_id, period_code, start_time, end_time, enabled, sort_order
+                      FROM robot_order_trade_period
+                     WHERE is_active = 1 AND rule_id = ?
+                     ORDER BY sort_order ASC, id ASC
+                    """, (rs, i) -> mapPeriod(rs), ruleId);
+        } catch (Exception ex) {
+            log.debug("load trade periods failed rule={}: {}", ruleId, ex.getMessage());
+            return new ArrayList<>();
+        }
+    }
+
+    /** 群标题命中关键字最长的启用规则。对不上群时用排序最靠前的启用规则。 */
+    public Long matchRuleId(String conversationId) {
+        try {
+            String title = "";
+            if (StringUtils.hasText(conversationId)) {
+                title = jdbc.query("""
+                        SELECT title FROM robot_group_profile
+                         WHERE open_conversation_id = ? AND is_active = 1
+                        """, rs -> rs.next() ? rs.getString(1) : "", conversationId.trim());
+            }
+            Long bestId = null;
+            int bestLen = -1;
+            for (RobotOrderImportRuleVO rule : listRules()) {
+                if (rule.getEnabled() == null || rule.getEnabled() != 1 || rule.getId() == null) {
+                    continue;
+                }
+                String keyword = rule.getGroupTitleKeyword() == null ? "" : rule.getGroupTitleKeyword().trim();
+                if (!StringUtils.hasText(title) || !StringUtils.hasText(keyword) || !title.contains(keyword)) {
+                    continue;
+                }
+                if (keyword.length() > bestLen) {
+                    bestLen = keyword.length();
+                    bestId = rule.getId();
+                }
+            }
+            return bestId != null ? bestId : firstEnabledRuleId();
+        } catch (Exception ex) {
+            log.debug("match order rule failed: {}", ex.getMessage());
+            return null;
+        }
+    }
+
+    /** 本群命中规则的导单结果提示。规则没写时用全局默认。 */
+    public String resolveResultHint(String conversationId) {
+        Long ruleId = matchRuleId(conversationId);
+        if (ruleId == null) {
+            return resolveResultHint();
+        }
+        try {
+            String hint = jdbc.query("""
+                    SELECT result_hint FROM robot_order_import_rule
+                     WHERE id = ? AND is_active = 1
+                    """, rs -> rs.next() ? rs.getString(1) : null, ruleId);
+            if (StringUtils.hasText(hint)) {
+                return hint.trim();
+            }
+        } catch (Exception ex) {
+            log.debug("load rule hint failed: {}", ex.getMessage());
+        }
+        return resolveResultHint();
+    }
+
+    private static RobotOrderTradePeriodVO mapPeriod(java.sql.ResultSet rs) throws java.sql.SQLException {
+        RobotOrderTradePeriodVO vo = new RobotOrderTradePeriodVO();
+        vo.setId(rs.getLong("id"));
+        vo.setRuleId(rs.getLong("rule_id"));
+        vo.setPeriodCode(rs.getString("period_code"));
+        vo.setStartTime(rs.getString("start_time"));
+        vo.setEndTime(rs.getString("end_time"));
+        vo.setEnabled(rs.getInt("enabled"));
+        vo.setSortOrder(rs.getInt("sort_order"));
+        return vo;
+    }
+
+    /** 该规则还没有时间段时写入默认 B/A（14:00–20:00 / 20:00–次日14:00）。 */
+    private void ensureRulePeriods(Long ruleId) {
+        if (ruleId == null) {
+            return;
+        }
         try {
             Integer cnt = jdbc.queryForObject(
-                    "SELECT COUNT(1) FROM robot_order_trade_period WHERE is_active = 1", Integer.class);
+                    "SELECT COUNT(1) FROM robot_order_trade_period WHERE is_active = 1 AND rule_id = ?",
+                    Integer.class, ruleId);
             if (cnt != null && cnt > 0) {
                 return;
             }
             jdbc.update("""
                     INSERT INTO robot_order_trade_period
-                      (period_code, start_time, end_time, enabled, sort_order, create_by, update_by, is_active)
+                      (rule_id, period_code, start_time, end_time, enabled, sort_order, create_by, update_by, is_active)
                     VALUES
-                      ('A', '14:00', '20:00', 1, 10, 'system', 'system', 1),
-                      ('B', '20:00', '14:00', 1, 20, 'system', 'system', 1)
-                    """);
+                      (?, 'B', '14:00', '20:00', 1, 10, 'system', 'system', 1),
+                      (?, 'A', '20:00', '14:00', 1, 20, 'system', 'system', 1)
+                    """, ruleId, ruleId);
         } catch (Exception ex) {
-            log.debug("ensure default trade periods skipped: {}", ex.getMessage());
+            log.debug("ensure rule trade periods skipped: {}", ex.getMessage());
         }
     }
 
     public Long createPeriod(RobotOrderTradePeriodDTO dto) {
+        requireRule(dto.getRuleId());
         String code = normalizePeriodCode(dto.getPeriodCode());
+        assertPeriodCodeFree(dto.getRuleId(), code, null);
         String start = normalizeTime(dto.getStartTime());
         String end = normalizeTime(dto.getEndTime());
         assertPeriodRange(start, end);
-        int sort = dto.getSortOrder() == null ? nextPeriodSort() : dto.getSortOrder();
+        int sort = dto.getSortOrder() == null ? nextPeriodSort(dto.getRuleId()) : dto.getSortOrder();
         KeyHolder keys = new GeneratedKeyHolder();
         jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement("""
                     INSERT INTO robot_order_trade_period
-                      (period_code, start_time, end_time, enabled, sort_order, create_by, update_by, is_active)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                      (rule_id, period_code, start_time, end_time, enabled, sort_order, create_by, update_by, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
                     """, Statement.RETURN_GENERATED_KEYS);
-            ps.setString(1, code);
-            ps.setString(2, start);
-            ps.setString(3, end);
-            ps.setInt(4, onOff(dto.getEnabled()));
-            ps.setInt(5, sort);
+            ps.setLong(1, dto.getRuleId());
+            ps.setString(2, code);
+            ps.setString(3, start);
+            ps.setString(4, end);
+            ps.setInt(5, onOff(dto.getEnabled()));
+            ps.setInt(6, sort);
             String user = currentUser();
-            ps.setString(6, user);
             ps.setString(7, user);
+            ps.setString(8, user);
             return ps;
         }, keys);
         Number id = keys.getKey();
@@ -120,8 +205,9 @@ public class OrderImportConfigService {
     }
 
     public void updatePeriod(Long id, RobotOrderTradePeriodDTO dto) {
-        requirePeriod(id);
+        Long ruleId = requirePeriod(id);
         String code = normalizePeriodCode(dto.getPeriodCode());
+        assertPeriodCodeFree(ruleId, code, id);
         String start = normalizeTime(dto.getStartTime());
         String end = normalizeTime(dto.getEndTime());
         assertPeriodRange(start, end);
@@ -134,11 +220,11 @@ public class OrderImportConfigService {
     }
 
     public void deletePeriod(Long id) {
-        requirePeriod(id);
+        Long ruleId = requirePeriod(id);
         Integer left = jdbc.queryForObject("""
                 SELECT COUNT(1) FROM robot_order_trade_period
-                 WHERE is_active = 1 AND id <> ?
-                """, Integer.class, id);
+                 WHERE is_active = 1 AND rule_id = ? AND id <> ?
+                """, Integer.class, ruleId, id);
         if (left == null || left == 0) {
             throw new BusinessException("至少保留一个交易单号时间段");
         }
@@ -149,19 +235,30 @@ public class OrderImportConfigService {
                 """, currentUser(), id);
     }
 
-    private void requirePeriod(Long id) {
-        Integer n = jdbc.queryForObject("""
-                SELECT COUNT(1) FROM robot_order_trade_period WHERE id = ? AND is_active = 1
-                """, Integer.class, id);
-        if (n == null || n == 0) {
+    private Long requirePeriod(Long id) {
+        Long ruleId = jdbc.query("""
+                SELECT rule_id FROM robot_order_trade_period WHERE id = ? AND is_active = 1
+                """, rs -> rs.next() ? rs.getLong(1) : null, id);
+        if (ruleId == null || ruleId == 0) {
             throw new BusinessException("时间段不存在");
+        }
+        return ruleId;
+    }
+
+    private void assertPeriodCodeFree(Long ruleId, String code, Long exceptId) {
+        Integer n = jdbc.queryForObject("""
+                SELECT COUNT(1) FROM robot_order_trade_period
+                 WHERE is_active = 1 AND rule_id = ? AND period_code = ? AND id <> ?
+                """, Integer.class, ruleId, code, exceptId == null ? -1L : exceptId);
+        if (n != null && n > 0) {
+            throw new BusinessException("这个规则里已经有时间段 " + code);
         }
     }
 
-    private int nextPeriodSort() {
+    private int nextPeriodSort(Long ruleId) {
         Integer max = jdbc.queryForObject(
-                "SELECT COALESCE(MAX(sort_order), 0) FROM robot_order_trade_period WHERE is_active = 1",
-                Integer.class);
+                "SELECT COALESCE(MAX(sort_order), 0) FROM robot_order_trade_period WHERE is_active = 1 AND rule_id = ?",
+                Integer.class, ruleId);
         return (max == null ? 0 : max) + 10;
     }
 
@@ -194,9 +291,9 @@ public class OrderImportConfigService {
 
     public List<RobotOrderImportRuleVO> listRules() {
         ensureDefaultRule();
-        return jdbc.query("""
+        List<RobotOrderImportRuleVO> rules = jdbc.query("""
                 SELECT id, rule_name, group_title_keyword, collect_time, enabled, unify_change_enabled,
-                       sort_order, last_run_at, last_run_msg
+                       result_hint, sort_order, last_run_at, last_run_msg
                   FROM robot_order_import_rule
                  WHERE is_active = 1
                  ORDER BY sort_order ASC, id ASC
@@ -208,12 +305,17 @@ public class OrderImportConfigService {
             vo.setCollectTime(rs.getString("collect_time"));
             vo.setEnabled(rs.getInt("enabled"));
             vo.setUnifyChangeEnabled(rs.getInt("unify_change_enabled"));
+            vo.setResultHint(rs.getString("result_hint") == null ? "" : rs.getString("result_hint"));
             vo.setSortOrder(rs.getInt("sort_order"));
             Timestamp last = rs.getTimestamp("last_run_at");
             vo.setLastRunAt(last == null ? "" : last.toLocalDateTime().format(DT));
             vo.setLastRunMsg(rs.getString("last_run_msg") == null ? "" : rs.getString("last_run_msg"));
             return vo;
         });
+        for (RobotOrderImportRuleVO rule : rules) {
+            rule.setPeriods(listPeriods(rule.getId()));
+        }
+        return rules;
     }
 
     public Long createRule(RobotOrderImportRuleDTO dto) {
@@ -230,22 +332,25 @@ public class OrderImportConfigService {
             PreparedStatement ps = con.prepareStatement("""
                     INSERT INTO robot_order_import_rule
                       (rule_name, group_title_keyword, collect_time, enabled, unify_change_enabled,
-                       sort_order, create_by, update_by, is_active)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                       result_hint, sort_order, create_by, update_by, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                     """, Statement.RETURN_GENERATED_KEYS);
             ps.setString(1, finalName);
             ps.setString(2, keyword);
             ps.setString(3, time);
             ps.setInt(4, onOff(dto.getEnabled()));
             ps.setInt(5, onOff(dto.getUnifyChangeEnabled()));
-            ps.setInt(6, sort);
+            ps.setString(6, hintOf(dto));
+            ps.setInt(7, sort);
             String user = currentUser();
-            ps.setString(7, user);
             ps.setString(8, user);
+            ps.setString(9, user);
             return ps;
         }, keys);
         Number id = keys.getKey();
-        return id == null ? null : id.longValue();
+        Long ruleId = id == null ? null : id.longValue();
+        ensureRulePeriods(ruleId);
+        return ruleId;
     }
 
     public void updateRule(Long id, RobotOrderImportRuleDTO dto) {
@@ -260,10 +365,10 @@ public class OrderImportConfigService {
         jdbc.update("""
                 UPDATE robot_order_import_rule
                    SET rule_name = ?, group_title_keyword = ?, collect_time = ?,
-                       enabled = ?, unify_change_enabled = ?, sort_order = ?, update_by = ?
+                       enabled = ?, unify_change_enabled = ?, result_hint = ?, sort_order = ?, update_by = ?
                  WHERE id = ? AND is_active = 1
                 """, name, keyword, time, onOff(dto.getEnabled()), onOff(dto.getUnifyChangeEnabled()),
-                sort, currentUser(), id);
+                hintOf(dto), sort, currentUser(), id);
     }
 
     public void deleteRule(Long id) {
@@ -279,6 +384,11 @@ public class OrderImportConfigService {
                 UPDATE robot_order_import_rule
                    SET is_active = 0, update_by = ?
                  WHERE id = ? AND is_active = 1
+                """, currentUser(), id);
+        jdbc.update("""
+                UPDATE robot_order_trade_period
+                   SET is_active = 0, update_by = ?
+                 WHERE rule_id = ? AND is_active = 1
                 """, currentUser(), id);
     }
 
@@ -442,9 +552,10 @@ public class OrderImportConfigService {
         jdbc.update("""
                 INSERT INTO robot_order_import_rule
                   (rule_name, group_title_keyword, collect_time, enabled, unify_change_enabled,
-                   sort_order, create_by, update_by, is_active)
-                VALUES (?, ?, ?, ?, ?, 10, 'system', 'system', 1)
-                """, OrderImportConfigDefaults.DEFAULT_RULE_NAME, keyword, time, enabled, unify);
+                   result_hint, sort_order, create_by, update_by, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, 10, 'system', 'system', 1)
+                """, OrderImportConfigDefaults.DEFAULT_RULE_NAME, keyword, time, enabled, unify,
+                OrderImportConfigDefaults.RESULT_HINT);
     }
 
     private int nextSort() {
@@ -452,6 +563,26 @@ public class OrderImportConfigService {
                 "SELECT COALESCE(MAX(sort_order), 0) FROM robot_order_import_rule WHERE is_active = 1",
                 Integer.class);
         return (max == null ? 0 : max) + 10;
+    }
+
+    private Long firstEnabledRuleId() {
+        return jdbc.query("""
+                SELECT id FROM robot_order_import_rule
+                 WHERE is_active = 1 AND enabled = 1
+                 ORDER BY sort_order ASC, id ASC
+                 LIMIT 1
+                """, rs -> rs.next() ? rs.getLong(1) : null);
+    }
+
+    private static String hintOf(RobotOrderImportRuleDTO dto) {
+        String hint = dto == null || dto.getResultHint() == null ? "" : dto.getResultHint().trim();
+        if (!StringUtils.hasText(hint)) {
+            hint = OrderImportConfigDefaults.RESULT_HINT;
+        }
+        if (hint.length() > 1000) {
+            hint = hint.substring(0, 1000);
+        }
+        return hint;
     }
 
     private static String normalizeKeyword(String raw) {

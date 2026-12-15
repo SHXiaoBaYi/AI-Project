@@ -92,6 +92,16 @@ public class RobotIntentRouter {
         if (isAddMonitor(lower) || (URL.matcher(t).find() && lower.contains("监控"))) {
             return enabledOrFallback(RobotProductRules.INTENT_LINK_ADD, 0.92, "start");
         }
+        String orderWake = com.base.admin.robot.order.OrderErpAssistRobotHandler.groupWakeAction(t);
+        if ("download".equals(orderWake)) {
+            return enabledOrFallback(RobotProductRules.INTENT_ORDER_ERP_DOWNLOAD, 0.97, "start");
+        }
+        if ("snapshot".equals(orderWake)) {
+            return enabledOrFallback(RobotProductRules.INTENT_ORDER_ERP_SNAPSHOT, 0.97, "start");
+        }
+        if ("product".equals(orderWake)) {
+            return enabledOrFallback(RobotProductRules.INTENT_ORDER_ERP_PRODUCT_SNAPSHOT, 0.97, "start");
+        }
 
         // 完整对话记忆：短续聊句沿用上一意图（如闲忙「改成下午」）
         String lastIntent = lastUserIntent(session);

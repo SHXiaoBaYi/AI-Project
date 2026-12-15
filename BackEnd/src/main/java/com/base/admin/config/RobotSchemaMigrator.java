@@ -346,11 +346,79 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                   PRIMARY KEY (fire_key)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导单 A/B 时段边界水位（补跑/防重）'
                 """);
+        ensureColumn("robot_order_import_rule", "result_hint", """
+                ALTER TABLE robot_order_import_rule
+                  ADD COLUMN result_hint VARCHAR(1000) NOT NULL DEFAULT '' COMMENT '本规则导单结果提示' AFTER unify_change_enabled
+                """);
+        ensureColumn("robot_order_trade_period", "rule_id", """
+                ALTER TABLE robot_order_trade_period
+                  ADD COLUMN rule_id BIGINT NOT NULL DEFAULT 0 COMMENT '所属下单群规则，0 表示尚未挂到规则' AFTER id
+                """);
+        try {
+            jdbc.execute("""
+                    ALTER TABLE robot_order_period_fire
+                      MODIFY fire_key VARCHAR(64) NOT NULL COMMENT '规则或发货单 + 上一段结束时刻'
+                    """);
+        } catch (Exception ex) {
+            log.debug("widen period fire key skipped: {}", ex.getMessage());
+        }
         createOrderAgentHubTables();
         seedOrderImportConfig();
         seedTradePeriods();
         seedRobotAgents();
         refreshOrderHintWording();
+        bindOrderConfigPerRule();
+    }
+
+    /** 把全局提示和时间段复制到每条下单群规则上，之后各规则各自维护。 */
+    private void bindOrderConfigPerRule() {
+        try {
+            jdbc.update("""
+                    UPDATE robot_order_import_rule r
+                      JOIN robot_order_import_config c ON c.id = 1
+                       SET r.result_hint = c.result_hint
+                     WHERE r.is_active = 1 AND (r.result_hint IS NULL OR r.result_hint = '')
+                    """);
+            jdbc.update("""
+                    INSERT INTO robot_order_trade_period
+                      (rule_id, period_code, start_time, end_time, enabled, sort_order, create_by, update_by, is_active)
+                    SELECT r.id, p.period_code, p.start_time, p.end_time, p.enabled, p.sort_order,
+                           'system', 'system', 1
+                      FROM robot_order_import_rule r
+                      JOIN robot_order_trade_period p
+                        ON p.is_active = 1 AND p.rule_id = 0
+                     WHERE r.is_active = 1
+                       AND NOT EXISTS (
+                           SELECT 1 FROM robot_order_trade_period x
+                            WHERE x.rule_id = r.id AND x.is_active = 1
+                       )
+                    """);
+            jdbc.update("""
+                    UPDATE robot_order_trade_period
+                       SET is_active = 0, update_by = 'system'
+                     WHERE rule_id = 0 AND is_active = 1
+                       AND EXISTS (
+                           SELECT 1 FROM robot_order_trade_period x
+                            WHERE x.rule_id <> 0 AND x.is_active = 1
+                       )
+                    """);
+            jdbc.update("""
+                    UPDATE robot_order_trade_period
+                       SET period_code = 'B'
+                     WHERE is_active = 1 AND period_code = 'A'
+                       AND start_time = '14:00' AND end_time = '20:00'
+                       AND create_by = 'system' AND update_by = 'system'
+                    """);
+            jdbc.update("""
+                    UPDATE robot_order_trade_period
+                       SET period_code = 'A'
+                     WHERE is_active = 1 AND period_code = 'B'
+                       AND start_time = '20:00' AND end_time = '14:00'
+                       AND create_by = 'system' AND update_by = 'system'
+                    """);
+        } catch (Exception ex) {
+            log.warn("bind order config per rule skipped: {}", ex.getMessage());
+        }
     }
 
     /** 导单三机器人结构化中枢表（P0）。 */
@@ -587,8 +655,8 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 INSERT INTO robot_order_trade_period
                   (period_code, start_time, end_time, enabled, sort_order, create_by, update_by, is_active)
                 VALUES
-                  ('A', '14:00', '20:00', 1, 10, 'system', 'system', 1),
-                  ('B', '20:00', '14:00', 1, 20, 'system', 'system', 1)
+                  ('B', '14:00', '20:00', 1, 10, 'system', 'system', 1),
+                  ('A', '20:00', '14:00', 1, 20, 'system', 'system', 1)
                 """);
     }
 
@@ -642,6 +710,7 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                         OR result_hint LIKE '%上次生成成功%'
                         OR result_hint LIKE '%生成导入文件%'
                         OR result_hint LIKE '%每天 16:00%'
+                        OR result_hint LIKE '%请在 ERP 助手单聊%'
                         OR result_hint = ''
                      )
                     """, OrderImportConfigDefaults.RESULT_HINT);
@@ -723,9 +792,9 @@ public class RobotSchemaMigrator implements ApplicationRunner {
         upsertIntent("order.ship.export", "生成发货单", 1, "生成发货单", "orderImportHandler", 0, 1, 15);
         upsertIntent("order.collect.ingest", "下单群收集", 1, "@小灵通 订单", "orderImportHandler", 1, 0, 17);
         upsertIntent("order.collect.change", "下单群改单", 1, "把地址改成", "orderImportHandler", 1, 0, 18);
-        upsertIntent("order.erp.download", "下载ERP导入表", 1, "下载ERP;导出导入表", "orderErpAssistHandler", 0, 1, 19);
-        upsertIntent("order.erp.snapshot", "订单快照", 1, "订单快照", "orderErpAssistHandler", 0, 1, 20);
-        upsertIntent("order.erp.product_snapshot", "产品汇总快照", 1, "产品汇总", "orderErpAssistHandler", 0, 1, 21);
+        upsertIntent("order.erp.download", "下载ERP", 1, "下载ERP;导出导入表", "orderErpAssistHandler", 1, 1, 19);
+        upsertIntent("order.erp.snapshot", "审单", 1, "审单;订单快照", "orderErpAssistHandler", 1, 1, 20);
+        upsertIntent("order.erp.product_snapshot", "报单", 1, "报单;产品汇总;时段报单", "orderErpAssistHandler", 1, 1, 21);
         upsertIntent("order.erp.trace", "查物流轨迹", 1, "查物流;物流轨迹", "orderErpAssistHandler", 0, 1, 22);
         upsertIntent("order.erp.trace_reply", "物流话术", 1, "帮我回客户;物流话术", "orderErpAssistHandler", 0, 1, 23);
         upsertIntent("robot.help", "帮助/菜单", 1, "你能做什么;帮助;菜单", "helpHandler", 1, 1, 1);

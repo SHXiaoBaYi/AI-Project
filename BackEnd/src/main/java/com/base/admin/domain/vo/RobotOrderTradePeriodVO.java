@@ -10,6 +10,9 @@ public class RobotOrderTradePeriodVO {
     @Schema(description = "时间段 ID")
     private Long id;
 
+    @Schema(description = "所属下单群规则 ID")
+    private Long ruleId;
+
     @Schema(description = "时间段代号，如 B")
     private String periodCode;
 

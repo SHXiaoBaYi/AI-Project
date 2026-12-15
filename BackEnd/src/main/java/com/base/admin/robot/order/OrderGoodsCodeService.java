@@ -254,11 +254,25 @@ public class OrderGoodsCodeService {
         if (cached != null && now - cached.loadedAtMs() < 10 * 60_000L && cached.goods() != null) {
             return cached.goods();
         }
+        return loadFreshCatalog();
+    }
+
+    /** 报单用：每次向企得宝拉当前启用商品，不走十分钟缓存。主数据改名后，下一次报单用新名称。 */
+    public List<DebaoPopClient.SysGoods> loadFreshCatalog() {
         DebaoAppService.Stored stored = debaoAppService.requireStored();
         List<DebaoPopClient.SysGoods> goods = debaoPopClient.listEnabledSysGoods(stored);
         List<DebaoPopClient.SysGoods> copy = goods == null ? List.of() : List.copyOf(goods);
-        cache.set(new CachedGoods(now, copy));
+        cache.set(new CachedGoods(System.currentTimeMillis(), copy));
         return copy;
+    }
+
+    /** 命中企得宝商品时返回当前 goodsName；未命中返回空。 */
+    public String standardName(String productName, List<DebaoPopClient.SysGoods> catalog) {
+        MatchResult mr = match(productName, catalog);
+        if (mr.goods() == null || !StringUtils.hasText(mr.goods().goodsName())) {
+            return "";
+        }
+        return mr.goods().goodsName().trim();
     }
 
     record MatchResult(DebaoPopClient.SysGoods goods, String note, boolean ambiguous, int score) {

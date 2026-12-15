@@ -5,7 +5,6 @@ import dayjs, { type Dayjs } from 'dayjs';
 import BaseProTable from '@/components/BaseProTable';
 import ActionButtons from '@/components/Buttons/ActionButtons';
 import PermissionButton from '@/components/Buttons/PermissionButton';
-import { usePermission } from '@/hooks/usePermission';
 import {
   createRobotOrderImportRuleApi,
   createRobotOrderTradePeriodApi,
@@ -15,7 +14,6 @@ import {
   listRobotOrderImportRulesApi,
   lookupRobotDebaoOrderApi,
   purgeRobotOrderTesterDataApi,
-  saveRobotOrderImportHintApi,
   updateRobotOrderImportRuleApi,
   updateRobotOrderTradePeriodApi,
   type RobotOrderDebaoLookup,
@@ -25,7 +23,7 @@ import {
 
 /** 与后端 OrderImportConfigDefaults.RESULT_HINT 对齐；打开页时若库为空会用此初始化展示。 */
 const DEFAULT_HINT =
-  '提示：下单群须 @ 小灵通收录订单/发货单/改单（平时不回复）。A（14:00–20:00）与 B（20:00–次日14:00）到点后，按「上一段 A/B」自动回群推送 ERP 导入表（精品门店；有冷鲜再加冷鲜顺丰）。产品汇总/订单快照/一天汇总不私聊推送，请在 ERP 助手单聊发送「一天汇总」「时段汇总」「订单快照」自取。群内不生成发货单，也不自动写入企得宝。';
+  '提示：下单群须 @ 小灵通收录订单（平时不回复）。本规则的交易单号时间段到点后，按上一段自动回群推送下载ERP、报单、审单。群内不生成发货单，也不自动写入企得宝。';
 
 /** 规则遗留字段占位，实际触发以 A/B 时段为准。 */
 const LEGACY_COLLECT_TIME = '20:00';
@@ -34,9 +32,10 @@ type RuleFormValues = {
   ruleName?: string;
   groupTitleKeyword: string;
   enabled: boolean;
-  /** 是否参与 A/B 时段回群推送 ERP */
+  /** 是否到点回群推送下载ERP、报单、审单 */
   periodPushEnabled: boolean;
   sortOrder?: number;
+  resultHint?: string;
 };
 
 type PeriodFormValues = {
@@ -49,14 +48,10 @@ type PeriodFormValues = {
 
 const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
   const { message, modal } = App.useApp();
-  const { has } = usePermission();
-  const canEdit = has('robot:order-config:edit');
   const actionRef = useRef<ActionType>(null);
-  const [hintForm] = Form.useForm();
   const [ruleForm] = Form.useForm<RuleFormValues>();
   const [periodForm] = Form.useForm<PeriodFormValues>();
   const periodActionRef = useRef<ActionType>(null);
-  const [hintSaving, setHintSaving] = useState(false);
   const [ruleOpen, setRuleOpen] = useState(false);
   const [ruleSaving, setRuleSaving] = useState(false);
   const [editing, setEditing] = useState<RobotOrderImportRule | null>(null);
@@ -64,6 +59,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
   const [periodOpen, setPeriodOpen] = useState(false);
   const [periodSaving, setPeriodSaving] = useState(false);
   const [editingPeriod, setEditingPeriod] = useState<RobotOrderTradePeriod | null>(null);
+  const [periodRule, setPeriodRule] = useState<RobotOrderImportRule | null>(null);
   const [periods, setPeriods] = useState<RobotOrderTradePeriod[]>([]);
   const [purging, setPurging] = useState(false);
   const [probing, setProbing] = useState(false);
@@ -86,7 +82,6 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
 
   const load = async () => {
     const data = await getRobotOrderImportConfigApi();
-    hintForm.setFieldsValue({ resultHint: data?.resultHint || DEFAULT_HINT });
     setRuleCount(data?.rules?.length || 0);
     setPeriods(data?.periods || []);
     actionRef.current?.reload();
@@ -106,6 +101,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
       enabled: true,
       periodPushEnabled: true,
       sortOrder: (ruleCount + 1) * 10,
+      resultHint: DEFAULT_HINT,
     });
     setRuleOpen(true);
   };
@@ -118,6 +114,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
       enabled: row.enabled !== 0,
       periodPushEnabled: row.unifyChangeEnabled !== 0,
       sortOrder: row.sortOrder ?? 0,
+      resultHint: row.resultHint || DEFAULT_HINT,
     });
     setRuleOpen(true);
   };
@@ -131,6 +128,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
       enabled: values.enabled ? 1 : 0,
       unifyChangeEnabled: values.periodPushEnabled ? 1 : 0,
       sortOrder: values.sortOrder,
+      resultHint: values.resultHint?.trim() || DEFAULT_HINT,
     };
     setRuleSaving(true);
     try {
@@ -152,7 +150,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
     {
       title: '操作',
       valueType: 'option',
-      width: 140,
+      width: 200,
       render: (_, row) => (
         <ActionButtons
           items={[
@@ -161,6 +159,15 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
               label: '编辑',
               perm: 'robot:order-config:edit',
               onClick: () => openEdit(row),
+            },
+            {
+              key: 'periods',
+              label: '时间段',
+              perm: 'robot:order-config:edit',
+              onClick: () => {
+                setPeriodRule(row);
+                periodActionRef.current?.reload();
+              },
             },
             {
               key: 'delete',
@@ -187,12 +194,13 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
       render: (_, r) => (r.enabled === 1 ? '是' : '否'),
     },
     {
-      title: '时段推送 ERP',
+      title: '到点推送',
       dataIndex: 'unifyChangeEnabled',
-      width: 120,
+      width: 90,
       search: false,
       render: (_, r) => (r.unifyChangeEnabled === 1 ? '是' : '否'),
     },
+    { title: '导单结果提示', dataIndex: 'resultHint', ellipsis: true, search: false },
     { title: '排序', dataIndex: 'sortOrder', width: 70, search: false },
     { title: '最近执行', dataIndex: 'lastRunAt', width: 170, search: false },
     { title: '执行说明', dataIndex: 'lastRunMsg', ellipsis: true, search: false },
@@ -208,13 +216,10 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
         description={
           <ul className='mb-0 list-disc pl-4 text-sm'>
             <li>
-              出表窗口统一为「上一段 A/B」：A=14:00–20:00（下午），B=20:00–次日14:00（上午）；到点回群只推 ERP 导入表。
+              每条下单群规则有自己的导单结果提示和交易单号时间段。到了该规则的时段结束点，按上一段回群推送下载ERP、报单、审单。
             </li>
             <li>下单群须 @ 小灵通才收录；平时不回复。群内不生成发货单，也不自动写入企得宝。</li>
-            <li>
-              产品汇总 / 订单快照 / 一天汇总<strong>不自动私聊</strong>
-              ：在 ERP 助手单聊发送「一天汇总」「时段汇总」「订单快照」自取。
-            </li>
+            <li>群里 @小灵通 发送「下载ERP」「报单」「审单」仍可随时自取。一天报单按整天汇总。</li>
           </ul>
         }
       />
@@ -300,50 +305,6 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
       </Card>
 
       <Card
-        title='导单结果提示'
-        className='max-w-4xl'
-      >
-        <p className='mb-3 text-sm text-neutral-500'>
-          启动时会按默认文案初始化入库；可在此修改。摘要末尾会附上这段说明。
-        </p>
-        <Form
-          form={hintForm}
-          layout='vertical'
-          disabled={!canEdit}
-        >
-          <Form.Item
-            name='resultHint'
-            label='提示文案'
-            rules={[{ required: true, message: '请填写提示文案' }]}
-          >
-            <Input.TextArea
-              rows={4}
-              maxLength={1000}
-              showCount
-            />
-          </Form.Item>
-        </Form>
-        <PermissionButton
-          perm='robot:order-config:edit'
-          type='primary'
-          loading={hintSaving}
-          onClick={async () => {
-            const v = await hintForm.validateFields();
-            setHintSaving(true);
-            try {
-              await saveRobotOrderImportHintApi(String(v.resultHint).trim() || DEFAULT_HINT);
-              message.success('提示文案已保存');
-              await load();
-            } finally {
-              setHintSaving(false);
-            }
-          }}
-        >
-          保存提示
-        </PermissionButton>
-      </Card>
-
-      <Card
         className='max-w-6xl'
         styles={{ body: { paddingTop: 12 } }}
       >
@@ -352,7 +313,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
           type='info'
           showIcon
           message='下单群匹配规则'
-          description='按「群名包含关键字」匹配已建档群。开启「时段推送 ERP」后，A/B 边界到点会按上一段汇总并回群推送导入表。关闭则该规则命中群不参与时段推送。'
+          description='按「群名包含关键字」匹配已建档群。导单结果提示和时间段都写在这条规则上。开启「到点推送」后，该规则的时段结束时回群推送下载ERP、报单、审单。关闭则命中的群不参与到点推送。'
         />
         <BaseProTable<RobotOrderImportRule>
           actionRef={actionRef}
@@ -379,16 +340,20 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
         />
       </Card>
 
-      <Card
-        className='max-w-6xl'
-        styles={{ body: { paddingTop: 12 } }}
+      <Modal
+        title={`交易单号时间段 · ${periodRule?.ruleName || periodRule?.groupTitleKeyword || ''}`}
+        open={periodRule != null}
+        footer={null}
+        width={760}
+        onCancel={() => setPeriodRule(null)}
+        destroyOnHidden
       >
         <Alert
           className='mb-3'
           type='info'
           showIcon
-          message='交易单号时间段（A/B）'
-          description='单号形如 kfb2026-12-11A-001。默认 A=14:00–20:00、B=20:00–次日14:00（跨天结束写 14:00）。业务日一天汇总 = 当日 A 下午 + B 上午（D 14:00～次日 14:00）。首次打开若库中无时段，后端会自动写入默认 A/B。'
+          message='只作用于这条下单群规则'
+          description='单号形如 kfb2026-12-11B-001。默认 B=14:00–20:00、A=20:00–次日14:00（跨天结束写 14:00）。到点按这里的结束时刻回群推送。'
         />
         <BaseProTable<RobotOrderTradePeriod>
           actionRef={periodActionRef}
@@ -425,6 +390,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
                       onClick: async () => {
                         await deleteRobotOrderTradePeriodApi(row.id);
                         message.success('时间段已删除');
+                        periodActionRef.current?.reload();
                         await load();
                       },
                     },
@@ -454,9 +420,9 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
               onClick={() => {
                 setEditingPeriod(null);
                 periodForm.setFieldsValue({
-                  periodCode: periods.some((p) => p.periodCode === 'A') ? 'B' : 'A',
-                  startTime: dayjs(periods.some((p) => p.periodCode === 'A') ? '20:00' : '14:00', 'HH:mm'),
-                  endTime: dayjs(periods.some((p) => p.periodCode === 'A') ? '14:00' : '20:00', 'HH:mm'),
+                  periodCode: periods.some((p) => p.periodCode === 'B') ? 'A' : 'B',
+                  startTime: dayjs(periods.some((p) => p.periodCode === 'B') ? '20:00' : '14:00', 'HH:mm'),
+                  endTime: dayjs(periods.some((p) => p.periodCode === 'B') ? '14:00' : '20:00', 'HH:mm'),
                   enabled: true,
                   sortOrder: (periods.length + 1) * 10,
                 });
@@ -467,14 +433,15 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
             </PermissionButton>,
           ]}
           request={async () => {
-            const data = await getRobotOrderImportConfigApi();
-            const list = data?.periods || [];
+            const rules = (await listRobotOrderImportRulesApi()) || [];
+            const current = rules.find((rule) => rule.id === periodRule?.id);
+            const list = current?.periods || [];
             setPeriods(list);
             return { data: list, success: true, total: list.length };
           }}
           pagination={false}
         />
-      </Card>
+      </Modal>
 
       <Modal
         title={editing ? '编辑下单群规则' : '新增下单群规则'}
@@ -521,13 +488,25 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
           </Form.Item>
           <Form.Item
             name='periodPushEnabled'
-            label='参与时段 ERP 推送'
+            label='到点推送'
             valuePropName='checked'
-            extra='开启后，A/B 边界到点按上一段汇总并回群推 ERP 导入表'
+            extra='开启后，本规则的时间段结束时按上一段回群推送下载ERP、报单、审单'
           >
             <Switch
               checkedChildren='开'
               unCheckedChildren='关'
+            />
+          </Form.Item>
+          <Form.Item
+            name='resultHint'
+            label='导单结果提示'
+            rules={[{ required: true, message: '请填写提示文案' }]}
+            extra='到点推送文件后，这段话发回命中的下单群'
+          >
+            <Input.TextArea
+              rows={4}
+              maxLength={1000}
+              showCount
             />
           </Form.Item>
           <Form.Item
@@ -556,6 +535,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
             endTime: values.endTime.format('HH:mm'),
             enabled: values.enabled ? 1 : 0,
             sortOrder: values.sortOrder,
+            ruleId: periodRule?.id || editingPeriod?.ruleId || 0,
           };
           setPeriodSaving(true);
           try {
@@ -567,6 +547,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
               message.success('时间段已新增');
             }
             setPeriodOpen(false);
+            periodActionRef.current?.reload();
             await load();
           } finally {
             setPeriodSaving(false);
