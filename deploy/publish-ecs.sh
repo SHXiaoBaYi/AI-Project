@@ -134,6 +134,33 @@ echo "==> 上传后端 jar（先传 .tmp 再原子替换）"
 scp_file "$JAR" "$REMOTE:$ECS_DIR/base-admin-1.0.0.jar.tmp"
 ssh_run "mv -f '$ECS_DIR/base-admin-1.0.0.jar.tmp' '$ECS_DIR/base-admin-1.0.0.jar'"
 
+# driver-bundle 已不进 jar。服务器只需要与本机架构匹配的那一个 Node，哈希相同则不再传。
+PW_ROOT="$ROOT/BackEnd/target/playwright-node/driver"
+ARCH="$(ssh_run "uname -m" | tr -d '[:space:]')"
+case "$ARCH" in
+  aarch64|arm64) PW_NODE="$PW_ROOT/linux-arm64/node" ;;
+  *) PW_NODE="$PW_ROOT/linux/node" ;;
+esac
+if [[ ! -f "$PW_NODE" ]]; then
+  echo "缺少 Playwright Linux Node: $PW_NODE （请先 mvn package）" >&2
+  exit 1
+fi
+LOCAL_PW_SHA="$(sha256sum "$PW_NODE" | awk '{print $1}')"
+REMOTE_PW_SHA="$(ssh_run "sha256sum '$ECS_DIR/playwright/node' 2>/dev/null || true" | awk '{print $1}')"
+if [[ "$LOCAL_PW_SHA" == "$REMOTE_PW_SHA" && -n "$LOCAL_PW_SHA" ]]; then
+  echo "==> Playwright Node 未变化（$ARCH），跳过上传"
+else
+  echo "==> 上传 Playwright Node（$ARCH，gzip，仅版本变化时）"
+  ssh_run "mkdir -p '$ECS_DIR/playwright'"
+  if [[ -n "${SSHPASS:-}" ]] && command -v sshpass >/dev/null 2>&1 && [[ -z "${ECS_IDENTITY:-}" ]]; then
+    gzip -c "$PW_NODE" | sshpass -e ssh "${SSH_OPTS[@]}" "$REMOTE" \
+      "gzip -dc > '$ECS_DIR/playwright/node.tmp' && mv -f '$ECS_DIR/playwright/node.tmp' '$ECS_DIR/playwright/node' && chmod 755 '$ECS_DIR/playwright/node'"
+  else
+    gzip -c "$PW_NODE" | ssh "${SSH_OPTS[@]}" "$REMOTE" \
+      "gzip -dc > '$ECS_DIR/playwright/node.tmp' && mv -f '$ECS_DIR/playwright/node.tmp' '$ECS_DIR/playwright/node' && chmod 755 '$ECS_DIR/playwright/node'"
+  fi
+fi
+
 echo "==> 上传 nginx / systemd"
 scp_file "$NGINX_SRC" "$REMOTE:/etc/nginx/conf.d/xby-admin.conf"
 scp_file "$UNIT_SRC" "$REMOTE:/etc/systemd/system/xby-admin.service"

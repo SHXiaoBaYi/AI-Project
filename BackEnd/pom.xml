@@ -107,7 +107,8 @@
             <version>1.3.7</version>
         </dependency>
 
-        <!-- GEO 自动监测浏览器采集：驱动 C 端网页版，拿真实分享链接/整页截图/思考过程/引用信源 -->
+        <!-- 小红书链接监控、GEO 浏览器采集。driver-bundle 是五平台 Node（约 195MB），
+             不打进发布 jar；Linux Node 由 package 解到 target/playwright-node，ECS 只装一次。 -->
         <dependency>
             <groupId>com.microsoft.playwright</groupId>
             <artifactId>playwright</artifactId>
@@ -143,6 +144,30 @@
     <build>
         <plugins>
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>extract-playwright-linux-node</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>unpack</goal>
+                        </goals>
+                        <configuration>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>com.microsoft.playwright</groupId>
+                                    <artifactId>driver-bundle</artifactId>
+                                    <version>${playwright.version}</version>
+                                    <includes>driver/linux/node,driver/linux-arm64/node</includes>
+                                    <outputDirectory>${project.build.directory}/playwright-node</outputDirectory>
+                                </artifactItem>
+                            </artifactItems>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
@@ -150,6 +175,10 @@
                         <exclude>
                             <groupId>org.projectlombok</groupId>
                             <artifactId>lombok</artifactId>
+                        </exclude>
+                        <exclude>
+                            <groupId>com.microsoft.playwright</groupId>
+                            <artifactId>driver-bundle</artifactId>
                         </exclude>
                     </excludes>
                 </configuration>
