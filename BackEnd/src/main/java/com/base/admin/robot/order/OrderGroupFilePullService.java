@@ -258,11 +258,15 @@ public class OrderGroupFilePullService {
         Set<String> ids = new LinkedHashSet<>();
         try {
             List<String> staffIds = jdbc.query("""
-                    SELECT DISTINCT staff_id FROM robot_order_group_msg
-                     WHERE open_conversation_id = ? AND staff_id <> '' AND create_time >= ?
-                     ORDER BY staff_id
-                     LIMIT 20
-                    """, (rs, i) -> rs.getString(1), conversationId, java.sql.Timestamp.valueOf(windowStart.minusDays(7)));
+                    SELECT staff_id FROM (
+                        SELECT staff_id, MAX(create_time) AS last_at
+                          FROM robot_order_group_msg
+                         WHERE open_conversation_id = ? AND staff_id <> ''
+                         GROUP BY staff_id
+                         ORDER BY last_at DESC
+                         LIMIT 20
+                    ) senders
+                    """, (rs, i) -> rs.getString(1), conversationId);
             String oldToken = oldAccessToken(cred);
             for (String staffId : staffIds) {
                 String unionId = unionIdOf(oldToken, staffId);
@@ -272,6 +276,27 @@ public class OrderGroupFilePullService {
             }
         } catch (Exception ex) {
             log.debug("resolve sender unionId failed: {}", ex.getMessage());
+        }
+        try {
+            List<String> logged = jdbc.query("""
+                    SELECT staff_id FROM (
+                        SELECT staff_id, MAX(create_time) AS last_at
+                          FROM robot_message_log
+                         WHERE open_conversation_id = ? AND direction = 'IN' AND staff_id <> ''
+                         GROUP BY staff_id
+                         ORDER BY last_at DESC
+                         LIMIT 20
+                    ) senders
+                    """, (rs, i) -> rs.getString(1), conversationId);
+            String oldToken = oldAccessToken(cred);
+            for (String staffId : logged) {
+                String unionId = unionIdOf(oldToken, staffId);
+                if (StringUtils.hasText(unionId)) {
+                    ids.add(unionId);
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("resolve message-log unionId failed: {}", ex.getMessage());
         }
         if (StringUtils.hasText(properties.getGroupFileOperatorUnionId())) {
             ids.add(properties.getGroupFileOperatorUnionId().trim());
@@ -332,6 +357,67 @@ public class OrderGroupFilePullService {
     private List<GroupFile> listWindowFiles(String token, String spaceId, String unionId, LocalDateTime windowStart)
             throws Exception {
         List<GroupFile> out = new ArrayList<>();
+        java.util.Set<String> seen = new LinkedHashSet<>();
+        // 群里直接发送的文件在空间根目录。根目录列不到时再平铺补一次。
+        try {
+            collectDentries(out, seen, token, spaceId, unionId, "0", windowStart, 0);
+        } catch (IllegalStateException ex) {
+            if (ex.getMessage() != null && ex.getMessage().contains("企业存储")) {
+                throw ex;
+            }
+            log.info("group root files skipped space={}: {}", spaceId, ex.getMessage());
+        }
+        if (out.isEmpty()) {
+            collectListAll(out, seen, token, spaceId, unionId, windowStart);
+        }
+        return out;
+    }
+
+    private void collectDentries(List<GroupFile> out, java.util.Set<String> seen, String token, String spaceId,
+                                 String unionId, String parentId, LocalDateTime windowStart, int depth)
+            throws Exception {
+        String next = "";
+        Instant start = windowStart.atZone(SHANGHAI).toInstant();
+        for (int page = 0; page < Math.max(1, properties.getChatPullPageLimit()); page++) {
+            String url = "https://api.dingtalk.com/v1.0/storage/spaces/" + enc(spaceId)
+                    + "/dentries?parentId=" + enc(parentId)
+                    + "&unionId=" + enc(unionId)
+                    + "&maxResults=50&orderBy=MODIFIED_TIME&order=DESC";
+            if (StringUtils.hasText(next)) {
+                url += "&nextToken=" + enc(next);
+            }
+            JsonNode json = get(token, url);
+            assertStorageReadable(json);
+            JsonNode dentries = json.path("dentries");
+            boolean olderThanWindow = false;
+            if (dentries.isArray()) {
+                for (JsonNode item : dentries) {
+                    String type = item.path("type").asText("");
+                    if ("FOLDER".equalsIgnoreCase(type) && depth < 1) {
+                        Instant folderTime = latestTime(item);
+                        if (folderTime == null || !folderTime.isBefore(start)) {
+                            collectDentries(out, seen, token, spaceId, unionId, item.path("id").asText(""),
+                                    windowStart, depth + 1);
+                        }
+                        continue;
+                    }
+                    if (acceptFile(out, seen, item, start)) {
+                        return;
+                    }
+                    if (fileOlderThan(item, start)) {
+                        olderThanWindow = true;
+                    }
+                }
+            }
+            next = json.path("nextToken").asText("");
+            if (!StringUtils.hasText(next) || olderThanWindow || out.size() >= MAX_FILES) {
+                break;
+            }
+        }
+    }
+
+    private void collectListAll(List<GroupFile> out, java.util.Set<String> seen, String token, String spaceId,
+                                String unionId, LocalDateTime windowStart) throws Exception {
         String next = "";
         Instant start = windowStart.atZone(SHANGHAI).toInstant();
         for (int page = 0; page < Math.max(1, properties.getChatPullPageLimit()); page++) {
@@ -346,36 +432,16 @@ public class OrderGroupFilePullService {
                     "https://api.dingtalk.com/v1.0/storage/spaces/" + enc(spaceId)
                             + "/dentries/listAll?unionId=" + enc(unionId),
                     body);
+            assertStorageReadable(json);
             JsonNode dentries = json.path("dentries");
             boolean olderThanWindow = false;
             if (dentries.isArray()) {
                 for (JsonNode item : dentries) {
-                    if (!"FILE".equalsIgnoreCase(item.path("type").asText())) {
-                        continue;
+                    if (acceptFile(out, seen, item, start)) {
+                        return;
                     }
-                    String status = item.path("status").asText("NORMAL");
-                    if (StringUtils.hasText(status) && !"NORMAL".equalsIgnoreCase(status)) {
-                        continue;
-                    }
-                    String name = item.path("name").asText("");
-                    if (skipGenerated(name)) {
-                        continue;
-                    }
-                    Instant created = parseTime(item.path("createTime").asText(""));
-                    Instant modified = parseTime(item.path("modifiedTime").asText(""));
-                    boolean createdOld = created != null && created.isBefore(start);
-                    boolean modifiedOld = modified == null || modified.isBefore(start);
-                    if (createdOld && modifiedOld) {
+                    if (fileOlderThan(item, start)) {
                         olderThanWindow = true;
-                        continue;
-                    }
-                    long size = item.path("size").asLong(0);
-                    if (size > MAX_BYTES) {
-                        continue;
-                    }
-                    out.add(new GroupFile(item.path("id").asText(""), name, item.path("createTime").asText(""), size));
-                    if (out.size() >= MAX_FILES) {
-                        return out;
                     }
                 }
             }
@@ -384,7 +450,78 @@ public class OrderGroupFilePullService {
                 break;
             }
         }
-        return out;
+    }
+
+    /** @return 已经收满 */
+    private static boolean acceptFile(List<GroupFile> out, java.util.Set<String> seen, JsonNode item, Instant start) {
+        if (item == null || !"FILE".equalsIgnoreCase(item.path("type").asText())) {
+            return out.size() >= MAX_FILES;
+        }
+        String status = item.path("status").asText("NORMAL");
+        if (StringUtils.hasText(status) && !"NORMAL".equalsIgnoreCase(status)) {
+            return out.size() >= MAX_FILES;
+        }
+        String name = item.path("name").asText("");
+        if (skipGenerated(name) || fileOlderThan(item, start)) {
+            return out.size() >= MAX_FILES;
+        }
+        long size = item.path("size").asLong(0);
+        if (size > MAX_BYTES) {
+            return out.size() >= MAX_FILES;
+        }
+        String id = item.path("id").asText("");
+        if (!StringUtils.hasText(id) || !seen.add(id)) {
+            return out.size() >= MAX_FILES;
+        }
+        out.add(new GroupFile(id, name, item.path("createTime").asText(""), size));
+        return out.size() >= MAX_FILES;
+    }
+
+    private static boolean fileOlderThan(JsonNode item, Instant start) {
+        Instant created = parseTime(item.path("createTime").asText(""));
+        Instant modified = parseTime(item.path("modifiedTime").asText(""));
+        boolean createdOld = created != null && created.isBefore(start);
+        boolean modifiedOld = modified != null && modified.isBefore(start);
+        if (created == null && modified == null) {
+            return false;
+        }
+        if (created == null) {
+            return modifiedOld;
+        }
+        if (modified == null) {
+            return createdOld;
+        }
+        return createdOld && modifiedOld;
+    }
+
+    private static Instant latestTime(JsonNode item) {
+        Instant created = parseTime(item.path("createTime").asText(""));
+        Instant modified = parseTime(item.path("modifiedTime").asText(""));
+        if (created == null) {
+            return modified;
+        }
+        if (modified == null || created.isAfter(modified)) {
+            return created;
+        }
+        return modified;
+    }
+
+    private static void assertStorageReadable(JsonNode json) {
+        if (json == null) {
+            return;
+        }
+        String text = (json.path("code").asText("") + " " + json.path("message").asText("")
+                + " " + json.toString()).toLowerCase();
+        if (text.contains("storage.file.read") || text.contains("企业存储文件读")) {
+            throw new IllegalStateException("小灵通还需开通「企业存储文件读权限」，才能列出群里直接发送的发货单");
+        }
+        if (text.contains("storage.download") || text.contains("下载信息")) {
+            throw new IllegalStateException("小灵通还需开通「企业存储文件下载信息读权限」，才能下载群里的发货单");
+        }
+        int status = json.path("httpStatus").asInt(0);
+        if (status >= 400 && StringUtils.hasText(json.path("message").asText())) {
+            throw new IllegalStateException(json.path("message").asText());
+        }
     }
 
     private byte[] download(String token, String spaceId, String unionId, GroupFile file) throws Exception {
@@ -461,6 +598,22 @@ public class OrderGroupFilePullService {
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    private JsonNode get(String token, String url) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .timeout(Duration.ofSeconds(25))
+                .header("x-acs-dingtalk-access-token", token)
+                .GET()
+                .build();
+        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        String raw = response.body() == null ? "" : response.body();
+        JsonNode json = objectMapper.readTree(StringUtils.hasText(raw) ? raw : "{}");
+        if (response.statusCode() >= 400 && json instanceof ObjectNode obj) {
+            obj.put("httpStatus", response.statusCode());
+        }
+        return json;
     }
 
     private JsonNode post(String token, String url, ObjectNode body) throws Exception {

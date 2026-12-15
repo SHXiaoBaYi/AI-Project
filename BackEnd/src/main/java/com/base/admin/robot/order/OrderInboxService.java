@@ -436,6 +436,7 @@ public class OrderInboxService {
                     addWindowText(chron, text, false);
                     if (chron.size() > before) {
                         added++;
+                        rememberGroupFileOrder(conversationId, text);
                     }
                 }
             }
@@ -452,6 +453,22 @@ public class OrderInboxService {
         } catch (Exception ex) {
             log.warn("pull group space files failed cid={}: {}", conversationId, ex.getMessage());
             return "读取群发货单失败：" + ex.getMessage();
+        }
+    }
+
+    /** 群文件解析出的订单写入收件箱，下次出表不再只靠当次群空间接口。 */
+    private void rememberGroupFileOrder(String conversationId, String text) {
+        try {
+            Integer exists = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM robot_order_inbox
+                     WHERE open_conversation_id = ? AND is_active = 1 AND content = ?
+                    """, Integer.class, conversationId.trim(), text.trim());
+            if (exists != null && exists > 0) {
+                return;
+            }
+            collect(conversationId, "", text);
+        } catch (Exception ex) {
+            log.debug("remember group file order skipped: {}", ex.getMessage());
         }
     }
 
