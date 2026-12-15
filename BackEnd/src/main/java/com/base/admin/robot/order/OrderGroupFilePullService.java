@@ -740,7 +740,17 @@ public class OrderGroupFilePullService {
         Map<String, String> headers = signatureHeaders(info.path("headers"));
         StringBuilder problems = new StringBuilder();
         for (String url : urls) {
-            SignedFetch fetched = fetchSigned(url, headers);
+            SignedFetch fetched;
+            try {
+                fetched = fetchSigned(url, headers);
+            } catch (IllegalArgumentException ex) {
+                if (problems.length() > 0) {
+                    problems.append("；");
+                }
+                problems.append(ex.getMessage() == null ? "下载地址无效" : ex.getMessage());
+                log.info("group file download url rejected name={} url={}", file.name(), urlHost(url));
+                continue;
+            }
             byte[] got = ungzipIfNeeded(fetched.body());
             if (acceptableDownload(file.name(), file.size(), got)) {
                 log.info("group file downloaded name={} listed={} got={} status={}",
@@ -762,9 +772,10 @@ public class OrderGroupFilePullService {
      * 后面那一跳拿到的是报错页，Excel 手动下载仍是原文件。这里自己跟跳转，并把签名头带过去。
      */
     static SignedFetch fetchSigned(String url, Map<String, String> headers) throws IOException {
-        String current = url;
+        String current = absoluteHttpUrl(url);
         for (int hop = 0; hop < 5; hop++) {
-            HttpURLConnection conn = (HttpURLConnection) URI.create(current).toURL().openConnection();
+            URI uri = httpUri(current);
+            HttpURLConnection conn = (HttpURLConnection) uri.toURL().openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(10_000);
             conn.setReadTimeout(40_000);
@@ -781,7 +792,7 @@ public class OrderGroupFilePullService {
                 if (!StringUtils.hasText(location)) {
                     return new SignedFetch(status, new byte[0]);
                 }
-                current = URI.create(current).resolve(location.trim()).toString();
+                current = absoluteHttpUrl(uri.resolve(location.trim()).toString());
                 continue;
             }
             InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
@@ -793,6 +804,50 @@ public class OrderGroupFilePullService {
     }
 
     record SignedFetch(int status, byte[] body) {
+    }
+
+    /**
+     * 钉钉有时给的下载地址没有协议，形如 {@code //oss.../a.xlsx} 或 {@code oss.../a.xlsx}。
+     * 这种地址交给 {@link URI#toURL()} 会抛出 URI is not absolute，文件一步都下不来。
+     */
+    static String absoluteHttpUrl(String raw) {
+        String text = raw == null ? "" : raw.trim();
+        if (text.startsWith("//")) {
+            return "https:" + text;
+        }
+        int scheme = text.indexOf("://");
+        if (scheme > 0 && scheme < 12 && !text.substring(0, scheme).contains("/")) {
+            return text;
+        }
+        int slash = text.indexOf('/');
+        int dot = text.indexOf('.');
+        if (dot > 0 && (slash < 0 || dot < slash) && !text.contains(" ")) {
+            return "https://" + text;
+        }
+        return text;
+    }
+
+    private static URI httpUri(String url) {
+        String absolute = absoluteHttpUrl(url);
+        URI uri;
+        try {
+            uri = URI.create(absolute);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("下载地址无效");
+        }
+        if (!uri.isAbsolute()) {
+            throw new IllegalArgumentException("下载地址不是完整链接");
+        }
+        return uri;
+    }
+
+    private static String urlHost(String url) {
+        try {
+            URI uri = URI.create(absoluteHttpUrl(url));
+            return uri.getHost() == null ? "" : uri.getHost();
+        } catch (Exception ex) {
+            return "";
+        }
     }
 
     static List<String> downloadUrls(JsonNode info) {

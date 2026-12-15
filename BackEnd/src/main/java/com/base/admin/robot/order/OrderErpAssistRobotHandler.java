@@ -280,12 +280,7 @@ public class OrderErpAssistRobotHandler {
             String periodCode = collected.range() == null ? "" : collected.range().code();
             OrderSnapshotService.Files snap = orderSnapshotService.build(batch, bizDate, periodCode);
             String imageNote = sendGroupPicture(client, conversationId, snap.png(), "审单.png");
-            String excelNote = "";
-            if (snap.excel() != null && snap.excel().length > 0) {
-                excelNote = sendGroupBytes(client, conversationId, snap.excel(),
-                        orderSnapshotService.excelFileName(snap.sheet().periodLabel()).replace("订单快照", "审单"));
-            }
-            return RobotReply.text("审单（" + periodHint(collected) + "）已发到本群。" + imageNote + excelNote);
+            return RobotReply.text("审单（" + periodHint(collected) + "）已发到本群。" + imageNote);
         } catch (Exception ex) {
             log.warn("group 审单 failed cid={}: {}", conversationId, ex.getMessage());
             return RobotReply.text("审单失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));

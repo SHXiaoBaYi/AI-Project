@@ -937,9 +937,13 @@ class OrderImportP0Test {
         line.setProductName("乳羔羊全羊");
         line.setQuantity(new BigDecimal("3"));
         OrderProductSummarySheet sheet = OrderProductSummarySheet.fromDebaoNames(
-                List.of(line), "2026-12-15", "A", Map.of("乳羔羊全羊", "乳羔羊全羊（新）"));
+                List.of(line), "2026-12-15", "A",
+                Map.of("乳羔羊全羊", "乳羔羊全羊（新）"),
+                List.of("乳羔羊全羊（新）", "冰碴驹俐全羊"));
         assertEquals("乳羔羊全羊（新）", sheet.rows().get(0).displayName());
         assertEquals(0, new BigDecimal("3").compareTo(sheet.rows().get(0).qty().total()));
+        assertEquals("冰碴驹俐全羊", sheet.rows().get(1).displayName());
+        assertTrue(sheet.rows().get(1).qty().blank());
         assertEquals("download", OrderErpAssistRobotHandler.groupWakeAction("下载ERP"));
         assertEquals("product", OrderErpAssistRobotHandler.groupWakeAction("报单"));
         assertEquals("product", OrderErpAssistRobotHandler.groupWakeAction("时段报单"));
@@ -1083,7 +1087,13 @@ class OrderImportP0Test {
         assertTrue(li.goodsText().contains("胡杨鸽*1"));
         assertTrue(li.goodsText().contains("草膘牛精选*1"));
         assertEquals("152--------3622", li.maskedMobile());
-        assertTrue(li.briefAddress().contains("--------"));
+        assertEquals("湖北省武汉市一单元103", li.briefAddress());
+        OrderLine road = new OrderLine();
+        road.setProvince("湖北省");
+        road.setCity("武汉市");
+        road.setDistrict("洪山区");
+        road.setDetailAddress("珞喻路阳光小区5号楼1单元103室");
+        assertEquals("湖北省武汉市洪山区**5号楼1单元103室", OrderSnapshotSheet.briefAddress(road));
 
         byte[] xlsx = new OrderSnapshotExcelWriter().write(sheet);
         byte[] png = new OrderSnapshotImageRenderer().renderPng(sheet);

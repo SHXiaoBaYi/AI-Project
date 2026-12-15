@@ -297,10 +297,8 @@ public class OrderImportRobotHandler {
                 OrderSnapshotService.Files snap = orderSnapshotService.build(
                         generated.batch(), bizDate, periodCode);
                 saveSnapshotArtifacts(snap, openConversationId, bizDate, periodCode);
-                String excelName = orderSnapshotService.excelFileName(snap.sheet().periodLabel()).replace("订单快照", "审单");
                 String pngName = orderSnapshotService.pngFileName(snap.sheet().periodLabel()).replace("订单快照", "审单");
                 fail.append(sendPeriodFile(client, openConversationId, snap.png(), pngName, true));
-                fail.append(sendPeriodFile(client, openConversationId, snap.excel(), excelName, false));
             } catch (Exception ex) {
                 log.warn("period 审单 failed cid={}: {}", openConversationId, ex.getMessage());
                 fail.append("审单：").append(ex.getMessage()).append('；');

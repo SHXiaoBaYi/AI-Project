@@ -17,8 +17,9 @@ import java.util.regex.Pattern;
 public class OrderSnapshotSheet {
 
     private static final Pattern MOBILE = Pattern.compile("(1\\d{10})");
-    private static final Pattern DOOR = Pattern.compile(
-            "(\\d+号楼[^\\s,，]*|\\d+栋[^\\s,，]*|[一二三四五六七八九十\\d]+单元[^\\s,，]*|\\d+室|\\d+号\\d*室?)");
+    /** 单元门号从这里起到地址末尾，整段保留。号楼要排在号前面，避免把「5号楼」切成「5号」。 */
+    private static final Pattern DOOR_START = Pattern.compile(
+            "(?:\\d+号楼|\\d+栋|\\d+幢|\\d+座|[一二三四五六七八九十百零\\d]+单元|\\d+室|\\d+号(?!院|楼))");
 
     public record Row(int seq, String receiverName, String maskedMobile, String briefAddress, String goodsText,
                       int orderCount, BigDecimal pieceCount) {
@@ -106,51 +107,111 @@ public class OrderSnapshotSheet {
         return m;
     }
 
+    /**
+     * 省、市、区完整保留，后面的单元门号也完整保留。中间的路名、小区换成 **。
+     */
     static String briefAddress(OrderLine line) {
-        String province = safe(line.getProvince());
-        String city = safe(line.getCity());
-        String district = safe(line.getDistrict());
-        String detail = firstNonBlank(line.getDetailAddress(), line.getRawAddress(), line.getFullAddress());
-        String left = province;
-        if (StringUtils.hasText(city) && !left.contains(city)) {
-            left += city;
+        String detail = firstNonBlank(line.getDetailAddress(), line.getRawAddress(), line.getFullAddress())
+                .replaceAll("\\s+", "");
+        String region = joinRegion(safe(line.getProvince()), safe(line.getCity()), safe(line.getDistrict()));
+        if (!StringUtils.hasText(region)) {
+            region = leadingRegion(detail);
         }
-        if (StringUtils.hasText(district) && !left.contains(district) && !city.contains(district)) {
-            // 样表「上海市静安区」含区；「湖北省武汉市」不含区——区有时并入 left
-            if (!StringUtils.hasText(city) || province.contains("市")) {
-                left += district;
+        String body = detail;
+        if (StringUtils.hasText(region) && body.startsWith(region)) {
+            body = body.substring(region.length());
+        } else {
+            String parsed = leadingRegion(body);
+            if (StringUtils.hasText(parsed) && body.startsWith(parsed)) {
+                if (!StringUtils.hasText(region)) {
+                    region = parsed;
+                }
+                body = body.substring(parsed.length());
             }
         }
-        if (!StringUtils.hasText(left) && StringUtils.hasText(detail)) {
-            // 兜底：取地址前半段
-            left = detail.length() > 12 ? detail.substring(0, 12) : detail;
+        int doorAt = doorStart(body);
+        String door = doorAt >= 0 ? body.substring(doorAt) : "";
+        String middle = doorAt >= 0 ? body.substring(0, doorAt) : body;
+        if (StringUtils.hasText(middle)) {
+            return region + "**" + door;
         }
-        String door = extractDoor(detail);
-        if (!StringUtils.hasText(door) && StringUtils.hasText(detail)) {
-            // 取末尾门牌片段
-            String compact = detail.replaceAll("\\s+", "");
-            door = compact.length() > 10 ? compact.substring(compact.length() - 10) : compact;
-        }
-        if (!StringUtils.hasText(left)) {
-            return door;
-        }
-        if (!StringUtils.hasText(door)) {
-            return left;
-        }
-        return left + "--------" + door;
+        return region + door;
     }
 
-    static String extractDoor(String detail) {
-        if (!StringUtils.hasText(detail)) {
+    static String joinRegion(String province, String city, String district) {
+        StringBuilder sb = new StringBuilder();
+        appendIfMissing(sb, province);
+        appendIfMissing(sb, city);
+        appendIfMissing(sb, district);
+        return sb.toString();
+    }
+
+    private static void appendIfMissing(StringBuilder sb, String part) {
+        if (!StringUtils.hasText(part)) {
+            return;
+        }
+        String text = part.trim();
+        if (sb.indexOf(text) < 0) {
+            sb.append(text);
+        }
+    }
+
+    /** 从原文开头取出省 / 市 / 区，不含后面的路和小区。 */
+    static String leadingRegion(String text) {
+        if (!StringUtils.hasText(text)) {
             return "";
         }
-        String text = detail.replaceAll("\\s+", "");
-        Matcher m = DOOR.matcher(text);
-        String last = "";
-        while (m.find()) {
-            last = m.group();
+        String s = text.replaceAll("\\s+", "");
+        int i = consumeEnding(s, 0, "特别行政区", "自治区", "省");
+        if (i == 0) {
+            for (String city : List.of("北京市", "上海市", "天津市", "重庆市")) {
+                if (s.startsWith(city)) {
+                    i = city.length();
+                    break;
+                }
+            }
         }
-        return last;
+        int cityEnd = consumeEnding(s, i, "自治州", "地区", "市", "盟");
+        if (cityEnd > i && cityEnd - i <= 16) {
+            i = cityEnd;
+        }
+        int districtEnd = consumeEnding(s, i, "区", "县", "旗");
+        if (districtEnd > i && districtEnd - i <= 12) {
+            i = districtEnd;
+        }
+        return s.substring(0, i);
+    }
+
+    private static int consumeEnding(String text, int from, String... suffixes) {
+        int limit = Math.min(text.length(), from + 20);
+        int best = -1;
+        for (String suffix : suffixes) {
+            int search = from;
+            while (search < limit) {
+                int at = text.indexOf(suffix, search);
+                if (at < 0 || at + suffix.length() > limit) {
+                    break;
+                }
+                if ("区".equals(suffix) && at > from && text.charAt(at - 1) == '小') {
+                    search = at + suffix.length();
+                    continue;
+                }
+                int end = at + suffix.length();
+                if (end > best) {
+                    best = end;
+                }
+                break;
+            }
+        }
+        return best < 0 ? from : best;
+    }
+
+    static int doorStart(String body) {
+        if (!StringUtils.hasText(body)) {
+            return -1;
+        }
+        Matcher m = DOOR_START.matcher(body);
+        return m.find() ? m.start() : -1;
     }
 
     static String formatGoods(Map<String, BigDecimal> goods) {

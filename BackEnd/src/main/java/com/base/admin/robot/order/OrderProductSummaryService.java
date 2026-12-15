@@ -29,8 +29,11 @@ public class OrderProductSummaryService {
     public Files build(List<OrderLine> lines, String bizDate, String periodCode) throws Exception {
         String day = StringUtils.hasText(bizDate) ? bizDate.trim() : LocalDate.now().format(DAY);
         String period = StringUtils.hasText(periodCode) ? periodCode.trim().toUpperCase() : "";
-        Map<String, String> names = debaoNames(lines);
-        OrderProductSummarySheet sheet = OrderProductSummarySheet.fromDebaoNames(lines, day, period, names);
+        Map<String, String> names = new LinkedHashMap<>();
+        List<String> catalogNames = new java.util.ArrayList<>();
+        fillDebao(lines, names, catalogNames);
+        OrderProductSummarySheet sheet = OrderProductSummarySheet.fromDebaoNames(
+                lines, day, period, names, catalogNames);
         byte[] excel = excelWriter.write(sheet);
         byte[] png = imageRenderer.renderPng(sheet);
         return new Files(sheet, excel, png);
@@ -54,33 +57,43 @@ public class OrderProductSummaryService {
         return "报单-" + label + ".png";
     }
 
-    private Map<String, String> debaoNames(List<OrderLine> lines) {
-        Map<String, String> out = new LinkedHashMap<>();
-        if (lines == null || lines.isEmpty() || goodsCodeService == null) {
-            return out;
+    private void fillDebao(List<OrderLine> lines, Map<String, String> mapped, List<String> catalogNames) {
+        if (goodsCodeService == null) {
+            return;
         }
         List<com.base.admin.service.DebaoPopClient.SysGoods> catalog;
         try {
             catalog = goodsCodeService.loadFreshCatalog();
         } catch (Exception ex) {
-            return out;
+            return;
         }
         if (catalog == null || catalog.isEmpty()) {
-            return out;
+            return;
+        }
+        for (com.base.admin.service.DebaoPopClient.SysGoods goods : catalog) {
+            if (goods == null || !StringUtils.hasText(goods.goodsName())) {
+                continue;
+            }
+            String name = goods.goodsName().trim();
+            if (!catalogNames.contains(name)) {
+                catalogNames.add(name);
+            }
+        }
+        if (lines == null) {
+            return;
         }
         for (OrderLine line : lines) {
             if (line == null || !StringUtils.hasText(line.getProductName())) {
                 continue;
             }
             String raw = line.getProductName().trim();
-            if (out.containsKey(raw)) {
+            if (mapped.containsKey(raw)) {
                 continue;
             }
             String standard = goodsCodeService.standardName(raw, catalog);
             if (StringUtils.hasText(standard)) {
-                out.put(raw, standard);
+                mapped.put(raw, standard);
             }
         }
-        return out;
     }
 }

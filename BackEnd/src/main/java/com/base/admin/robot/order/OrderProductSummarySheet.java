@@ -122,12 +122,27 @@ public class OrderProductSummarySheet {
     }
 
     /**
-     * 报单行名用企得宝当前商品全称。只列出本段有数量的产品。
-     * standardNames 的 key 是订单上的品名，value 是企得宝 goodsName；没有映射时仍用订单品名。
+     * 报单行名用企得宝当前商品全称。catalogNames 里的商品全部列出，本段没有数量的也保留；
+     * 对不上企得宝的订单品名追加在后面。
      */
     public static OrderProductSummarySheet fromDebaoNames(List<OrderLine> lines, String bizDate, String periodCode,
                                                           Map<String, String> standardNames) {
+        return fromDebaoNames(lines, bizDate, periodCode, standardNames, List.of());
+    }
+
+    public static OrderProductSummarySheet fromDebaoNames(List<OrderLine> lines, String bizDate, String periodCode,
+                                                          Map<String, String> standardNames,
+                                                          List<String> catalogNames) {
         Map<String, Qty> byDisplay = new LinkedHashMap<>();
+        if (catalogNames != null) {
+            for (String catalogName : catalogNames) {
+                if (catalogName == null || catalogName.isBlank()) {
+                    continue;
+                }
+                byDisplay.putIfAbsent(catalogName.trim(), Qty.zero());
+            }
+        }
+        Map<String, Qty> extras = new LinkedHashMap<>();
         if (lines != null) {
             for (OrderLine line : lines) {
                 if (line == null) {
@@ -143,7 +158,13 @@ public class OrderProductSummarySheet {
                 String name = mapped == null || mapped.isBlank()
                         ? (raw.isBlank() ? "未命名商品" : raw)
                         : mapped.trim();
-                byDisplay.put(name, byDisplay.getOrDefault(name, Qty.zero()).add(channel, q));
+                if (byDisplay.containsKey(name)) {
+                    byDisplay.put(name, byDisplay.get(name).add(channel, q));
+                } else if (catalogNames == null || catalogNames.isEmpty()) {
+                    byDisplay.put(name, byDisplay.getOrDefault(name, Qty.zero()).add(channel, q));
+                } else {
+                    extras.put(name, extras.getOrDefault(name, Qty.zero()).add(channel, q));
+                }
             }
         }
         List<Row> rows = new ArrayList<>();
@@ -159,6 +180,13 @@ public class OrderProductSummarySheet {
             OrderProductSummaryCatalog.Band band = bands[i % bands.length];
             boolean nanjiang = e.getKey().contains("南疆");
             rows.add(new Row(e.getKey(), band, nanjiang, e.getValue(), false));
+            total = addQty(total, e.getValue());
+            i++;
+        }
+        for (Map.Entry<String, Qty> e : extras.entrySet()) {
+            OrderProductSummaryCatalog.Band band = bands[i % bands.length];
+            boolean nanjiang = e.getKey().contains("南疆");
+            rows.add(new Row(e.getKey(), band, nanjiang, e.getValue(), true));
             total = addQty(total, e.getValue());
             i++;
         }

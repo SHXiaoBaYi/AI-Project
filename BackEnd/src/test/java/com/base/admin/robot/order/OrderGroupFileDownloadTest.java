@@ -50,6 +50,16 @@ class OrderGroupFileDownloadTest {
     }
 
     @Test
+    void protocolRelativeDownloadUrlBecomesHttps() {
+        assertEquals("https://oss.example.com/a.xlsx",
+                OrderGroupFilePullService.absoluteHttpUrl("//oss.example.com/a.xlsx"));
+        assertEquals("https://oss.example.com/a.xlsx",
+                OrderGroupFilePullService.absoluteHttpUrl("oss.example.com/a.xlsx"));
+        assertEquals("https://oss.example.com/a.xlsx",
+                OrderGroupFilePullService.absoluteHttpUrl("https://oss.example.com/a.xlsx"));
+    }
+
+    @Test
     void redirectStillSendsAuthorization() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         int port = server.getAddress().getPort();

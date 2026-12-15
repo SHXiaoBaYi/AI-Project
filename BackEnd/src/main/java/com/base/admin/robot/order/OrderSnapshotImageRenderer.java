@@ -11,6 +11,8 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.List;
 /**
  * 订单快照竖屏 PNG。
  */
@@ -30,8 +32,24 @@ public class OrderSnapshotImageRenderer {
     private static final Color WHITE = Color.WHITE;
 
     public byte[] renderPng(OrderSnapshotSheet sheet) throws Exception {
-        int dataRows = sheet.rows().size();
-        int height = TITLE_H + HEADER_H + ROW_H * (dataRows + PAD_ROWS + 1) + 4;
+        Font cellFont = OrderPortraitFonts.chinese(Font.PLAIN, 14);
+        Font boldFont = OrderPortraitFonts.chinese(Font.BOLD, 14);
+        BufferedImage probe = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+        Graphics2D probeG = probe.createGraphics();
+        int[] rowHeights;
+        int bodyHeight;
+        try {
+            probeG.setFont(cellFont);
+            rowHeights = new int[sheet.rows().size()];
+            bodyHeight = 0;
+            for (int i = 0; i < sheet.rows().size(); i++) {
+                rowHeights[i] = addressRowHeight(probeG, sheet.rows().get(i).briefAddress());
+                bodyHeight += rowHeights[i];
+            }
+        } finally {
+            probeG.dispose();
+        }
+        int height = TITLE_H + HEADER_H + bodyHeight + ROW_H * (PAD_ROWS + 1) + 4;
         BufferedImage image = new BufferedImage(WIDTH, height, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = image.createGraphics();
         try {
@@ -42,8 +60,6 @@ public class OrderSnapshotImageRenderer {
 
             Font titleFont = OrderPortraitFonts.chinese(Font.BOLD, 20);
             Font headerFont = OrderPortraitFonts.chinese(Font.BOLD, 13);
-            Font cellFont = OrderPortraitFonts.chinese(Font.PLAIN, 14);
-            Font boldFont = OrderPortraitFonts.chinese(Font.BOLD, 14);
 
             int y = 0;
             g.setColor(TITLE_BG);
@@ -56,7 +72,7 @@ public class OrderSnapshotImageRenderer {
             y += TITLE_H;
 
             String[] headers = {"序号", "收货人姓名\n（要全名）", "收货手机号\n前三位+后四位",
-                    "收货地址（简略版）\n省+市+单元门号", "货品*数量"};
+                    "收货地址\n省市区**单元门号", "货品*数量"};
             g.setColor(HEADER_BG);
             g.fillRect(0, y, WIDTH, HEADER_H);
             g.setColor(Color.BLACK);
@@ -66,9 +82,11 @@ public class OrderSnapshotImageRenderer {
             y += HEADER_H;
 
             g.setFont(cellFont);
-            for (OrderSnapshotSheet.Row row : sheet.rows()) {
+            for (int i = 0; i < sheet.rows().size(); i++) {
+                OrderSnapshotSheet.Row row = sheet.rows().get(i);
+                int rowH = rowHeights[i];
                 g.setColor(WHITE);
-                g.fillRect(0, y, WIDTH, ROW_H);
+                g.fillRect(0, y, WIDTH, rowH);
                 g.setColor(Color.BLACK);
                 String[] cells = {
                         String.valueOf(row.seq()),
@@ -77,9 +95,9 @@ public class OrderSnapshotImageRenderer {
                         row.briefAddress(),
                         row.goodsText()
                 };
-                drawDataRow(g, cells, y, ROW_H, false);
-                strokeGrid(g, y, ROW_H);
-                y += ROW_H;
+                drawDataRow(g, cells, y, rowH, false);
+                strokeGrid(g, y, rowH);
+                y += rowH;
             }
 
             for (int i = 0; i < PAD_ROWS; i++) {
@@ -122,11 +140,16 @@ public class OrderSnapshotImageRenderer {
     private void drawDataRow(Graphics2D g, String[] cells, int y, int h, boolean centerAll) {
         int x = 0;
         for (int i = 0; i < cells.length; i++) {
-            boolean center = centerAll || i == 0 || i == 2;
-            if (center) {
-                drawCentered(g, cells[i] == null ? "" : cells[i], x, y, COL_W[i], h);
+            String text = cells[i] == null ? "" : cells[i];
+            if (i == 3 && !centerAll) {
+                drawWrappedLeft(g, text, x, y, COL_W[i], h);
             } else {
-                drawLeft(g, cells[i] == null ? "" : cells[i], x, y, COL_W[i], h);
+                boolean center = centerAll || i == 0 || i == 2;
+                if (center) {
+                    drawCentered(g, text, x, y, COL_W[i], h);
+                } else {
+                    drawLeft(g, text, x, y, COL_W[i], h);
+                }
             }
             x += COL_W[i];
         }
@@ -183,6 +206,51 @@ public class OrderSnapshotImageRenderer {
             g.drawString(clip(g, line, w - 6), tx, ty);
             ty += fm.getHeight();
         }
+    }
+
+    private static int addressRowHeight(Graphics2D g, String address) {
+        FontMetrics fm = g.getFontMetrics();
+        int lines = wrap(fm, address == null ? "" : address, COL_W[3] - 12).size();
+        return Math.max(ROW_H, lines * fm.getHeight() + 12);
+    }
+
+    private static void drawWrappedLeft(Graphics2D g, String text, int x, int y, int w, int h) {
+        FontMetrics fm = g.getFontMetrics();
+        List<String> lines = wrap(fm, text, w - 12);
+        int block = fm.getHeight() * lines.size();
+        int ty = y + Math.max(4, (h - block) / 2) + fm.getAscent();
+        for (String line : lines) {
+            g.drawString(line, x + 6, ty);
+            ty += fm.getHeight();
+        }
+    }
+
+    /** 地址按列宽换行，不截成省略号，末尾门牌会完整画出来。 */
+    static List<String> wrap(FontMetrics fm, String text, int maxW) {
+        List<String> lines = new ArrayList<>();
+        if (text == null || text.isEmpty()) {
+            lines.add("");
+            return lines;
+        }
+        StringBuilder current = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n') {
+                lines.add(current.toString());
+                current.setLength(0);
+                continue;
+            }
+            String next = current.toString() + c;
+            if (current.length() > 0 && fm.stringWidth(next) > maxW) {
+                lines.add(current.toString());
+                current.setLength(0);
+                current.append(c);
+            } else {
+                current.append(c);
+            }
+        }
+        lines.add(current.toString());
+        return lines;
     }
 
     private static String clip(Graphics2D g, String text, int maxW) {
