@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -24,6 +26,23 @@ class OrderUnmentionedCatchTest {
         assertFalse(OrderUnmentionedCatchService.collectable("FILE", "  ", false));
         assertFalse(OrderUnmentionedCatchService.collectable("TEXT", "好的", false));
         assertTrue(OrderUnmentionedCatchService.collectable("TEXT", "收件人：李巧玉", true));
+    }
+
+    @Test
+    void emptyFileDoesNotBlockSpaceBackfill() {
+        assertFalse(OrderUnmentionedCatchService.blocksSpaceBackfill("FILE", "[]"));
+        assertFalse(OrderUnmentionedCatchService.blocksSpaceBackfill("FILE", " "));
+        assertFalse(OrderUnmentionedCatchService.blocksSpaceBackfill("TEXT", "收件人：李巧玉"));
+        assertTrue(OrderUnmentionedCatchService.blocksSpaceBackfill("FILE", "收件人：李巧玉"));
+    }
+
+    @Test
+    void bareAtOpensGroupSpaceAsTheSender() {
+        assertEquals(List.of("union-sender", "union-old"),
+                OrderGroupFilePullService.senderFirst("union-sender", List.of("union-old", "union-sender")));
+        assertTrue(OrderGroupFilePullService.sameFileSender("union-sender", "union-sender", "staff-1"));
+        assertTrue(OrderGroupFilePullService.sameFileSender("staff-1", "union-sender", "staff-1"));
+        assertFalse(OrderGroupFilePullService.sameFileSender("union-other", "union-sender", "staff-1"));
     }
 
     @Test

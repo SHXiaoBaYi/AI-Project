@@ -99,11 +99,15 @@ public class OrderUnmentionedCatchService {
         }
         List<Held> held = loadLatest(openConversationId, staffId, senderNick, LOOKBACK);
         int collected = 0;
+        int occupied = 0;
         for (Held row : held) {
             collected += commitHeld(openConversationId, row);
             markConsumed(row.id());
+            if (blocksSpaceBackfill(row.kind(), row.content())) {
+                occupied++;
+            }
         }
-        int slots = spaceSlots(held.size());
+        int slots = spaceSlots(occupied);
         if (slots > 0 && groupFilePullService != null && StringUtils.hasText(staffId)) {
             List<OrderGroupFilePullService.CaughtFile> files =
                     groupFilePullService.latestSenderFiles(openConversationId, staffId, LOOKBACK);
@@ -112,7 +116,7 @@ public class OrderUnmentionedCatchService {
                 if (added >= slots || file == null || !StringUtils.hasText(file.fileId())) {
                     continue;
                 }
-                if (heldFileName(held, file.name()) || alreadyCaughtFile(openConversationId, file.name())) {
+                if (heldFileAlreadyParsed(held, file.name()) || alreadyCaughtFile(openConversationId, file.name())) {
                     continue;
                 }
                 String msgId = "space:" + file.fileId();
@@ -132,6 +136,15 @@ public class OrderUnmentionedCatchService {
 
     static int spaceSlots(int heldCount) {
         return Math.max(0, LOOKBACK - Math.max(0, heldCount));
+    }
+
+    /** 已经解析出正文的文件才占用群文件补录名额。空文件和普通文字不挡住补录。 */
+    static boolean blocksSpaceBackfill(String kind, String content) {
+        if (!"FILE".equals(kind)) {
+            return false;
+        }
+        String body = content == null ? "" : content.trim();
+        return StringUtils.hasText(body) && !"[]".equals(body);
     }
 
     static boolean collectable(String kind, String content, boolean orderLike) {
@@ -253,6 +266,7 @@ public class OrderUnmentionedCatchService {
             Integer n = jdbc.queryForObject("""
                     SELECT COUNT(*) FROM robot_order_unmentioned
                      WHERE open_conversation_id = ? AND file_name = ? AND consumed = 1 AND is_active = 1
+                       AND content <> '' AND content <> '[]'
                        AND create_time >= DATE_SUB(NOW(), INTERVAL 1 DAY)
                     """, Integer.class, openConversationId.trim(), fileName.trim());
             return n != null && n > 0;
@@ -261,12 +275,12 @@ public class OrderUnmentionedCatchService {
         }
     }
 
-    private static boolean heldFileName(List<Held> held, String fileName) {
+    private static boolean heldFileAlreadyParsed(List<Held> held, String fileName) {
         if (!StringUtils.hasText(fileName)) {
             return false;
         }
         for (Held row : held) {
-            if (fileName.trim().equals(row.fileName())) {
+            if (fileName.trim().equals(row.fileName()) && blocksSpaceBackfill(row.kind(), row.content())) {
                 return true;
             }
         }

@@ -377,7 +377,7 @@ public class OrderGroupFilePullService {
                 return List.of();
             }
             LocalDateTime windowStart = LocalDateTime.now().minusHours(24);
-            List<String> operators = operatorUnionIds(cred, openConversationId, windowStart);
+            List<String> operators = senderFirst(senderUnion, operatorUnionIds(cred, openConversationId, windowStart));
             String spaceId = "";
             String unionId = "";
             for (String candidate : operators) {
@@ -396,7 +396,7 @@ public class OrderGroupFilePullService {
             }
             List<CaughtFile> out = new ArrayList<>();
             for (GroupFile file : listWindowFiles(token, spaceId, unionId, windowStart)) {
-                if (!senderUnion.equals(file.creatorId())) {
+                if (!sameFileSender(file.creatorId(), senderUnion, staffId)) {
                     continue;
                 }
                 byte[] bytes = download(token, spaceId, unionId, file);
@@ -536,6 +536,32 @@ public class OrderGroupFilePullService {
         }
         out.add(new GroupFile(id, name, item.path("createTime").asText(""), size, creatorOf(item)));
         return out.size() >= MAX_FILES;
+    }
+
+    /** 打开群文件空间时，先用刚 @ 的发送人。历史发言人打不开这个群的空间。 */
+    static List<String> senderFirst(String senderUnion, List<String> others) {
+        List<String> out = new ArrayList<>();
+        if (StringUtils.hasText(senderUnion)) {
+            out.add(senderUnion.trim());
+        }
+        if (others != null) {
+            for (String id : others) {
+                if (StringUtils.hasText(id) && !out.contains(id.trim())) {
+                    out.add(id.trim());
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 群文件创建者可能是 unionId，也可能是员工 userId。 */
+    static boolean sameFileSender(String creatorId, String unionId, String staffId) {
+        if (!StringUtils.hasText(creatorId)) {
+            return false;
+        }
+        String creator = creatorId.trim();
+        return creator.equals(unionId == null ? "" : unionId.trim())
+                || creator.equals(staffId == null ? "" : staffId.trim());
     }
 
     static String creatorOf(JsonNode item) {

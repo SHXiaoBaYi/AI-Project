@@ -247,6 +247,9 @@ public class RobotIngressService {
                     int caught = orderUnmentionedCatchService.collectOnBareAt(
                             conversationId, staffId, blank(message.getSenderNick()));
                     log.info("bare @ backfill cid={} staff={} collected={}", conversationId, staffId, caught);
+                    if (caught <= 0) {
+                        assistant.replyPlain(webhook, "没有收录到你刚发的文件。请先把文件发到本群，再单独 @ 我。");
+                    }
                 }
                 return;
             } else if (shipRobot) {
