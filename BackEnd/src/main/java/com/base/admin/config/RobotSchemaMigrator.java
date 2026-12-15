@@ -786,8 +786,8 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 "robot:order-config:edit", "#", "");
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 292, "清除测试数据", 290, 2, "", "", "F",
                 "robot:order-config:purge", "#", "清除王方扬与三个导单机器人的测试对话");
-        SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 293, "查看企得宝近30天订单", 290, 3, "", "", "F",
-                "robot:order-config:probe", "#", "拉取 foonsu.erp.orders.list 近30天第1页原文");
+        SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 293, "按订单号查企得宝订单", 290, 3, "", "", "F",
+                "robot:order-config:probe", "#", "与 ERP 订单助手同一条查单链路");
         jdbc.update("""
                 INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
                 SELECT 1, menu_id, 1 FROM sys_menu

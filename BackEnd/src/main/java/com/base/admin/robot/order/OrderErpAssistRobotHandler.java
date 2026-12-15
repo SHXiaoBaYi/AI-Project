@@ -1,6 +1,7 @@
 package com.base.admin.robot.order;
 
 import com.base.admin.domain.vo.OnlineKfDebaoTraceVO;
+import com.base.admin.domain.vo.RobotOrderDebaoLookupVO;
 import com.base.admin.robot.RobotReply;
 import com.base.admin.robot.RobotSessionService;
 import com.base.admin.robot.RobotProductRules;
@@ -509,27 +510,54 @@ public class OrderErpAssistRobotHandler {
             return "这个手机号对应多笔订单。请带上订单号（SO…）再查，避免把不相关的订单一起返回。";
         }
         OnlineKfDebaoTraceVO.OrderTrace hit = pickMatchedOrder(vo, parsed.orderNo());
+        String info = orderInfoText(vo, parsed);
         if (hit == null) {
             String error = vo == null ? "" : vo.getError();
-            String reply = isErpCallFailure(error) ? "ERP查询失败：" + error : "ERP查无此订单";
-            logLogistics(staffId, parsed.mobile(), "", "", scene == null ? "" : scene.intent(), reply,
+            logLogistics(staffId, parsed.mobile(), "", "", scene == null ? "" : scene.intent(), info,
                     false, error);
-            return reply;
+            return info;
         }
         String orderFacts = formatOrderBasic(hit, parsed);
         String traceFacts = formatRoutes(hit);
         String script = wantReply ? customerScript(scene, hit, parsed) : "";
         String intent = scene == null ? "" : scene.intent();
         logLogistics(staffId, parsed.mobile(), orderFacts, traceFacts, intent, script,
-                hit != null || !StringUtils.hasText(vo == null ? null : vo.getError()),
+                !StringUtils.hasText(vo == null ? null : vo.getError()),
                 vo == null ? "" : nullToEmpty(vo.getError()));
-        StringBuilder reply = new StringBuilder();
-        reply.append("### 订单基本信息\n").append(orderFacts);
-        reply.append("\n\n### 物流轨迹\n").append(StringUtils.hasText(traceFacts) ? traceFacts : "暂无物流轨迹");
-        if (wantReply) {
-            reply.append("\n\n### 给客户的标准回复\n").append(script);
+        if (!wantReply) {
+            return info;
         }
-        return reply.toString();
+        return info + "\n\n### 给客户的标准回复\n" + script;
+    }
+
+    /**
+     * 导单配置页按订单号查单。查询和展示与 ERP 订单助手的订单基本信息、物流轨迹相同，不生成客户话术，也不记跟单日志。
+     */
+    public RobotOrderDebaoLookupVO lookupForConfig(String orderNo) {
+        String no = orderNo == null ? "" : orderNo.trim();
+        RobotOrderDebaoLookupVO out = new RobotOrderDebaoLookupVO();
+        out.setOrderNo(no);
+        OnlineKfDebaoTraceVO vo = debaoPopClient.traceByKeys(debaoAppService.requireStored(), "", no, "");
+        out.setElapsedMs(vo.getElapsedMs());
+        out.setError(vo.getError());
+        var parsed = new OrderLogisticsUtteranceParser.Parsed(no, "", "", "", "", "", "", "", "", no);
+        out.setFound(pickMatchedOrder(vo, no) != null);
+        out.setReply(orderInfoText(vo, parsed));
+        return out;
+    }
+
+    /** 助手和导单配置共用的订单信息正文。查不到时返回「ERP查无此订单」或「ERP查询失败」。 */
+    static String orderInfoText(OnlineKfDebaoTraceVO vo, OrderLogisticsUtteranceParser.Parsed parsed) {
+        String orderNo = parsed == null ? "" : parsed.orderNo();
+        OnlineKfDebaoTraceVO.OrderTrace hit = pickMatchedOrder(vo, orderNo);
+        if (hit == null) {
+            String error = vo == null ? "" : vo.getError();
+            return isErpCallFailure(error) ? "ERP查询失败：" + error : "ERP查无此订单";
+        }
+        String orderFacts = formatOrderBasic(hit, parsed);
+        String traceFacts = formatRoutes(hit);
+        return "### 订单基本信息\n" + orderFacts
+                + "\n\n### 物流轨迹\n" + (StringUtils.hasText(traceFacts) ? traceFacts : "暂无物流轨迹");
     }
 
     private String customerScript(OrderTraceReplyAiAssist.Scene scene,

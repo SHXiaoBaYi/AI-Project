@@ -4,16 +4,16 @@ import com.base.admin.annotation.Log;
 import com.base.admin.annotation.RequiresPermission;
 import com.base.admin.common.PageResult;
 import com.base.admin.common.Result;
+import com.base.admin.domain.dto.RobotOrderDebaoLookupDTO;
 import com.base.admin.domain.dto.RobotOrderImportHintDTO;
 import com.base.admin.domain.dto.RobotOrderImportRuleDTO;
 import com.base.admin.domain.dto.RobotOrderTradePeriodDTO;
 import com.base.admin.domain.vo.RobotOrderImportRuleVO;
 import com.base.admin.domain.vo.RobotOrderImportSettingsVO;
-import com.base.admin.domain.vo.RobotOrderDebaoOrdersProbeVO;
+import com.base.admin.domain.vo.RobotOrderDebaoLookupVO;
 import com.base.admin.domain.vo.RobotOrderTesterPurgeVO;
 import com.base.admin.robot.LinkMonitorService;
-import com.base.admin.service.DebaoAppService;
-import com.base.admin.service.DebaoPopClient;
+import com.base.admin.robot.order.OrderErpAssistRobotHandler;
 import com.base.admin.robot.RobotProductRules;
 import com.base.admin.robot.RobotSessionService;
 import com.base.admin.robot.order.OrderImportConfigService;
@@ -44,8 +44,7 @@ public class RobotAdminController {
     private final RobotSessionService robotSessionService;
     private final OrderImportConfigService orderImportConfigService;
     private final OrderTesterDataPurgeService orderTesterDataPurgeService;
-    private final DebaoAppService debaoAppService;
-    private final DebaoPopClient debaoPopClient;
+    private final OrderErpAssistRobotHandler orderErpAssistRobotHandler;
 
     @Operation(summary = "意图列表")
     @GetMapping("/intents")
@@ -355,12 +354,12 @@ public class RobotAdminController {
         return Result.ok(orderTesterDataPurgeService.purgeTesterConversations());
     }
 
-    @Operation(summary = "拉取企得宝近 30 天订单列表原文，供核对返回字段")
-    @PostMapping("/order-import-config/debao-recent-orders")
+    @Operation(summary = "按订单号查企得宝订单，链路与 ERP 订单助手相同")
+    @PostMapping("/order-import-config/debao-order")
     @RequiresPermission("robot:order-config:probe")
-    @Log(title = "查看企得宝近30天订单", businessType = 0)
-    public Result<RobotOrderDebaoOrdersProbeVO> probeDebaoRecentOrders() {
-        return Result.ok(debaoPopClient.probeRecentOrders(debaoAppService.requireStored()));
+    @Log(title = "按订单号查企得宝订单", businessType = 0)
+    public Result<RobotOrderDebaoLookupVO> lookupDebaoOrder(@Valid @RequestBody RobotOrderDebaoLookupDTO dto) {
+        return Result.ok(orderErpAssistRobotHandler.lookupForConfig(dto.getOrderNo()));
     }
 
     @Operation(summary = "保存导单结果提示文案")

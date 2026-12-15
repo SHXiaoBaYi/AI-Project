@@ -4,7 +4,6 @@ import com.base.admin.domain.dto.OnlineKfDebaoTestDTO;
 import com.base.admin.domain.dto.OnlineKfDebaoTraceDTO;
 import com.base.admin.domain.vo.OnlineKfDebaoTestVO;
 import com.base.admin.domain.vo.OnlineKfDebaoTraceVO;
-import com.base.admin.domain.vo.RobotOrderDebaoOrdersProbeVO;
 import com.base.admin.service.DebaoAppService.Stored;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -59,6 +58,8 @@ public class DebaoPopClient {
     public static final String DEFAULT_PARTNER_ID = "foonsu-sdk-java-httpdns-20191113";
     public static final String DEFAULT_METHOD = "foonsu.erp.warehouse.list";
     public static final String METHOD_ORDERS_LIST = "foonsu.erp.orders.list";
+    /** 按订单编号确认是否存在。文档 https://open.7debao.com/7?page_id=1853 */
+    public static final String METHOD_ORDER_STATUS = "foonsu.erp.orders.listOrderStatus";
     public static final String METHOD_ROUTE_LIST = "foonsu.erp.routeRecord.list";
     /** 系统商品查询（商品信息/组合商品）；文档 pageSize 最大 50，无品名检索条件 */
     public static final String METHOD_SYS_GOODS_LIST = "foonsu.erp.sysGoods.list";
@@ -68,20 +69,12 @@ public class DebaoPopClient {
     private static final DateTimeFormatter GATEWAY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     /** 订单查询单页大小（文档上限 500） */
     private static final int ORDER_PAGE_SIZE = 200;
-    /** 导单配置页抽样：只取第 1 页，避免一次把 30 天全量摊到页面上 */
-    public static final int RECENT_ORDERS_PROBE_PAGE_SIZE = 5;
     /** 订单查询最多翻页数，防止拉全量（5 × 200 = 1000） */
     private static final int MAX_ORDER_PAGES = 5;
-    /** 按单号从今天往前找。30 天能盖住近 30 天抽样里已经出现的订单 */
-    public static final int ORDER_NO_LOOKBACK_DAYS = 30;
-    /** 文档单页上限。一天超过这个数就继续翻页，直到当天读完或对上单号 */
+    /** 文档单页上限。一天超过这个数就继续翻页，直到当天读完再匹配 */
     public static final int ORDER_NO_DAY_PAGE_SIZE = 500;
     /** 单日翻页保护（500 × 40 = 20000），避免 total 异常时不停请求 */
     private static final int ORDER_NO_DAY_MAX_PAGES = 40;
-    /** 同一波里一天一个任务。一天超过 500 条时，这一天再按页并行 */
-    private static final int ORDER_NO_DAY_WAVE = 30;
-    /** 整次按单号查询的墙上时间上限 */
-    private static final long ORDER_NO_DEADLINE_MS = 55_000L;
     /** 最多查询轨迹的运单号数量 */
     private static final int MAX_WAYBILLS = 20;
     /** 系统商品单页（文档上限 50） */
@@ -161,9 +154,9 @@ public class DebaoPopClient {
 
     /**
      * 按手机号 / 订单号 / 交易单号查物流（机器人跟单话术用）。
-     * 有订单编号时走 {@code foonsu.erp.orders.list}：从今天往前，一天一个并行请求。
-     * 当天超过 500 条时按页再并行（600 条就是 2 个请求），页数据聚合后再按 orderNo 匹配。
-     * 最多 30 天，整次不超过 55 秒。
+     * 有订单编号时先调 {@code foonsu.erp.orders.listOrderStatus}。返回里没有该单号就直接结束。
+     * 确认存在后走 {@code foonsu.erp.orders.list}：从今天起逐天往前，一天的订单拉全再匹配，匹配到就停。
+     * 当天超过 500 条时，多出来的页并行拉取。不设天数上限。
      * 没有单号时按修改时间查近 14 天手机号。
      */
     public OnlineKfDebaoTraceVO traceByKeys(Stored stored, String mobile, String orderNo, String tradeNo) {
@@ -225,6 +218,20 @@ public class DebaoPopClient {
         }
 
         boolean byNo = StringUtils.hasText(orderNo) || StringUtils.hasText(tradeNo);
+        if (StringUtils.hasText(orderNo)) {
+            OrderPresence presence = confirmOrderPresence(gateway, clientId, secret, partnerId, orderNo);
+            if (presence.error() != null) {
+                vo.setError(presence.error());
+                vo.setElapsedMs(System.currentTimeMillis() - start);
+                return vo;
+            }
+            if (!presence.present()) {
+                vo.setScannedOrders(0);
+                vo.setMatchedOrders(0);
+                vo.setElapsedMs(System.currentTimeMillis() - start);
+                return vo;
+            }
+        }
         ScanOrders found = byNo
                 ? scanByOrderNo(gateway, clientId, secret, partnerId, shopId, mobile, orderNo, tradeNo)
                 : scanOrders(gateway, clientId, secret, partnerId,
@@ -301,45 +308,80 @@ public class DebaoPopClient {
     private record ScanOrders(java.util.List<JsonNode> matched, int scanned, String error, boolean filterIgnored) {
     }
 
+    private record OrderPresence(boolean present, String error) {
+    }
+
     /**
-     * 按订单编号查。每天先并行打第 1 页；总数超过一页时，其余页并行拉回，聚合后再匹配。
-     * 命中即停。整次查询限制在 55 秒内。
+     * 查单第一步：用订单编号问 listOrderStatus。返回 data 里有该单号才算存在。
+     * 单号最多 50 个，这里一次只传当前这一单。
+     */
+    private OrderPresence confirmOrderPresence(String gateway, String clientId, String secret, String partnerId,
+                                               String orderNo) {
+        CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ORDER_STATUS, orderStatusQuery(orderNo));
+        if (call.error() != null) {
+            return new OrderPresence(false, "订单状态查询失败：" + call.error());
+        }
+        JsonNode root = call.json();
+        if (root == null || !root.path("success").asBoolean(false)) {
+            String msg = root == null ? "空响应"
+                    : root.path("msg").asText(root.path("errorCode").asText("未知错误"));
+            return new OrderPresence(false, "订单状态查询被网关拒绝：" + msg);
+        }
+        return new OrderPresence(orderStatusContains(root, orderNo), null);
+    }
+
+    /** listOrderStatus 请求体。orderNoList 必填，文档上限 50。 */
+    public static Map<String, Object> orderStatusQuery(String orderNo) {
+        Map<String, Object> biz = new LinkedHashMap<>();
+        List<String> orderNoList = new ArrayList<>();
+        if (StringUtils.hasText(orderNo)) {
+            orderNoList.add(orderNo.trim());
+        }
+        biz.put("orderNoList", orderNoList);
+        return biz;
+    }
+
+    /** 返回列表里的 orderNo 与查询单号一致（忽略大小写）才算这笔订单在。 */
+    public static boolean orderStatusContains(JsonNode root, String orderNo) {
+        if (root == null || !StringUtils.hasText(orderNo)) {
+            return false;
+        }
+        String want = orderNo.trim();
+        JsonNode list = root.path("data").path("data");
+        if (!list.isArray()) {
+            return false;
+        }
+        for (JsonNode node : list) {
+            if (want.equalsIgnoreCase(node.path("orderNo").asText("").trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 状态接口已确认订单存在后，从今天起逐天往前查。
+     * 一天先取第 1 页；超过 500 条时其余页并行拉回，聚合后再匹配。匹配到就停，不设回溯天数。
      */
     private ScanOrders scanByOrderNo(String gateway, String clientId, String secret, String partnerId,
                                      Long shopId, String mobile, String orderNo, String tradeNo) {
         int scanned = 0;
         LocalDateTime now = LocalDateTime.now();
-        long deadline = System.currentTimeMillis() + ORDER_NO_DEADLINE_MS;
-        int workers = Math.min(ORDER_NO_DAY_WAVE, ORDER_NO_LOOKBACK_DAYS);
-        ExecutorService days = Executors.newFixedThreadPool(workers);
         ExecutorService extraPages = Executors.newFixedThreadPool(4);
         try {
-            List<Future<ScanOrders>> tasks = new ArrayList<>();
-            for (int daysAgo = 0; daysAgo < ORDER_NO_LOOKBACK_DAYS; daysAgo++) {
-                String[] range = orderNoDayRange(now, daysAgo);
-                tasks.add(days.submit(() -> fetchDayAndMatch(gateway, clientId, secret, partnerId,
-                        range[0], range[1], shopId, mobile, orderNo, tradeNo, extraPages)));
-            }
-            for (Future<ScanOrders> task : tasks) {
-                long left = deadline - System.currentTimeMillis();
-                if (left <= 0) {
-                    break;
-                }
-                ScanOrders one;
-                try {
-                    one = task.get(left, TimeUnit.MILLISECONDS);
-                } catch (TimeoutException ex) {
-                    return new ScanOrders(java.util.List.of(), scanned, "订单查询失败：超过 55 秒", false);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
+            for (int daysAgo = 0; ; daysAgo++) {
+                if (Thread.currentThread().isInterrupted()) {
                     return new ScanOrders(java.util.List.of(), scanned, "订单查询失败：请求被中断", false);
-                } catch (ExecutionException ex) {
-                    Throwable cause = ex.getCause() == null ? ex : ex.getCause();
-                    return new ScanOrders(java.util.List.of(), scanned,
-                            "订单查询失败：" + cause.getMessage(), false);
+                }
+                String[] range = orderNoDayRange(now, daysAgo);
+                ScanOrders one = fetchDayAndMatch(gateway, clientId, secret, partnerId,
+                        range[0], range[1], shopId, mobile, orderNo, tradeNo, extraPages);
+                if (one.error() != null) {
+                    one = fetchDayAndMatch(gateway, clientId, secret, partnerId,
+                            range[0], range[1], shopId, mobile, orderNo, tradeNo, extraPages);
                 }
                 if (one.error() != null) {
-                    return new ScanOrders(one.matched(), scanned + one.scanned(), one.error(), false);
+                    return new ScanOrders(java.util.List.of(), scanned, one.error(), false);
                 }
                 scanned += one.scanned();
                 if (!one.matched().isEmpty()) {
@@ -347,10 +389,8 @@ public class DebaoPopClient {
                 }
             }
         } finally {
-            days.shutdownNow();
             extraPages.shutdownNow();
         }
-        return new ScanOrders(java.util.List.of(), scanned, null, false);
     }
 
     /**
@@ -451,88 +491,6 @@ public class DebaoPopClient {
     /** 按单号查某一天的第一页。单日超过 500 时由扫描循环继续翻页。不传订单编号。 */
     public static Map<String, Object> orderNoDayQuery(String beginDate, String endDate) {
         return orderListQuery(1, beginDate, endDate, "0", null, "", "", false, ORDER_NO_DAY_PAGE_SIZE);
-    }
-
-    /**
-     * 导单配置页核对用：按创建时间拉近 30 天订单第 1 页。
-     * 请求不带 orderNo / platformOrderNo，响应原文原样带回（过长截断）。
-     */
-    public RobotOrderDebaoOrdersProbeVO probeRecentOrders(Stored stored) {
-        RobotOrderDebaoOrdersProbeVO vo = new RobotOrderDebaoOrdersProbeVO();
-        LocalDateTime end = LocalDateTime.now();
-        LocalDateTime begin = end.minusDays(30);
-        String beginDate = begin.format(GATEWAY_TIME);
-        String endDate = end.format(GATEWAY_TIME);
-        vo.setBeginDate(beginDate);
-        vo.setEndDate(endDate);
-        vo.setTimeType("0");
-        vo.setPageIndex(1);
-        vo.setPageSize(RECENT_ORDERS_PROBE_PAGE_SIZE);
-        if (stored == null || !StringUtils.hasText(stored.clientId()) || !StringUtils.hasText(stored.clientSecret())) {
-            vo.setError("企得宝凭证缺失");
-            return vo;
-        }
-        String gateway = "prod".equalsIgnoreCase(stored.gatewayEnv()) ? GATEWAY_PROD : GATEWAY_TEST;
-        Map<String, Object> biz = recentOrdersProbeQuery(beginDate, endDate);
-        CallResult call = call(gateway, stored.clientId().trim(), stored.clientSecret().trim(),
-                DEFAULT_PARTNER_ID, METHOD_ORDERS_LIST, biz);
-        vo.setHttpStatus(call.httpStatus());
-        vo.setElapsedMs(call.elapsedMs());
-        vo.setError(call.error());
-        JsonNode root = call.json();
-        if (root != null) {
-            vo.setSuccess(root.path("success").asBoolean(false));
-            String msg = root.path("msg").asText("");
-            if (!StringUtils.hasText(msg)) {
-                msg = root.path("errorCode").asText("");
-            }
-            vo.setGatewayMsg(msg);
-            vo.setTotal(root.path("data").path("total").asInt(0));
-            JsonNode list = orderListOf(root);
-            if (list.isArray()) {
-                vo.setReturnedCount(list.size());
-                for (JsonNode order : list) {
-                    String orderNo = order.path("orderNo").asText("").trim();
-                    if (StringUtils.hasText(orderNo)) {
-                        vo.getOrderNos().add(orderNo);
-                    }
-                }
-                if (!list.isEmpty() && list.get(0).isObject()) {
-                    list.get(0).fieldNames().forEachRemaining(vo.getFirstOrderFields()::add);
-                }
-            }
-        }
-        vo.setResponseJson(prettyProbeBody(call.body()));
-        return vo;
-    }
-
-    /** 近 30 天抽样查询体。不传订单编号。 */
-    public static Map<String, Object> recentOrdersProbeQuery(String beginDate, String endDate) {
-        Map<String, Object> biz = new LinkedHashMap<>();
-        biz.put("pageIndex", 1);
-        biz.put("pageSize", RECENT_ORDERS_PROBE_PAGE_SIZE);
-        biz.put("beginDate", beginDate);
-        biz.put("endDate", endDate);
-        biz.put("timeType", "0");
-        return biz;
-    }
-
-    private String prettyProbeBody(String body) {
-        if (!StringUtils.hasText(body)) {
-            return "";
-        }
-        String text = body;
-        try {
-            JsonNode node = objectMapper.readTree(body);
-            text = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(node);
-        } catch (Exception ignored) {
-            text = body;
-        }
-        int cap = 120_000;
-        if (text.length() > cap) {
-            return text.substring(0, cap) + "\n…（响应过长，已截断）";
-        }
-        return text;
     }
 
     /**

@@ -77,16 +77,6 @@ class DebaoOrderTraceMapTest {
     }
 
     @Test
-    void recentOrdersProbeQueryHasNoOrderNo() {
-        var biz = DebaoPopClient.recentOrdersProbeQuery("2026-11-15 10:00:00", "2026-12-15 10:00:00");
-        assertEquals(1, biz.get("pageIndex"));
-        assertEquals(DebaoPopClient.RECENT_ORDERS_PROBE_PAGE_SIZE, biz.get("pageSize"));
-        assertEquals("0", biz.get("timeType"));
-        assertTrue(!biz.containsKey("orderNo"));
-        assertTrue(!biz.containsKey("platformOrderNo"));
-    }
-
-    @Test
     void orderListQueryDoesNotSendOrderNo() {
         var biz = DebaoPopClient.orderListQuery(1, "2026-11-14 00:00:00", "2026-12-14 00:00:00",
                 "0", null, "SO281A0902211948", "", true);
@@ -100,8 +90,39 @@ class DebaoOrderTraceMapTest {
     }
 
     @Test
+    void orderStatusQueryConfirmsTheOrderBeforeListing() throws Exception {
+        var biz = DebaoPopClient.orderStatusQuery(" SO281A0902929669 ");
+        var orderNoList = (java.util.List<?>) biz.get("orderNoList");
+        assertEquals(1, orderNoList.size());
+        assertEquals("SO281A0902929669", orderNoList.get(0));
+        var root = new ObjectMapper().readTree("""
+                {
+                  "success": true,
+                  "msg": "操作成功",
+                  "data": {
+                    "total": 1,
+                    "data": [
+                      {
+                        "orderNo": "SO281A0902929669",
+                        "orderStatus": "1",
+                        "platformRefundStatus": "0",
+                        "logisticsNoFlag": "1",
+                        "storageExceptionStatus": "2"
+                      }
+                    ]
+                  }
+                }
+                """);
+        assertTrue(DebaoPopClient.orderStatusContains(root, "so281a0902929669"));
+        assertTrue(!DebaoPopClient.orderStatusContains(root, "SO281A0902929668"));
+        var missing = new ObjectMapper().readTree("""
+                {"success":true,"data":{"total":0,"data":[]}}
+                """);
+        assertTrue(!DebaoPopClient.orderStatusContains(missing, "SO281A0902929669"));
+    }
+
+    @Test
     void orderNoLookupWalksOneDayAtATimeNewestFirst() {
-        assertEquals(30, DebaoPopClient.ORDER_NO_LOOKBACK_DAYS);
         var now = java.time.LocalDateTime.of(2026, 12, 15, 12, 19, 0);
         var today = DebaoPopClient.orderNoDayRange(now, 0);
         assertEquals("2026-12-15 00:00:00", today[0]);
@@ -109,9 +130,9 @@ class DebaoOrderTraceMapTest {
         var yesterday = DebaoPopClient.orderNoDayRange(now, 1);
         assertEquals("2026-12-14 00:00:00", yesterday[0]);
         assertEquals("2026-12-14 23:59:59", yesterday[1]);
-        var oldest = DebaoPopClient.orderNoDayRange(now, 29);
-        assertEquals("2026-11-16 00:00:00", oldest[0]);
-        assertEquals("2026-11-16 23:59:59", oldest[1]);
+        var older = DebaoPopClient.orderNoDayRange(now, 400);
+        assertEquals("2025-11-10 00:00:00", older[0]);
+        assertEquals("2025-11-10 23:59:59", older[1]);
         var biz = DebaoPopClient.orderNoDayQuery(today[0], today[1]);
         assertEquals(1, biz.get("pageIndex"));
         assertEquals(DebaoPopClient.ORDER_NO_DAY_PAGE_SIZE, biz.get("pageSize"));

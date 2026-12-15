@@ -258,24 +258,18 @@ export function purgeRobotOrderTesterDataApi() {
   return request.post<unknown, RobotOrderTesterPurge>('/robot/order-import-config/purge-tester-data');
 }
 
-export type RobotOrderDebaoOrdersProbe = {
-  beginDate?: string;
-  endDate?: string;
-  timeType?: string;
-  pageIndex?: number;
-  pageSize?: number;
-  httpStatus?: number;
+export type RobotOrderDebaoLookup = {
+  orderNo?: string;
+  found?: boolean;
   elapsedMs?: number;
   error?: string;
-  success?: boolean;
-  gatewayMsg?: string;
-  total?: number;
-  returnedCount?: number;
-  orderNos?: string[];
-  firstOrderFields?: string[];
-  responseJson?: string;
+  reply?: string;
 };
 
-export function probeRobotDebaoRecentOrdersApi() {
-  return request.post<unknown, RobotOrderDebaoOrdersProbe>('/robot/order-import-config/debao-recent-orders');
+export function lookupRobotDebaoOrderApi(orderNo: string) {
+  return request.post<unknown, RobotOrderDebaoLookup>(
+    '/robot/order-import-config/debao-order',
+    { orderNo },
+    { timeout: 0 },
+  );
 }
