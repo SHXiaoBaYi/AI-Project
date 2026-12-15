@@ -273,6 +273,25 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='机器人回调收到的群消息（钉钉 Stream /v1.0/im/bot/messages/get）'
                 """);
         jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS robot_order_unmentioned (
+                  id                   BIGINT        NOT NULL AUTO_INCREMENT,
+                  open_conversation_id VARCHAR(128)  NOT NULL,
+                  msg_id               VARCHAR(128)  NOT NULL DEFAULT '',
+                  staff_id             VARCHAR(64)   NOT NULL DEFAULT '',
+                  sender_nick          VARCHAR(128)  NOT NULL DEFAULT '',
+                  kind                 VARCHAR(16)   NOT NULL DEFAULT 'TEXT' COMMENT 'TEXT 或 FILE',
+                  file_name            VARCHAR(255)  NOT NULL DEFAULT '',
+                  content              MEDIUMTEXT    NOT NULL,
+                  consumed             TINYINT       NOT NULL DEFAULT 0 COMMENT '0 待纯@回收 1 已收录',
+                  create_at            BIGINT        NOT NULL DEFAULT 0,
+                  create_time          DATETIME      DEFAULT CURRENT_TIMESTAMP,
+                  is_active            TINYINT       NOT NULL DEFAULT 1,
+                  PRIMARY KEY (id),
+                  UNIQUE KEY uk_robot_order_unmentioned (open_conversation_id, msg_id),
+                  KEY idx_robot_order_unmentioned_staff (open_conversation_id, staff_id, consumed, create_at)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='下单群里没@机器人的消息，纯@时最多回看 2 条'
+                """);
+        jdbc.execute("""
                 CREATE TABLE IF NOT EXISTS robot_order_erp_file (
                   open_conversation_id VARCHAR(128)  NOT NULL,
                   boutique_erp         LONGBLOB      NULL COMMENT '最近一次 ERP 精品门店订单导入表',

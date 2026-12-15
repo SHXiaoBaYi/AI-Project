@@ -124,7 +124,7 @@ public class OrderGroupFilePullService {
                             continue;
                         }
                         GroupFile file = new GroupFile(item.path("id").asText(""), name,
-                                item.path("modifiedTime").asText(""), item.path("size").asLong(0));
+                                item.path("modifiedTime").asText(""), item.path("size").asLong(0), creatorOf(item));
                         if (isBoutiqueErpName(name) && boutique == null) {
                             boutique = file;
                         } else if (isColdErpName(name) && cold == null) {
@@ -351,7 +351,68 @@ public class OrderGroupFilePullService {
         return text.contains("convfile.space.read") || text.contains("群文件空间读权限");
     }
 
-    private record GroupFile(String id, String name, String createTime, long size) {
+    private record GroupFile(String id, String name, String createTime, long size, String creatorId) {
+    }
+
+    public record CaughtFile(String fileId, String name, String orderText, long createAtMs) {
+    }
+
+    /**
+     * 群里发文件无法 @。纯 @ 时按发送人补最近若干个群文件（创建者 unionId 对得上才算）。
+     */
+    public List<CaughtFile> latestSenderFiles(String openConversationId, String staffId, int limit) {
+        int cap = Math.max(0, Math.min(limit, 2));
+        if (cap == 0 || !StringUtils.hasText(openConversationId) || !StringUtils.hasText(staffId)) {
+            return List.of();
+        }
+        DingTalkAppService.Credential cred = xiaolingTongCredential();
+        if (cred == null) {
+            return List.of();
+        }
+        try {
+            String token = accessToken(cred);
+            String senderUnion = unionIdOf(oldAccessToken(cred), staffId.trim());
+            if (!StringUtils.hasText(senderUnion)) {
+                log.info("bare @ file backfill skipped, no unionId staff={}", staffId);
+                return List.of();
+            }
+            LocalDateTime windowStart = LocalDateTime.now().minusHours(24);
+            List<String> operators = operatorUnionIds(cred, openConversationId, windowStart);
+            String spaceId = "";
+            String unionId = "";
+            for (String candidate : operators) {
+                SpaceQuery space = querySpace(token, candidate, openConversationId.trim());
+                if (space.missingPermission()) {
+                    return List.of();
+                }
+                if (space.ok()) {
+                    spaceId = space.spaceId();
+                    unionId = candidate;
+                    break;
+                }
+            }
+            if (!StringUtils.hasText(spaceId)) {
+                return List.of();
+            }
+            List<CaughtFile> out = new ArrayList<>();
+            for (GroupFile file : listWindowFiles(token, spaceId, unionId, windowStart)) {
+                if (!senderUnion.equals(file.creatorId())) {
+                    continue;
+                }
+                byte[] bytes = download(token, spaceId, unionId, file);
+                List<String> texts = bytes == null ? List.of() : parseBytes(file.name(), bytes);
+                String joined = String.join("\n\n", texts).trim();
+                out.add(new CaughtFile(file.id(), file.name(), joined, 0L));
+                if (out.size() >= cap) {
+                    break;
+                }
+            }
+            log.info("bare @ sender files cid={} staff={} files={}", openConversationId, staffId, out.size());
+            return out;
+        } catch (Exception ex) {
+            log.warn("bare @ sender files failed cid={}: {}", openConversationId, ex.getMessage());
+            return List.of();
+        }
     }
 
     private List<GroupFile> listWindowFiles(String token, String spaceId, String unionId, LocalDateTime windowStart)
@@ -473,8 +534,22 @@ public class OrderGroupFilePullService {
         if (!StringUtils.hasText(id) || !seen.add(id)) {
             return out.size() >= MAX_FILES;
         }
-        out.add(new GroupFile(id, name, item.path("createTime").asText(""), size));
+        out.add(new GroupFile(id, name, item.path("createTime").asText(""), size, creatorOf(item)));
         return out.size() >= MAX_FILES;
+    }
+
+    static String creatorOf(JsonNode item) {
+        if (item == null) {
+            return "";
+        }
+        String id = item.path("creatorId").asText("");
+        if (!StringUtils.hasText(id)) {
+            id = item.path("modifierId").asText("");
+        }
+        if (!StringUtils.hasText(id) && item.path("creator").isObject()) {
+            id = item.path("creator").path("unionId").asText("");
+        }
+        return id == null ? "" : id.trim();
     }
 
     private static boolean fileOlderThan(JsonNode item, Instant start) {

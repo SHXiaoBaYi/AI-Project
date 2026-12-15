@@ -12,6 +12,7 @@ import com.base.admin.robot.order.OrderLogisticsUtteranceParser;
 import com.base.admin.robot.order.OrderRobotAgentService;
 import com.base.admin.robot.order.OrderShipRobotService;
 import com.base.admin.robot.order.OrderStructuredStoreService;
+import com.base.admin.robot.order.OrderUnmentionedCatchService;
 import com.base.admin.robot.order.OrderWindowMerger;
 import com.base.admin.robot.order.RobotAgentCode;
 import com.base.admin.service.DingTalkRobotAssistantService;
@@ -50,6 +51,7 @@ public class RobotIngressService {
     private final OrderShipRobotService orderShipRobotService;
     private final OrderRobotAgentService orderRobotAgentService;
     private final OrderStructuredStoreService orderStructuredStoreService;
+    private final OrderUnmentionedCatchService orderUnmentionedCatchService;
     private final JdbcTemplate jdbc;
     private final ObjectProvider<DingTalkRobotAssistantService> dingTalkRobotAssistantService;
 
@@ -110,12 +112,14 @@ public class RobotIngressService {
         boolean mentionedEarly = "2".equals(conversationType) && isMentioned(message, text);
         boolean orderGroupFile = orderGroup && "2".equals(conversationType);
         boolean shipPrivateEarly = shipRobot && "1".equals(conversationType);
+        // 下单群文件无法和 @ 放在同一条。先解析暂存，等这个人只 @、没发正文时再入库。
+        boolean holdForAt = orderGroup && !mentionedEarly;
         if (recordOrders && fileRef != null && StringUtils.hasText(conversationId)
                 && (!"2".equals(conversationType) || mentionedEarly || orderGroupFile)) {
             OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
                     conversationId, message.getMsgId(), staffId, blank(message.getSenderNick()),
                     fileRef.downloadCode(), fileRef.fileName(), robotCode, message.getCreateAt(),
-                    !shipPrivateEarly);
+                    !shipPrivateEarly && !holdForAt);
             fileBlocks = ingested.blocks();
             fileError = ingested.error() == null ? "" : ingested.error();
             if (ingested.texts() != null) {
@@ -140,7 +144,7 @@ public class RobotIngressService {
             OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
                     conversationId, picMsgId, staffId, blank(message.getSenderNick()),
                     pic.downloadCode(), pic.fileName(), robotCode, message.getCreateAt(),
-                    !shipPrivateEarly);
+                    !shipPrivateEarly && !holdForAt);
             fileBlocks += ingested.blocks();
             if (ingested.texts() != null) {
                 parsedFileTexts.addAll(ingested.texts());
@@ -169,19 +173,14 @@ public class RobotIngressService {
             boolean multiTurn = RobotProductRules.GROUP_MULTI_TURN_SKIP_AT
                     && sessionService.hasActiveMultiTurn(conversationType, conversationId, staffId);
             if (!mentioned && !multiTurn) {
-                if (orderGroupFile && fileRef != null) {
-                    if (fileBlocks > 0) {
-                        orderStructuredStoreService.saveRawAndLines("COLLECT", "group_file", conversationType,
-                                conversationId, staffId, message.getMsgId(), "FILE",
-                                fileRef.fileName(), "[file]" + blank(fileRef.fileName()), true);
-                        log.info("collect order-group file without @ cid={} blocks={}", conversationId, fileBlocks);
-                    } else if (StringUtils.hasText(fileError)) {
-                        DingTalkRobotAssistantService assistant = dingTalkRobotAssistantService.getObject();
-                        assistant.replyPlain(webhook, fileError);
-                    }
-                    return;
+                if (orderGroup && (fileRef != null || StringUtils.hasText(text))) {
+                    holdUnmentioned(conversationId, message, staffId, text, fileRef, parsedFileTexts);
                 }
-                log.info("robot ignore group message without @ conversationId={}", conversationId);
+                if (orderGroupFile && fileRef != null && StringUtils.hasText(fileError) && parsedFileTexts.isEmpty()) {
+                    DingTalkRobotAssistantService assistant = dingTalkRobotAssistantService.getObject();
+                    assistant.replyPlain(webhook, fileError);
+                }
+                log.info("robot hold group message without @ conversationId={}", conversationId);
                 return;
             }
             if (!mentioned && multiTurn) {
@@ -244,7 +243,11 @@ public class RobotIngressService {
                 return;
             }
             if ("2".equals(conversationType)) {
-                // 群内纯 @ 也不回导单说明，避免干扰；闲忙多轮除外由后续文字路径处理
+                if (orderGroup && mentioned) {
+                    int caught = orderUnmentionedCatchService.collectOnBareAt(
+                            conversationId, staffId, blank(message.getSenderNick()));
+                    log.info("bare @ backfill cid={} staff={} collected={}", conversationId, staffId, caught);
+                }
                 return;
             } else if (shipRobot) {
                 assistant.replyRobot(webhook, OrderImportRobotHandler.shipCapabilityReply());
@@ -333,6 +336,19 @@ public class RobotIngressService {
                 RobotCallContext.clear();
             }
         });
+    }
+
+    /** 没 @ 的下单群消息先暂存。文件下载码会过期，这里只留已经解析出的订单文本。 */
+    private void holdUnmentioned(String conversationId, ChatbotMessage message, String staffId, String text,
+                                 FileRef fileRef, java.util.List<String> parsedFileTexts) {
+        boolean file = fileRef != null;
+        String msgId = blank(message.getMsgId());
+        if (!StringUtils.hasText(msgId)) {
+            msgId = "unmentioned-" + System.currentTimeMillis();
+        }
+        orderUnmentionedCatchService.holdSeen(conversationId, msgId, staffId, blank(message.getSenderNick()),
+                message.getCreateAt(), file, file ? fileRef.fileName() : "",
+                parsedFileTexts, text);
     }
 
     /** 群标题含「下单」（当前消息或已建档群名）。 */
