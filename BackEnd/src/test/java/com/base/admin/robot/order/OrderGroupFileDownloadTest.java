@@ -57,6 +57,12 @@ class OrderGroupFileDownloadTest {
                 OrderGroupFilePullService.absoluteHttpUrl("oss.example.com/a.xlsx"));
         assertEquals("https://oss.example.com/a.xlsx",
                 OrderGroupFilePullService.absoluteHttpUrl("https://oss.example.com/a.xlsx"));
+        assertEquals("https://bucket.oss-cn-zhangjiakou.aliyuncs.com/a.xlsx",
+                OrderGroupFilePullService.absoluteHttpUrl(
+                        "//bucket.oss-cn-zhangjiakou-internal.aliyuncs.com/a.xlsx"));
+        assertEquals("https://bucket.oss-cn-hangzhou.aliyuncs.com/a.xlsx",
+                OrderGroupFilePullService.absoluteHttpUrl(
+                        "https://bucket.oss-cn-hangzhou-internal.aliyuncs.com/a.xlsx"));
     }
 
     @Test

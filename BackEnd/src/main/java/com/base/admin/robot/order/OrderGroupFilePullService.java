@@ -739,16 +739,29 @@ public class OrderGroupFilePullService {
         }
         Map<String, String> headers = signatureHeaders(info.path("headers"));
         StringBuilder problems = new StringBuilder();
+        java.util.Set<String> tried = new java.util.LinkedHashSet<>();
         for (String url : urls) {
+            String absolute = absoluteHttpUrl(url);
+            if (!tried.add(absolute)) {
+                continue;
+            }
             SignedFetch fetched;
             try {
-                fetched = fetchSigned(url, headers);
+                fetched = fetchSigned(absolute, headers);
             } catch (IllegalArgumentException ex) {
                 if (problems.length() > 0) {
                     problems.append("；");
                 }
                 problems.append(ex.getMessage() == null ? "下载地址无效" : ex.getMessage());
-                log.info("group file download url rejected name={} url={}", file.name(), urlHost(url));
+                log.info("group file download url rejected name={} host={}", file.name(), urlHost(absolute));
+                continue;
+            } catch (IOException ex) {
+                if (problems.length() > 0) {
+                    problems.append("；");
+                }
+                problems.append(urlHost(absolute)).append(" 连接失败");
+                log.info("group file download connect failed name={} host={} msg={}",
+                        file.name(), urlHost(absolute), ex.getMessage());
                 continue;
             }
             byte[] got = ungzipIfNeeded(fetched.body());
@@ -807,24 +820,26 @@ public class OrderGroupFilePullService {
     }
 
     /**
-     * 钉钉有时给的下载地址没有协议，形如 {@code //oss.../a.xlsx} 或 {@code oss.../a.xlsx}。
-     * 这种地址交给 {@link URI#toURL()} 会抛出 URI is not absolute，文件一步都下不来。
+     * 钉钉有时给的下载地址没有协议，形如 {@code //oss.../a.xlsx}。
+     * 生产机在阿里云上时，地址还经常是 {@code *-internal.aliyuncs.com}，外网连上去会一直超时。
+     * 这里补上 https，并把内网域名换成同一地域的公网域名。签名只跟路径有关，换域名仍然有效。
      */
     static String absoluteHttpUrl(String raw) {
         String text = raw == null ? "" : raw.trim();
         if (text.startsWith("//")) {
-            return "https:" + text;
+            text = "https:" + text;
+        } else {
+            int scheme = text.indexOf("://");
+            boolean hasScheme = scheme > 0 && scheme < 12 && !text.substring(0, scheme).contains("/");
+            if (!hasScheme) {
+                int slash = text.indexOf('/');
+                int dot = text.indexOf('.');
+                if (dot > 0 && (slash < 0 || dot < slash) && !text.contains(" ")) {
+                    text = "https://" + text;
+                }
+            }
         }
-        int scheme = text.indexOf("://");
-        if (scheme > 0 && scheme < 12 && !text.substring(0, scheme).contains("/")) {
-            return text;
-        }
-        int slash = text.indexOf('/');
-        int dot = text.indexOf('.');
-        if (dot > 0 && (slash < 0 || dot < slash) && !text.contains(" ")) {
-            return "https://" + text;
-        }
-        return text;
+        return text.replace("-internal.aliyuncs.com", ".aliyuncs.com");
     }
 
     private static URI httpUri(String url) {
