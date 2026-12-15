@@ -1086,10 +1086,12 @@ class OrderImportP0Test {
     }
 
     @Test
-    void debaoSoHitsPlatformOrderNoAndTradeNo() throws Exception {
+    void debaoSoMatchesOrderNoExactly() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         var byPlatform = mapper.readTree("{\"orderNo\":\"ERP-1\",\"platformOrderNo\":\"SO20261214001\"}");
-        assertTrue(DebaoPopClient.orderIdHit(byPlatform, "SO20261214001", ""));
+        assertFalse(DebaoPopClient.orderIdHit(byPlatform, "SO20261214001", ""));
+        var byOrderNo = mapper.readTree("{\"orderNo\":\"SO20261214001\",\"platformOrderNo\":\"其他\"}");
+        assertTrue(DebaoPopClient.orderIdHit(byOrderNo, "SO20261214001", ""));
         var byTrade = mapper.readTree("{\"orderNo\":\"ERP-2\",\"tradeNo\":\"kfb2026-12-11A-001\"}");
         assertTrue(DebaoPopClient.orderIdHit(byTrade, "", "kfb2026-12-11A-001"));
         assertFalse(DebaoPopClient.orderIdHit(byTrade, "SO-NOT-THIS", ""));

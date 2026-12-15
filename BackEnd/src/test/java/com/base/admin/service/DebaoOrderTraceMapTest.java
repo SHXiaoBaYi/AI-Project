@@ -77,15 +77,44 @@ class DebaoOrderTraceMapTest {
     }
 
     @Test
-    void orderListQueryKeepsSoOnOrderNoOnly() {
+    void orderListQueryDoesNotSendOrderNo() {
         var biz = DebaoPopClient.orderListQuery(1, "2026-11-14 00:00:00", "2026-12-14 00:00:00",
                 "0", null, "SO281A0902211948", "", true);
-        assertEquals("SO281A0902211948", biz.get("orderNo"));
         assertEquals("0", biz.get("timeType"));
+        assertTrue(!biz.containsKey("orderNo"));
         assertTrue(!biz.containsKey("platformOrderNo"));
         var wide = DebaoPopClient.orderListQuery(1, "2026-11-14 00:00:00", "2026-12-14 00:00:00",
                 "0", null, "SO281A0902211948", "", false);
         assertTrue(!wide.containsKey("orderNo"));
         assertTrue(!wide.containsKey("platformOrderNo"));
+    }
+
+    @Test
+    void orderNoMatchesOnlyTheOrderNoField() throws Exception {
+        var mapper = new ObjectMapper();
+        var hit = mapper.readTree("{\"orderNo\":\"SO281A0902211948\",\"platformOrderNo\":\"其他\"}");
+        var platformOnly = mapper.readTree("{\"orderNo\":\"ERP-1\",\"platformOrderNo\":\"SO281A0902211948\"}");
+        var prefix = mapper.readTree("{\"orderNo\":\"SO281A0902211948-1\"}");
+        assertTrue(DebaoPopClient.orderIdHit(hit, "SO281A0902211948", ""));
+        assertTrue(!DebaoPopClient.orderIdHit(platformOnly, "SO281A0902211948", ""));
+        assertTrue(!DebaoPopClient.orderIdHit(prefix, "SO281A0902211948", ""));
+    }
+
+    @Test
+    void nestedGoodsShopDoesNotReplaceOrderHeader() throws Exception {
+        var order = new ObjectMapper().readTree("""
+                {
+                  "orderNo": "SO281A0902710366",
+                  "buyerNick": "黎晶晶",
+                  "shopName": "吾悦店-精品",
+                  "ordersGoods": [
+                    {"platformGoodsName": "乳羔羊全羊", "quantity": 1, "shopName": "别的店", "buyerNick": "张三"}
+                  ]
+                }
+                """);
+        var trace = DebaoPopClient.toOrderTrace(order, "", "");
+        assertEquals("黎晶晶", trace.getBuyerName());
+        assertEquals("吾悦店-精品", trace.getShopName());
+        assertEquals("乳羔羊全羊 1件", trace.getGoodsSummary());
     }
 }

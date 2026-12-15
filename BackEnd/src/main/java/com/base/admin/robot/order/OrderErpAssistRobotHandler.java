@@ -563,8 +563,7 @@ public class OrderErpAssistRobotHandler {
             if (ot == null) {
                 continue;
             }
-            if (want.equalsIgnoreCase(nullToEmpty(ot.getOrderNo()))
-                    || want.equalsIgnoreCase(nullToEmpty(ot.getTradeNo()))) {
+            if (want.equals(nullToEmpty(ot.getOrderNo()).trim())) {
                 return ot;
             }
         }
