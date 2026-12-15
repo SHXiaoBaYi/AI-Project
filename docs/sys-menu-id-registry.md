@@ -79,7 +79,8 @@
 | **290** | **导单配置** | `robot/order-config/index`，`robot:order-config:list` |
 | **291** | **导单配置保存** | 按钮 `robot:order-config:edit` |
 | **292** | **清除测试数据** | 按钮 `robot:order-config:purge`，只清王方扬与三机器人的测试对话 |
-| **293–294** | **空闲（机器人导单扩展下一菜单从 293 起）** |
+| **293** | **查看企得宝近30天订单** | 按钮 `robot:order-config:probe`，拉取 orders.list 近 30 天第 1 页原文 |
+| **294** | **空闲（机器人导单扩展下一菜单从 294 起）** |
 
 ## 新增菜单检查清单
 

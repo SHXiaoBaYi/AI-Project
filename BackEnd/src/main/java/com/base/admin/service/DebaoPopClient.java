@@ -4,6 +4,7 @@ import com.base.admin.domain.dto.OnlineKfDebaoTestDTO;
 import com.base.admin.domain.dto.OnlineKfDebaoTraceDTO;
 import com.base.admin.domain.vo.OnlineKfDebaoTestVO;
 import com.base.admin.domain.vo.OnlineKfDebaoTraceVO;
+import com.base.admin.domain.vo.RobotOrderDebaoOrdersProbeVO;
 import com.base.admin.service.DebaoAppService.Stored;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -60,6 +61,8 @@ public class DebaoPopClient {
     private static final DateTimeFormatter GATEWAY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     /** 订单查询单页大小（文档上限 500） */
     private static final int ORDER_PAGE_SIZE = 200;
+    /** 导单配置页抽样：只取第 1 页，避免一次把 30 天全量摊到页面上 */
+    public static final int RECENT_ORDERS_PROBE_PAGE_SIZE = 5;
     /** 订单查询最多翻页数，防止拉全量（5 × 200 = 1000） */
     private static final int MAX_ORDER_PAGES = 5;
     /** 按单号查询用创建时间，单段不超过接口 31 天限制 */
@@ -328,6 +331,88 @@ public class DebaoPopClient {
             windowEnd = windowBegin;
         }
         return new ScanOrders(java.util.List.of(), scanned, null, ignored);
+    }
+
+    /**
+     * 导单配置页核对用：按创建时间拉近 30 天订单第 1 页。
+     * 请求不带 orderNo / platformOrderNo，响应原文原样带回（过长截断）。
+     */
+    public RobotOrderDebaoOrdersProbeVO probeRecentOrders(Stored stored) {
+        RobotOrderDebaoOrdersProbeVO vo = new RobotOrderDebaoOrdersProbeVO();
+        LocalDateTime end = LocalDateTime.now();
+        LocalDateTime begin = end.minusDays(30);
+        String beginDate = begin.format(GATEWAY_TIME);
+        String endDate = end.format(GATEWAY_TIME);
+        vo.setBeginDate(beginDate);
+        vo.setEndDate(endDate);
+        vo.setTimeType("0");
+        vo.setPageIndex(1);
+        vo.setPageSize(RECENT_ORDERS_PROBE_PAGE_SIZE);
+        if (stored == null || !StringUtils.hasText(stored.clientId()) || !StringUtils.hasText(stored.clientSecret())) {
+            vo.setError("企得宝凭证缺失");
+            return vo;
+        }
+        String gateway = "prod".equalsIgnoreCase(stored.gatewayEnv()) ? GATEWAY_PROD : GATEWAY_TEST;
+        Map<String, Object> biz = recentOrdersProbeQuery(beginDate, endDate);
+        CallResult call = call(gateway, stored.clientId().trim(), stored.clientSecret().trim(),
+                DEFAULT_PARTNER_ID, METHOD_ORDERS_LIST, biz);
+        vo.setHttpStatus(call.httpStatus());
+        vo.setElapsedMs(call.elapsedMs());
+        vo.setError(call.error());
+        JsonNode root = call.json();
+        if (root != null) {
+            vo.setSuccess(root.path("success").asBoolean(false));
+            String msg = root.path("msg").asText("");
+            if (!StringUtils.hasText(msg)) {
+                msg = root.path("errorCode").asText("");
+            }
+            vo.setGatewayMsg(msg);
+            vo.setTotal(root.path("data").path("total").asInt(0));
+            JsonNode list = orderListOf(root);
+            if (list.isArray()) {
+                vo.setReturnedCount(list.size());
+                for (JsonNode order : list) {
+                    String orderNo = order.path("orderNo").asText("").trim();
+                    if (StringUtils.hasText(orderNo)) {
+                        vo.getOrderNos().add(orderNo);
+                    }
+                }
+                if (!list.isEmpty() && list.get(0).isObject()) {
+                    list.get(0).fieldNames().forEachRemaining(vo.getFirstOrderFields()::add);
+                }
+            }
+        }
+        vo.setResponseJson(prettyProbeBody(call.body()));
+        return vo;
+    }
+
+    /** 近 30 天抽样查询体。不传订单编号。 */
+    public static Map<String, Object> recentOrdersProbeQuery(String beginDate, String endDate) {
+        Map<String, Object> biz = new LinkedHashMap<>();
+        biz.put("pageIndex", 1);
+        biz.put("pageSize", RECENT_ORDERS_PROBE_PAGE_SIZE);
+        biz.put("beginDate", beginDate);
+        biz.put("endDate", endDate);
+        biz.put("timeType", "0");
+        return biz;
+    }
+
+    private String prettyProbeBody(String body) {
+        if (!StringUtils.hasText(body)) {
+            return "";
+        }
+        String text = body;
+        try {
+            JsonNode node = objectMapper.readTree(body);
+            text = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(node);
+        } catch (Exception ignored) {
+            text = body;
+        }
+        int cap = 120_000;
+        if (text.length() > cap) {
+            return text.substring(0, cap) + "\n…（响应过长，已截断）";
+        }
+        return text;
     }
 
     /**

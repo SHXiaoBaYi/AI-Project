@@ -13,10 +13,12 @@ import {
   deleteRobotOrderTradePeriodApi,
   getRobotOrderImportConfigApi,
   listRobotOrderImportRulesApi,
+  probeRobotDebaoRecentOrdersApi,
   purgeRobotOrderTesterDataApi,
   saveRobotOrderImportHintApi,
   updateRobotOrderImportRuleApi,
   updateRobotOrderTradePeriodApi,
+  type RobotOrderDebaoOrdersProbe,
   type RobotOrderImportRule,
   type RobotOrderTradePeriod,
 } from '@/api/robot';
@@ -64,6 +66,8 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
   const [editingPeriod, setEditingPeriod] = useState<RobotOrderTradePeriod | null>(null);
   const [periods, setPeriods] = useState<RobotOrderTradePeriod[]>([]);
   const [purging, setPurging] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probe, setProbe] = useState<RobotOrderDebaoOrdersProbe | null>(null);
 
   const load = async () => {
     const data = await getRobotOrderImportConfigApi();
@@ -233,6 +237,51 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
         >
           一键清除王方扬的测试数据
         </PermissionButton>
+      </Card>
+
+      <Card
+        title='企得宝近 30 天订单'
+        className='max-w-4xl'
+      >
+        <p className='mb-3 text-sm text-neutral-500'>
+          按创建时间请求 foonsu.erp.orders.list，只取近 30 天第 1 页（5
+          条）。请求不带订单编号。下面展示网关原始返回，用来核对 orderNo 等字段实际长什么样。
+        </p>
+        <PermissionButton
+          perm='robot:order-config:probe'
+          loading={probing}
+          onClick={async () => {
+            setProbing(true);
+            try {
+              const result = await probeRobotDebaoRecentOrdersApi();
+              setProbe(result || null);
+            } finally {
+              setProbing(false);
+            }
+          }}
+        >
+          拉取近 30 天订单
+        </PermissionButton>
+        {probe ? (
+          <div className='mt-4 flex flex-col gap-2 text-sm'>
+            <div>
+              {probe.beginDate} ~ {probe.endDate}，timeType={probe.timeType || '0'}，第 {probe.pageIndex || 1} 页 /{' '}
+              {probe.pageSize || 5} 条
+            </div>
+            <div>
+              {probe.error
+                ? `请求失败：${probe.error}`
+                : `${probe.success ? '网关成功' : '网关未成功'}${probe.gatewayMsg ? `：${probe.gatewayMsg}` : ''}，共 ${probe.total ?? 0} 条，本页 ${probe.returnedCount ?? 0} 条，耗时 ${probe.elapsedMs ?? 0} 毫秒`}
+            </div>
+            {(probe.orderNos || []).length > 0 ? <div>本页 orderNo：{(probe.orderNos || []).join('，')}</div> : null}
+            {(probe.firstOrderFields || []).length > 0 ? (
+              <div>第一条订单字段：{(probe.firstOrderFields || []).join('，')}</div>
+            ) : null}
+            <pre className='max-h-96 overflow-auto rounded bg-neutral-50 p-3 text-xs break-all whitespace-pre-wrap'>
+              {probe.responseJson || '（空响应）'}
+            </pre>
+          </div>
+        ) : null}
       </Card>
 
       <Card

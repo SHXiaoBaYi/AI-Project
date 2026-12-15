@@ -737,7 +737,7 @@ public class RobotSchemaMigrator implements ApplicationRunner {
 
     private void ensureMenus() {
         SysMenuSeedSupport.assertIdsInRange(SysMenuIdRanges.Owner.ROBOT,
-                250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 290, 291, 292);
+                250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 290, 291, 292, 293);
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 250, "机器人", 0, 45, "/robot", "", "M",
                 "", "RobotOutlined", "多意图机器人后台");
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 251, "意图管理", 250, 1, "intent",
@@ -767,14 +767,21 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 "robot:order-config:edit", "#", "");
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 292, "清除测试数据", 290, 2, "", "", "F",
                 "robot:order-config:purge", "#", "清除王方扬与三个导单机器人的测试对话");
+        SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 293, "查看企得宝近30天订单", 290, 3, "", "", "F",
+                "robot:order-config:probe", "#", "拉取 foonsu.erp.orders.list 近30天第1页原文");
         jdbc.update("""
                 INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
                 SELECT 1, menu_id, 1 FROM sys_menu
-                WHERE menu_id BETWEEN 250 AND 260 OR menu_id IN (290, 291, 292)
+                WHERE menu_id BETWEEN 250 AND 260 OR menu_id IN (290, 291, 292, 293)
                 """);
         jdbc.update("""
                 INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
                 SELECT role_id, 292, 1 FROM sys_role_menu
+                WHERE menu_id = 291 AND is_active = 1
+                """);
+        jdbc.update("""
+                INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
+                SELECT role_id, 293, 1 FROM sys_role_menu
                 WHERE menu_id = 291 AND is_active = 1
                 """);
     }
