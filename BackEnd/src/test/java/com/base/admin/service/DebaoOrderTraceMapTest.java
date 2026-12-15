@@ -100,14 +100,22 @@ class DebaoOrderTraceMapTest {
     }
 
     @Test
-    void orderNoLookupUsesTheSameThirtyDayListQuery() {
-        assertEquals(30, DebaoPopClient.ORDER_NO_WINDOW_DAYS);
-        var biz = DebaoPopClient.orderListQuery(1, "2026-11-15 10:00:00", "2026-12-15 10:00:00",
-                "0", null, "SO3290897502467", "", false, DebaoPopClient.RECENT_ORDERS_PROBE_PAGE_SIZE);
-        assertEquals(DebaoPopClient.RECENT_ORDERS_PROBE_PAGE_SIZE, biz.get("pageSize"));
+    void orderNoLookupWalksOneDayAtATimeNewestFirst() {
+        assertEquals(20, DebaoPopClient.ORDER_NO_LOOKBACK_DAYS);
+        var now = java.time.LocalDateTime.of(2026, 12, 15, 12, 19, 0);
+        var today = DebaoPopClient.orderNoDayRange(now, 0);
+        assertEquals("2026-12-15 00:00:00", today[0]);
+        assertEquals("2026-12-15 12:19:00", today[1]);
+        var yesterday = DebaoPopClient.orderNoDayRange(now, 1);
+        assertEquals("2026-12-14 00:00:00", yesterday[0]);
+        assertEquals("2026-12-14 23:59:59", yesterday[1]);
+        var oldest = DebaoPopClient.orderNoDayRange(now, 19);
+        assertEquals("2026-11-26 00:00:00", oldest[0]);
+        assertEquals("2026-11-26 23:59:59", oldest[1]);
+        var biz = DebaoPopClient.orderNoDayQuery(today[0], today[1]);
+        assertEquals(1, biz.get("pageIndex"));
+        assertEquals(DebaoPopClient.ORDER_NO_DAY_PAGE_SIZE, biz.get("pageSize"));
         assertEquals("0", biz.get("timeType"));
-        assertEquals("2026-11-15 10:00:00", biz.get("beginDate"));
-        assertEquals("2026-12-15 10:00:00", biz.get("endDate"));
         assertTrue(!biz.containsKey("orderNo"));
         assertTrue(!biz.containsKey("platformOrderNo"));
     }
@@ -119,6 +127,8 @@ class DebaoOrderTraceMapTest {
         assertTrue(!DebaoPopClient.orderPageHasMore(20, 20, 200, -1));
         assertTrue(DebaoPopClient.orderPageHasMore(200, 200, 200, -1));
         assertTrue(!DebaoPopClient.orderPageHasMore(0, 0, 5, 100));
+        assertTrue(DebaoPopClient.orderPageHasMore(500, 500, 500, 1200));
+        assertTrue(!DebaoPopClient.orderPageHasMore(1200, 200, 500, 1200));
     }
 
     @Test

@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -65,15 +66,12 @@ public class DebaoPopClient {
     public static final int RECENT_ORDERS_PROBE_PAGE_SIZE = 5;
     /** 订单查询最多翻页数，防止拉全量（5 × 200 = 1000） */
     private static final int MAX_ORDER_PAGES = 5;
-    /**
-     * 按单号查询的时间窗。与导单配置「近 30 天订单」一致。
-     * 接口限制单次不超过 31 天；用 31 天时，多出来的那一天会把近 30 天的第一笔挤出首页，再叠加提前停翻页就对不上。
-     */
-    static final int ORDER_NO_WINDOW_DAYS = 30;
-    /** 按单号最多往前翻的时间段数（30 × 12 ≈ 一年） */
-    private static final int ORDER_NO_WINDOW_COUNT = 12;
-    /** 接口不能按订单编号过滤，单段内要翻完才能本地对上 orderNo */
-    private static final int ORDER_NO_MAX_PAGES = 25;
+    /** 按单号从今天往前找，最多 20 天 */
+    public static final int ORDER_NO_LOOKBACK_DAYS = 20;
+    /** 文档单页上限。一天超过这个数就继续翻页，直到当天读完或对上单号 */
+    public static final int ORDER_NO_DAY_PAGE_SIZE = 500;
+    /** 单日翻页保护（500 × 40 = 20000），避免 total 异常时不停请求 */
+    private static final int ORDER_NO_DAY_MAX_PAGES = 40;
     /** 最多查询轨迹的运单号数量 */
     private static final int MAX_WAYBILLS = 20;
     /** 系统商品单页（文档上限 50） */
@@ -153,8 +151,8 @@ public class DebaoPopClient {
 
     /**
      * 按手机号 / 订单号 / 交易单号查物流（机器人跟单话术用）。
-     * 有订单编号时走 {@code foonsu.erp.orders.list}，条件和导单配置「近 30 天订单」相同：
-     * 创建时间、每段 30 天、请求不带单号，再在返回列表里按 orderNo 全匹配。
+     * 有订单编号时走 {@code foonsu.erp.orders.list}：按创建时间从今天往前，一天内按每页 500 翻完，
+     * 对上 orderNo 就停；当天没有就查上一天，最多 20 天。
      * 没有单号时按修改时间查近 14 天手机号。
      */
     public OnlineKfDebaoTraceVO traceByKeys(Stored stored, String mobile, String orderNo, String tradeNo) {
@@ -293,66 +291,41 @@ public class DebaoPopClient {
     }
 
     /**
-     * 按订单编号查。走 {@code foonsu.erp.orders.list}，请求体与「近 30 天订单」相同，不传单号。
-     * 先按创建时间、再按修改时间，每 30 天一段往前翻，列表里只和 orderNo 全匹配。
+     * 按订单编号查。从今天往前，每天把当天订单翻完再匹配。
+     * 接口单页最多 500，超过就继续翻页；命中即停，没有就查上一天，最多 20 天。
      */
     private ScanOrders scanByOrderNo(String gateway, String clientId, String secret, String partnerId,
                                      Long shopId, String mobile, String orderNo, String tradeNo) {
         int scanned = 0;
-        LocalDateTime end = LocalDateTime.now();
-        LocalDateTime begin = end.minusDays(ORDER_NO_WINDOW_DAYS);
-        // 先打和导单配置「近 30 天订单」相同的一页：foonsu.erp.orders.list，创建时间，不传单号。
-        ScanOrders first = scanOrders(gateway, clientId, secret, partnerId,
-                begin.format(GATEWAY_TIME), end.format(GATEWAY_TIME), "0",
-                shopId, mobile, orderNo, tradeNo, false, 1, RECENT_ORDERS_PROBE_PAGE_SIZE);
-        scanned += first.scanned();
-        if (first.error() != null || !first.matched().isEmpty()) {
-            return new ScanOrders(first.matched(), scanned, first.error(), false);
-        }
-        for (String timeType : new String[]{"0", "1"}) {
-            ScanOrders local = scanNoAcrossWindows(gateway, clientId, secret, partnerId, shopId,
-                    mobile, orderNo, tradeNo, timeType);
-            scanned += local.scanned();
-            if (local.error() != null || !local.matched().isEmpty()) {
-                return new ScanOrders(local.matched(), scanned, local.error(), false);
-            }
-        }
-        return new ScanOrders(java.util.List.of(), scanned, null, false);
-    }
-
-    private ScanOrders scanNoAcrossWindows(String gateway, String clientId, String secret, String partnerId,
-                                           Long shopId, String mobile, String orderNo, String tradeNo,
-                                           String timeType) {
-        int scanned = 0;
-        boolean ignored = false;
-        LocalDateTime windowEnd = LocalDateTime.now();
-        for (int i = 0; i < ORDER_NO_WINDOW_COUNT; i++) {
-            LocalDateTime windowBegin = windowEnd.minusDays(ORDER_NO_WINDOW_DAYS);
-            String begin = windowBegin.format(GATEWAY_TIME);
-            String end = windowEnd.format(GATEWAY_TIME);
+        LocalDateTime now = LocalDateTime.now();
+        for (int daysAgo = 0; daysAgo < ORDER_NO_LOOKBACK_DAYS; daysAgo++) {
+            String[] range = orderNoDayRange(now, daysAgo);
             ScanOrders one = scanOrders(gateway, clientId, secret, partnerId,
-                    begin, end, timeType, shopId, mobile, orderNo, tradeNo, false,
-                    ORDER_NO_MAX_PAGES, ORDER_PAGE_SIZE);
-            // 大页空返回时，改用和导单页抽样相同的 pageSize 再查这一段。近 30 天抽样就是这条能出数的请求。
-            if (one.error() == null && one.scanned() == 0 && one.matched().isEmpty()) {
-                one = scanOrders(gateway, clientId, secret, partnerId,
-                        begin, end, timeType, shopId, mobile, orderNo, tradeNo, false,
-                        ORDER_NO_MAX_PAGES, RECENT_ORDERS_PROBE_PAGE_SIZE);
-            }
+                    range[0], range[1], "0", shopId, mobile, orderNo, tradeNo, false,
+                    ORDER_NO_DAY_MAX_PAGES, ORDER_NO_DAY_PAGE_SIZE);
             if (one.error() != null) {
-                return one;
+                return new ScanOrders(one.matched(), scanned + one.scanned(), one.error(), false);
             }
             scanned += one.scanned();
             if (!one.matched().isEmpty()) {
                 return new ScanOrders(one.matched(), scanned, null, false);
             }
-            if (one.filterIgnored()) {
-                ignored = true;
-                break;
-            }
-            windowEnd = windowBegin;
         }
-        return new ScanOrders(java.util.List.of(), scanned, null, ignored);
+        return new ScanOrders(java.util.List.of(), scanned, null, false);
+    }
+
+    /** 第 0 天是今天 0 点到当前时刻，更早的每一天是当天 0 点到 23:59:59。 */
+    public static String[] orderNoDayRange(LocalDateTime now, int daysAgo) {
+        LocalDateTime clock = now == null ? LocalDateTime.now() : now;
+        LocalDate day = clock.toLocalDate().minusDays(Math.max(0, daysAgo));
+        LocalDateTime begin = day.atStartOfDay();
+        LocalDateTime end = daysAgo <= 0 ? clock : day.atTime(23, 59, 59);
+        return new String[]{begin.format(GATEWAY_TIME), end.format(GATEWAY_TIME)};
+    }
+
+    /** 按单号查某一天的第一页。单日超过 500 时由扫描循环继续翻页。不传订单编号。 */
+    public static Map<String, Object> orderNoDayQuery(String beginDate, String endDate) {
+        return orderListQuery(1, beginDate, endDate, "0", null, "", "", false, ORDER_NO_DAY_PAGE_SIZE);
     }
 
     /**
