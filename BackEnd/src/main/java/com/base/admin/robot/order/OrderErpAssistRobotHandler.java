@@ -570,32 +570,86 @@ public class OrderErpAssistRobotHandler {
         return null;
     }
 
-    private static String formatOrderBasic(OnlineKfDebaoTraceVO.OrderTrace hit,
-                                           OrderLogisticsUtteranceParser.Parsed parsed) {
+    /**
+     * 订单基本信息按行成组，同一行用间隔号拼多个字段。没有值的字段不占行。
+     */
+    static String formatOrderBasic(OnlineKfDebaoTraceVO.OrderTrace hit,
+                                   OrderLogisticsUtteranceParser.Parsed parsed) {
+        String buyer = joinNamePhone(
+                hit == null ? "" : hit.getBuyerName(),
+                hit == null ? "" : hit.getBuyerContact());
+        String goods = hit == null ? "" : nullToEmpty(hit.getGoodsSummary()).trim();
+        String count = hit == null ? "" : nullToEmpty(hit.getGoodsCount()).trim();
+        if (StringUtils.hasText(goods) && StringUtils.hasText(count)
+                && (goods.contains("；") || !goods.endsWith(count))) {
+            goods = goods + "（共 " + count + "）";
+        } else if (!StringUtils.hasText(goods)) {
+            goods = count;
+        }
         StringBuilder sb = new StringBuilder();
-        sb.append("订单号：").append(firstNonBlank(
-                hit == null ? "" : hit.getOrderNo(), parsed.orderNo())).append('\n');
-        sb.append("销售：").append(dash(hit == null ? "" : hit.getSalesperson())).append('\n');
-        sb.append("发货人：").append(dash(hit == null ? "" : hit.getSenderName())).append('\n');
-        sb.append("下单人：").append(dash(hit == null ? "" : hit.getBuyerName())).append('\n');
-        sb.append("下单人联系方式：").append(dash(hit == null ? "" : hit.getBuyerContact())).append('\n');
-        sb.append("客服跟进人：").append(dash(firstNonBlank(
-                hit == null ? "" : hit.getFollowerName(), parsed == null ? "" : parsed.staffName()))).append('\n');
-        sb.append("下单时间：").append(dash(hit == null ? "" : hit.getOrderTime())).append('\n');
-        sb.append("店铺名称：").append(dash(hit == null ? "" : hit.getShopName())).append('\n');
-        sb.append("产品及数量：").append(dash(hit == null ? "" : hit.getGoodsSummary())).append('\n');
-        sb.append("商品数量：").append(dash(hit == null ? "" : hit.getGoodsCount())).append('\n');
-        sb.append("订单类别：").append(dash(hit == null ? "" : hit.getOrderCategory())).append('\n');
-        sb.append("第三方让利金额：").append(dash(hit == null ? "" : hit.getThirdDiscountAmount())).append('\n');
-        sb.append("订单重量：").append(dash(hit == null ? "" : hit.getOrderWeight())).append('\n');
-        sb.append("订单来源：").append(dash(hit == null ? "" : hit.getOrderSource())).append('\n');
-        sb.append("包裹重量：").append(dash(hit == null ? "" : hit.getPackageWeight())).append('\n');
-        sb.append("卖家备注：").append(dash(hit == null ? "" : hit.getSellerMessage())).append('\n');
-        sb.append("买家留言：").append(dash(hit == null ? "" : hit.getBuyerMessage())).append('\n');
-        sb.append("运单号：").append(dash(hit == null ? "" : hit.getLogisticsNo())).append('\n');
-        sb.append("平台备注：").append(dash(hit == null ? "" : hit.getPlatformRemark())).append('\n');
-        sb.append("系统备注：").append(dash(hit == null ? "" : hit.getSystemRemark()));
-        return sb.toString();
+        line(sb, pair("", firstNonBlank(hit == null ? "" : hit.getOrderNo(), parsed == null ? "" : parsed.orderNo())),
+                pair("", hit == null ? "" : hit.getShopName()),
+                pair("", hit == null ? "" : hit.getOrderCategory()));
+        line(sb, pair("下单", hit == null ? "" : hit.getOrderTime()),
+                pair("来源", hit == null ? "" : hit.getOrderSource()));
+        line(sb, pair("销售", hit == null ? "" : hit.getSalesperson()),
+                pair("发货", hit == null ? "" : hit.getSenderName()),
+                pair("下单人", buyer),
+                pair("跟进", firstNonBlank(
+                        hit == null ? "" : hit.getFollowerName(),
+                        parsed == null ? "" : parsed.staffName())));
+        line(sb, pair("", goods));
+        line(sb, pair("让利", hit == null ? "" : hit.getThirdDiscountAmount()),
+                pair("重量", hit == null ? "" : hit.getOrderWeight()),
+                pair("包裹", hit == null ? "" : hit.getPackageWeight()),
+                pair("运单", hit == null ? "" : hit.getLogisticsNo()));
+        line(sb, pair("卖家备注", hit == null ? "" : hit.getSellerMessage()),
+                pair("买家留言", hit == null ? "" : hit.getBuyerMessage()));
+        line(sb, pair("平台备注", hit == null ? "" : hit.getPlatformRemark()),
+                pair("系统备注", hit == null ? "" : hit.getSystemRemark()));
+        return sb.toString().trim();
+    }
+
+    private static String joinNamePhone(String name, String phone) {
+        String n = name == null ? "" : name.trim();
+        String p = phone == null ? "" : phone.trim();
+        if (!StringUtils.hasText(n)) {
+            return p;
+        }
+        if (!StringUtils.hasText(p) || n.contains(p)) {
+            return n;
+        }
+        return n + " " + p;
+    }
+
+    private static String pair(String label, String value) {
+        if (!StringUtils.hasText(value)) {
+            return "";
+        }
+        String text = value.trim();
+        return StringUtils.hasText(label) ? label + " " + text : text;
+    }
+
+    private static void line(StringBuilder sb, String... parts) {
+        StringBuilder row = new StringBuilder();
+        if (parts != null) {
+            for (String part : parts) {
+                if (!StringUtils.hasText(part)) {
+                    continue;
+                }
+                if (!row.isEmpty()) {
+                    row.append(" · ");
+                }
+                row.append(part.trim());
+            }
+        }
+        if (row.isEmpty()) {
+            return;
+        }
+        if (!sb.isEmpty()) {
+            sb.append('\n');
+        }
+        sb.append(row);
     }
 
     /** 网关、凭证、超时才算调用失败；查无订单不要带上这段。 */
@@ -636,10 +690,6 @@ public class OrderErpAssistRobotHandler {
         }
         String first = summary.split("；")[0].trim();
         return first.replaceFirst("\\s+\\d+(?:\\.\\d+)?件$", "").trim();
-    }
-
-    private static String dash(String value) {
-        return StringUtils.hasText(value) ? value.trim() : "—";
     }
 
     private static String firstNonBlank(String... values) {

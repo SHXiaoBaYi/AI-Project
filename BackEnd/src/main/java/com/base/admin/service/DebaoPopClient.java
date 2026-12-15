@@ -551,10 +551,14 @@ public class DebaoPopClient {
         return data.isArray() ? data : list;
     }
 
-    /** 运单号可能在订单头，也可能在 ordersLogistics / logisticsList 里。 */
+    /**
+     * 物流轨迹用订单头上的运单号和系统物流公司编码，对应 foonsu.erp.routeRecord.list。
+     * 没有运单号就不查轨迹。
+     */
     static String[] waybillOf(JsonNode order) {
-        String no = firstOrderText(order, "logisticsNo", "waybillNo", "expressNo", "mailNo");
-        String code = firstOrderText(order, "systemLogisticsCompanyCode", "logisticsCompanyCode", "cpCode");
+        JsonNode head = unwrapOrder(order);
+        String no = firstOrderText(head, "logisticsNo", "waybillNo", "expressNo", "mailNo");
+        String code = firstOrderText(head, "systemLogisticsCompanyCode", "logisticsCompanyCode", "cpCode");
         return new String[]{no, code};
     }
 
@@ -785,6 +789,14 @@ public class DebaoPopClient {
         }
     }
 
+    /**
+     * orders.list 订单头到助手展示项：
+     * 订单号 orderNo；发货人 sendName；下单人 buyerNick；下单时间 sourceCreateDate / createDate；
+     * 店铺 shopName；产品 ordersGoodsList.platformGoodsName + quantity；商品数量 goodsNum 或数量合计；
+     * 订单类别 orderKind；第三方让利 platformAgioAmount；订单重量 goodsWeight；
+     * 卖家备注 sellerMessage；买家留言 buyerMessage；运单号 logisticsNo；系统备注 remark。
+     * 销售、客服跟进人、包裹重量、平台备注、订单来源名称这几项，这份列表里没有对应字段。
+     */
     static OnlineKfDebaoTraceVO.OrderTrace toOrderTrace(JsonNode order, String logisticsNo, String companyCode) {
         order = unwrapOrder(order);
         OnlineKfDebaoTraceVO.OrderTrace trace = new OnlineKfDebaoTraceVO.OrderTrace();
@@ -850,22 +862,21 @@ public class DebaoPopClient {
         if (!StringUtils.hasText(trace.getFollowerName())) {
             trace.setFollowerName(labeled(remark, "客服跟进人", "跟进人", "跟单客服", "客服"));
         }
-        trace.setOrderTime(firstOrderText(order, "orderTime", "sourceCreateDate", "sourceCreateTime",
-                "createDate", "payDate", "orderDate"));
+        trace.setOrderTime(firstOrderText(order, "sourceCreateDate", "createDate", "orderTime", "sourceCreateTime",
+                "orderDate"));
         trace.setGoodsSummary(extractGoodsSummary(order));
         trace.setGoodsCount(goodsCountOf(order));
         trace.setOrderCategory(orderCategoryOf(order));
-        trace.setThirdDiscountAmount(firstOrderText(order, "thirdDiscountAmount", "thirdPartyDiscountAmount",
-                "platformDiscountAmount", "platformAgioAmount", "orderAgioAmount", "agioAmount",
-                "concessionAmount", "platformConcessionAmount", "thridDiscountAmount"));
-        trace.setOrderWeight(firstOrderText(order, "orderWeight", "goodsWeight", "weight"));
+        trace.setThirdDiscountAmount(firstOrderText(order, "platformAgioAmount", "thirdDiscountAmount",
+                "thirdPartyDiscountAmount", "platformDiscountAmount"));
+        trace.setOrderWeight(firstOrderText(order, "goodsWeight", "orderWeight", "weight"));
         trace.setOrderSource(firstOrderText(order, "orderSourceName", "sourceName", "orderFromName",
                 "tradeSource", "orderSource", "orderFrom", "platformName"));
         trace.setPackageWeight(firstOrderText(order, "packageWeight", "parcelWeight", "packWeight",
                 "logisticsWeight"));
         trace.setBuyerMessage(firstOrderText(order, "buyerMessage", "buyerMemo", "buyerRemark", "leaveMessage"));
         trace.setPlatformRemark(firstOrderText(order, "platformRemark", "platformMemo", "platformMessage"));
-        trace.setSystemRemark(firstOrderText(order, "systemRemark", "systemMemo", "sysRemark", "systemMessage"));
+        trace.setSystemRemark(firstOrderText(order, "remark", "systemRemark", "systemMemo", "sysRemark", "systemMessage"));
         if (!StringUtils.hasText(trace.getShopName())) {
             trace.setShopName(firstOrderText(order, "shopName", "shopNick"));
         }
@@ -1005,7 +1016,7 @@ public class DebaoPopClient {
 
     /**
      * 产品及数量只认订单商品：平台商品名称 + 数量。
-     * 企得宝有时把 ordersGoods 做成数组，有时单品直接给一个对象。
+     * orders.list 的商品行在 ordersGoodsList；旧数据也可能是 ordersGoods 数组或单个对象。
      */
     private static String extractGoodsSummary(JsonNode order) {
         StringBuilder sb = new StringBuilder();
@@ -1058,7 +1069,8 @@ public class DebaoPopClient {
     }
 
     private static String orderCategoryOf(JsonNode order) {
-        String named = firstOrderText(order, "orderTypeName", "orderCategoryName", "orderKindName", "orderCategory");
+        String named = firstOrderText(order, "orderKind", "orderTypeName", "orderCategoryName", "orderKindName",
+                "orderCategory");
         if (StringUtils.hasText(named) && !named.matches("\\d+")) {
             return named;
         }
@@ -1078,7 +1090,7 @@ public class DebaoPopClient {
         if (order == null || !order.isObject()) {
             return null;
         }
-        for (String key : new String[]{"ordersGoods", "orderGoods", "orderGoodsList"}) {
+        for (String key : new String[]{"ordersGoodsList", "ordersGoods", "orderGoods", "orderGoodsList"}) {
             JsonNode node = order.get(key);
             if (node != null && !node.isNull() && !node.isMissingNode()) {
                 return node;

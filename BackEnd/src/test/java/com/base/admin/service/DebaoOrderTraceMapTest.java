@@ -136,6 +136,65 @@ class DebaoOrderTraceMapTest {
     }
 
     @Test
+    void ordersListRowMapsDisplayFieldsAndWaybill() throws Exception {
+        var order = new ObjectMapper().readTree("""
+                {
+                  "orderNo": "SO3290897502467",
+                  "tradeNo": "2006666626111800001",
+                  "shopName": "XBY自建商城",
+                  "sourceCreateDate": "2026-11-21 10:15:19",
+                  "createDate": "2026-11-21 10:15:19",
+                  "payDate": "2026-11-18 18:05:56",
+                  "goodsWeight": 0,
+                  "platformAgioAmount": 0,
+                  "orderAgioAmount": 12,
+                  "systemLogisticsCompanyCode": null,
+                  "logisticsNo": null,
+                  "receiverName": "测试员",
+                  "receiverMobile": "13669927007",
+                  "buyerNick": "",
+                  "warehouseName": "MNY门店仓库",
+                  "orderKind": "销售订单",
+                  "remark": null,
+                  "sellerMessage": "",
+                  "buyerMessage": "",
+                  "sendName": null,
+                  "goodsNum": null,
+                  "platformCode": "98",
+                  "ordersGoodsList": [
+                    {"platformGoodsName": "小羯羊全羊", "quantity": 1, "goodsName": null},
+                    {"platformGoodsName": "小羯羊全羊", "quantity": 1, "goodsName": null},
+                    {"platformGoodsName": "冰碴驹俐全羊", "quantity": 1, "goodsName": null}
+                  ]
+                }
+                """);
+        var trace = DebaoPopClient.toOrderTrace(order, "", "");
+        assertEquals("SO3290897502467", trace.getOrderNo());
+        assertEquals("2026-11-21 10:15:19", trace.getOrderTime());
+        assertEquals("XBY自建商城", trace.getShopName());
+        assertEquals("小羯羊全羊 1件；小羯羊全羊 1件；冰碴驹俐全羊 1件", trace.getGoodsSummary());
+        assertEquals("3件", trace.getGoodsCount());
+        assertEquals("销售订单", trace.getOrderCategory());
+        assertEquals("0", trace.getThirdDiscountAmount());
+        assertEquals("0", trace.getOrderWeight());
+        assertEquals("", trace.getSalesperson());
+        assertEquals("", trace.getSenderName());
+        assertEquals("", trace.getBuyerName());
+        assertEquals("", trace.getBuyerContact());
+        assertEquals("", trace.getOrderSource());
+        assertEquals("", trace.getPackageWeight());
+        assertEquals("", trace.getLogisticsNo());
+        assertEquals("", DebaoPopClient.waybillOf(order)[0]);
+        assertEquals("", DebaoPopClient.waybillOf(order)[1]);
+
+        var shipped = order.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) shipped).put("logisticsNo", "SF3290897502467");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) shipped).put("systemLogisticsCompanyCode", "01");
+        assertEquals("SF3290897502467", DebaoPopClient.waybillOf(shipped)[0]);
+        assertEquals("01", DebaoPopClient.waybillOf(shipped)[1]);
+    }
+
+    @Test
     void nestedGoodsShopDoesNotReplaceOrderHeader() throws Exception {
         var order = new ObjectMapper().readTree("""
                 {
