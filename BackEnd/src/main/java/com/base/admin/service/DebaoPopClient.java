@@ -30,6 +30,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * 企业得宝(7debao) POP 网关客户端。
@@ -66,12 +72,16 @@ public class DebaoPopClient {
     public static final int RECENT_ORDERS_PROBE_PAGE_SIZE = 5;
     /** 订单查询最多翻页数，防止拉全量（5 × 200 = 1000） */
     private static final int MAX_ORDER_PAGES = 5;
-    /** 按单号从今天往前找，最多 20 天 */
-    public static final int ORDER_NO_LOOKBACK_DAYS = 20;
+    /** 按单号从今天往前找。30 天能盖住近 30 天抽样里已经出现的订单 */
+    public static final int ORDER_NO_LOOKBACK_DAYS = 30;
     /** 文档单页上限。一天超过这个数就继续翻页，直到当天读完或对上单号 */
     public static final int ORDER_NO_DAY_PAGE_SIZE = 500;
     /** 单日翻页保护（500 × 40 = 20000），避免 total 异常时不停请求 */
     private static final int ORDER_NO_DAY_MAX_PAGES = 40;
+    /** 同一波里一天一个任务。一天超过 500 条时，这一天再按页并行 */
+    private static final int ORDER_NO_DAY_WAVE = 30;
+    /** 整次按单号查询的墙上时间上限 */
+    private static final long ORDER_NO_DEADLINE_MS = 55_000L;
     /** 最多查询轨迹的运单号数量 */
     private static final int MAX_WAYBILLS = 20;
     /** 系统商品单页（文档上限 50） */
@@ -151,8 +161,9 @@ public class DebaoPopClient {
 
     /**
      * 按手机号 / 订单号 / 交易单号查物流（机器人跟单话术用）。
-     * 有订单编号时走 {@code foonsu.erp.orders.list}：按创建时间从今天往前，一天内按每页 500 翻完，
-     * 对上 orderNo 就停；当天没有就查上一天，最多 20 天。
+     * 有订单编号时走 {@code foonsu.erp.orders.list}：从今天往前，一天一个并行请求。
+     * 当天超过 500 条时按页再并行（600 条就是 2 个请求），页数据聚合后再按 orderNo 匹配。
+     * 最多 30 天，整次不超过 55 秒。
      * 没有单号时按修改时间查近 14 天手机号。
      */
     public OnlineKfDebaoTraceVO traceByKeys(Stored stored, String mobile, String orderNo, String tradeNo) {
@@ -291,27 +302,141 @@ public class DebaoPopClient {
     }
 
     /**
-     * 按订单编号查。从今天往前，每天把当天订单翻完再匹配。
-     * 接口单页最多 500，超过就继续翻页；命中即停，没有就查上一天，最多 20 天。
+     * 按订单编号查。每天先并行打第 1 页；总数超过一页时，其余页并行拉回，聚合后再匹配。
+     * 命中即停。整次查询限制在 55 秒内。
      */
     private ScanOrders scanByOrderNo(String gateway, String clientId, String secret, String partnerId,
                                      Long shopId, String mobile, String orderNo, String tradeNo) {
         int scanned = 0;
         LocalDateTime now = LocalDateTime.now();
-        for (int daysAgo = 0; daysAgo < ORDER_NO_LOOKBACK_DAYS; daysAgo++) {
-            String[] range = orderNoDayRange(now, daysAgo);
-            ScanOrders one = scanOrders(gateway, clientId, secret, partnerId,
-                    range[0], range[1], "0", shopId, mobile, orderNo, tradeNo, false,
-                    ORDER_NO_DAY_MAX_PAGES, ORDER_NO_DAY_PAGE_SIZE);
-            if (one.error() != null) {
-                return new ScanOrders(one.matched(), scanned + one.scanned(), one.error(), false);
+        long deadline = System.currentTimeMillis() + ORDER_NO_DEADLINE_MS;
+        int workers = Math.min(ORDER_NO_DAY_WAVE, ORDER_NO_LOOKBACK_DAYS);
+        ExecutorService days = Executors.newFixedThreadPool(workers);
+        ExecutorService extraPages = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<ScanOrders>> tasks = new ArrayList<>();
+            for (int daysAgo = 0; daysAgo < ORDER_NO_LOOKBACK_DAYS; daysAgo++) {
+                String[] range = orderNoDayRange(now, daysAgo);
+                tasks.add(days.submit(() -> fetchDayAndMatch(gateway, clientId, secret, partnerId,
+                        range[0], range[1], shopId, mobile, orderNo, tradeNo, extraPages)));
             }
-            scanned += one.scanned();
-            if (!one.matched().isEmpty()) {
-                return new ScanOrders(one.matched(), scanned, null, false);
+            for (Future<ScanOrders> task : tasks) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) {
+                    break;
+                }
+                ScanOrders one;
+                try {
+                    one = task.get(left, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException ex) {
+                    return new ScanOrders(java.util.List.of(), scanned, "订单查询失败：超过 55 秒", false);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return new ScanOrders(java.util.List.of(), scanned, "订单查询失败：请求被中断", false);
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause() == null ? ex : ex.getCause();
+                    return new ScanOrders(java.util.List.of(), scanned,
+                            "订单查询失败：" + cause.getMessage(), false);
+                }
+                if (one.error() != null) {
+                    return new ScanOrders(one.matched(), scanned + one.scanned(), one.error(), false);
+                }
+                scanned += one.scanned();
+                if (!one.matched().isEmpty()) {
+                    return new ScanOrders(one.matched(), scanned, null, false);
+                }
             }
+        } finally {
+            days.shutdownNow();
+            extraPages.shutdownNow();
         }
         return new ScanOrders(java.util.List.of(), scanned, null, false);
+    }
+
+    /**
+     * 一天一个请求。第 1 页带回 total 后，超出 500 的页并行补齐，再在这一天的订单里匹配。
+     */
+    private ScanOrders fetchDayAndMatch(String gateway, String clientId, String secret, String partnerId,
+                                        String beginDate, String endDate, Long shopId,
+                                        String mobile, String orderNo, String tradeNo,
+                                        ExecutorService extraPages) {
+        OrderPage first = fetchOrderPage(gateway, clientId, secret, partnerId,
+                beginDate, endDate, shopId, 1, ORDER_NO_DAY_PAGE_SIZE);
+        if (first.error() != null) {
+            return new ScanOrders(java.util.List.of(), 0, first.error(), false);
+        }
+        List<JsonNode> all = new ArrayList<>(first.orders());
+        int pages = orderNoPageCount(first.total(), ORDER_NO_DAY_PAGE_SIZE);
+        if (pages > 1) {
+            List<Future<OrderPage>> rest = new ArrayList<>();
+            for (int page = 2; page <= pages; page++) {
+                int pageNo = page;
+                rest.add(extraPages.submit(() -> fetchOrderPage(gateway, clientId, secret, partnerId,
+                        beginDate, endDate, shopId, pageNo, ORDER_NO_DAY_PAGE_SIZE)));
+            }
+            for (Future<OrderPage> task : rest) {
+                OrderPage more;
+                try {
+                    more = task.get(20, TimeUnit.SECONDS);
+                } catch (TimeoutException ex) {
+                    return new ScanOrders(java.util.List.of(), all.size(), "订单查询失败：当天翻页超时", false);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return new ScanOrders(java.util.List.of(), all.size(), "订单查询失败：请求被中断", false);
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause() == null ? ex : ex.getCause();
+                    return new ScanOrders(java.util.List.of(), all.size(),
+                            "订单查询失败：" + cause.getMessage(), false);
+                }
+                if (more.error() != null) {
+                    return new ScanOrders(java.util.List.of(), all.size(), more.error(), false);
+                }
+                all.addAll(more.orders());
+            }
+        }
+        List<JsonNode> matched = new ArrayList<>();
+        for (JsonNode order : all) {
+            if (orderMatches(order, mobile, orderNo, tradeNo)) {
+                matched.add(order);
+            }
+        }
+        return new ScanOrders(matched, all.size(), null, false);
+    }
+
+    /** 600 条、每页 500，就是 2 页。不足一页按 1 页算。 */
+    public static int orderNoPageCount(int total, int pageSize) {
+        int size = pageSize > 0 ? pageSize : ORDER_NO_DAY_PAGE_SIZE;
+        if (total <= size) {
+            return 1;
+        }
+        int pages = (total + size - 1) / size;
+        return Math.min(Math.max(pages, 1), ORDER_NO_DAY_MAX_PAGES);
+    }
+
+    private record OrderPage(List<JsonNode> orders, int total, String error) {
+    }
+
+    private OrderPage fetchOrderPage(String gateway, String clientId, String secret, String partnerId,
+                                     String beginDate, String endDate, Long shopId, int page, int pageSize) {
+        Map<String, Object> biz = orderListQuery(page, beginDate, endDate, "0", shopId,
+                "", "", false, pageSize);
+        CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ORDERS_LIST, biz);
+        if (call.error() != null) {
+            return new OrderPage(java.util.List.of(), 0, "订单查询失败：" + call.error());
+        }
+        JsonNode root = call.json();
+        if (root == null || !root.path("success").asBoolean(false)) {
+            String msg = root == null ? "空响应"
+                    : root.path("msg").asText(root.path("errorCode").asText("未知错误"));
+            return new OrderPage(java.util.List.of(), 0, "订单查询被网关拒绝：" + msg);
+        }
+        JsonNode list = orderListOf(root);
+        List<JsonNode> orders = new ArrayList<>();
+        if (list.isArray()) {
+            list.forEach(orders::add);
+        }
+        int total = root.path("data").has("total") ? root.path("data").path("total").asInt(orders.size()) : orders.size();
+        return new OrderPage(orders, total, null);
     }
 
     /** 第 0 天是今天 0 点到当前时刻，更早的每一天是当天 0 点到 23:59:59。 */

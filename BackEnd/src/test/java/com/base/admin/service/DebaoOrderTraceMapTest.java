@@ -101,7 +101,7 @@ class DebaoOrderTraceMapTest {
 
     @Test
     void orderNoLookupWalksOneDayAtATimeNewestFirst() {
-        assertEquals(20, DebaoPopClient.ORDER_NO_LOOKBACK_DAYS);
+        assertEquals(30, DebaoPopClient.ORDER_NO_LOOKBACK_DAYS);
         var now = java.time.LocalDateTime.of(2026, 12, 15, 12, 19, 0);
         var today = DebaoPopClient.orderNoDayRange(now, 0);
         assertEquals("2026-12-15 00:00:00", today[0]);
@@ -109,15 +109,19 @@ class DebaoOrderTraceMapTest {
         var yesterday = DebaoPopClient.orderNoDayRange(now, 1);
         assertEquals("2026-12-14 00:00:00", yesterday[0]);
         assertEquals("2026-12-14 23:59:59", yesterday[1]);
-        var oldest = DebaoPopClient.orderNoDayRange(now, 19);
-        assertEquals("2026-11-26 00:00:00", oldest[0]);
-        assertEquals("2026-11-26 23:59:59", oldest[1]);
+        var oldest = DebaoPopClient.orderNoDayRange(now, 29);
+        assertEquals("2026-11-16 00:00:00", oldest[0]);
+        assertEquals("2026-11-16 23:59:59", oldest[1]);
         var biz = DebaoPopClient.orderNoDayQuery(today[0], today[1]);
         assertEquals(1, biz.get("pageIndex"));
         assertEquals(DebaoPopClient.ORDER_NO_DAY_PAGE_SIZE, biz.get("pageSize"));
         assertEquals("0", biz.get("timeType"));
         assertTrue(!biz.containsKey("orderNo"));
         assertTrue(!biz.containsKey("platformOrderNo"));
+        assertEquals(1, DebaoPopClient.orderNoPageCount(57, 500));
+        assertEquals(1, DebaoPopClient.orderNoPageCount(500, 500));
+        assertEquals(2, DebaoPopClient.orderNoPageCount(600, 500));
+        assertEquals(2, DebaoPopClient.orderNoPageCount(1000, 500));
     }
 
     @Test
