@@ -13,6 +13,8 @@ public class OrderBatch {
     private String memberName = "";
     private String salesperson = "";
     private String footerRemark = "";
+    /** 来源发货单第一行标题，如「发货单-线下客服丹丹-李巧玉」。 */
+    private String sheetTitle = "";
     /** 企得宝商品主数据回填说明（整批） */
     private String goodsLookupNote = "";
     private final List<OrderLine> lines = new ArrayList<>();
@@ -55,6 +57,14 @@ public class OrderBatch {
 
     public void setFooterRemark(String footerRemark) {
         this.footerRemark = footerRemark == null ? "" : footerRemark;
+    }
+
+    public String getSheetTitle() {
+        return sheetTitle;
+    }
+
+    public void setSheetTitle(String sheetTitle) {
+        this.sheetTitle = sheetTitle == null ? "" : sheetTitle;
     }
 
     public String getGoodsLookupNote() {

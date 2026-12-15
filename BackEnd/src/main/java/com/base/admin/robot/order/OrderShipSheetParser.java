@@ -54,6 +54,7 @@ public class OrderShipSheetParser {
         if (header == null) {
             return batch;
         }
+        batch.setSheetTitle(readSheetTitle(sheet, headerRowIdx));
         Map<String, Integer> col = mapHeader(header);
         OrderLine last = null;
         for (int r = headerRowIdx + 1; r <= sheet.getLastRowNum(); r++) {
@@ -229,6 +230,26 @@ public class OrderShipSheetParser {
             sb.append(formatter.formatCellValue(cell)).append(' ');
         }
         return sb.toString();
+    }
+
+    private String readSheetTitle(Sheet sheet, int headerRowIdx) {
+        for (int i = 0; i < headerRowIdx; i++) {
+            Row row = sheet.getRow(i);
+            if (row == null) {
+                continue;
+            }
+            String text = rowText(row).replace(" ", "");
+            int at = text.indexOf("发货单");
+            if (at >= 0) {
+                String title = text.substring(at).trim();
+                int cut = title.indexOf("序号");
+                if (cut > 0) {
+                    title = title.substring(0, cut).trim();
+                }
+                return title;
+            }
+        }
+        return "";
     }
 
     private static int columnOf(Map<String, Integer> col, String keyword, int fallback) {

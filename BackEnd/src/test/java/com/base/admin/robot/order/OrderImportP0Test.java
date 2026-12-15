@@ -2,6 +2,7 @@ package com.base.admin.robot.order;
 
 import com.base.admin.service.DebaoPopClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.FillPatternType;
 import org.apache.poi.ss.usermodel.IndexedColors;
@@ -12,8 +13,11 @@ import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 
+import org.springframework.core.io.ClassPathResource;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
@@ -746,6 +750,36 @@ class OrderImportP0Test {
         byte[] png = new OrderShipCompletedImageRenderer().render(batch);
         assertTrue(png.length > 32);
         assertEquals("地址：已按区/县补全市「三明市」", OrderShipExcelReply.remarkOf(batch.getLines().get(0)));
+    }
+
+    @Test
+    void shipSheetMergesSameReceiverAndKeepsServiceTitle() throws Exception {
+        byte[] template;
+        try (InputStream in = new ClassPathResource("order-templates/ship-sheet3.xlsx").getInputStream()) {
+            template = in.readAllBytes();
+        }
+        OrderBatch parsed = new OrderShipSheetParser().parse(template);
+        assertEquals("发货单-线下客服丹丹-李巧玉", parsed.getSheetTitle());
+        parsed.setSalesperson("小巴依4000005181");
+        byte[] written = new OrderExcelWriter().writeShipSheet(parsed);
+        DataFormatter fmt = new DataFormatter();
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(written))) {
+            Sheet sheet = wb.getSheet("Sheet3");
+            String title = fmt.formatCellValue(sheet.getRow(0).getCell(0));
+            assertEquals("发货单-线下客服丹丹-李巧玉", title);
+            assertEquals("1", fmt.formatCellValue(sheet.getRow(2).getCell(0)));
+            assertEquals("乳羔羊全羊", fmt.formatCellValue(sheet.getRow(2).getCell(6)));
+            assertEquals("新疆胡杨鸽", fmt.formatCellValue(sheet.getRow(3).getCell(6)));
+            assertEquals("", fmt.formatCellValue(sheet.getRow(3).getCell(3)));
+            boolean mergedReceiver = false;
+            for (CellRangeAddress region : sheet.getMergedRegions()) {
+                if (region.getFirstRow() == 2 && region.getLastRow() == 3
+                        && region.getFirstColumn() == 3 && region.getLastColumn() == 3) {
+                    mergedReceiver = true;
+                }
+            }
+            assertTrue(mergedReceiver);
+        }
     }
 
     @Test

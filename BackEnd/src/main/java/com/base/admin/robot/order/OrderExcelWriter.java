@@ -5,6 +5,7 @@ import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.VerticalAlignment;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -18,6 +19,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * 基于样表模板导出：发货单 Sheet3 / ERP 精品 / ERP 冷鲜顺丰，保留样式与合并单元格。
@@ -29,6 +31,7 @@ public class OrderExcelWriter {
     private static final String ERP_BOUTIQUE_TPL = "order-templates/erp-boutique.xls";
     private static final String ERP_COLD_TPL = "order-templates/erp-cold-sf.xls";
     private static final String DEFAULT_SENDER_MOBILE = "4000005181";
+    private static final Pattern GLUED_MOBILE = Pattern.compile("(?:1\\d{10}|400\\d{7})");
 
     public byte[] writeShipSheet(OrderBatch batch) throws Exception {
         try (InputStream in = new ClassPathResource(SHIP_TPL).getInputStream();
@@ -54,66 +57,78 @@ public class OrderExcelWriter {
 
             Row title = sheet.getRow(0);
             if (title != null && title.getCell(0) != null) {
-                String sp = StringUtils.hasText(batch.getSalesperson()) ? batch.getSalesperson() : "小灵通";
-                title.getCell(0).setCellValue("发货单-" + sp);
+                String titleText = shipTitle(batch);
+                if (StringUtils.hasText(titleText)) {
+                    title.getCell(0).setCellValue(titleText);
+                }
             }
 
             List<OrderLine> lines = batch.getLines();
+            List<List<OrderLine>> groups = groupSameShipment(lines);
             int firstDataRow = 2; // 0-based → Excel R3
             int r = firstDataRow;
-            int lastSeq = Integer.MIN_VALUE;
-            int seqMergeStart = -1;
-            List<int[]> seqMerges = new ArrayList<>();
+            int displaySeq = 1;
 
-            for (OrderLine line : lines) {
-                Row row = sheet.createRow(r);
-                row.setHeight(dataHeight);
-                for (int c = 0; c < 11; c++) {
-                    Cell cell = row.createCell(c);
-                    if (dataStyles[c] != null) {
-                        cell.setCellStyle(dataStyles[c]);
+            for (List<OrderLine> group : groups) {
+                int groupStart = r;
+                OrderLine head = group.get(0);
+                String senderName = stripGluedMobile(head.getSenderName());
+                String senderMobile = firstNonBlank(stripGluedMobile(head.getSenderMobile()),
+                        mobileIn(head.getSenderName()), DEFAULT_SENDER_MOBILE);
+                String receiverName = head.getReceiverName();
+                String receiverMobile = head.getReceiverMobile();
+                String address = StringUtils.hasText(head.getFullAddress())
+                        ? head.getFullAddress() : head.getRawAddress();
+                for (int i = 0; i < group.size(); i++) {
+                    OrderLine line = group.get(i);
+                    Row row = sheet.createRow(r);
+                    row.setHeight(dataHeight);
+                    for (int c = 0; c < 11; c++) {
+                        Cell cell = row.createCell(c);
+                        if (dataStyles[c] != null) {
+                            cell.setCellStyle(dataStyles[c]);
+                        }
+                    }
+                    if (i == 0) {
+                        row.getCell(0).setCellValue(displaySeq);
+                        setString(row.getCell(1), senderName);
+                        setString(row.getCell(2), senderMobile);
+                        setString(row.getCell(3), receiverName);
+                        setString(row.getCell(4), receiverMobile);
+                        setString(row.getCell(5), address);
+                    }
+                    setString(row.getCell(6), line.getProductName());
+                    if (line.getQuantity() != null) {
+                        row.getCell(7).setCellValue(line.getQuantity().doubleValue());
+                    }
+                    BigDecimal price = line.getUnitPrice();
+                    if (price == null && line.getAmount() != null && line.getQuantity() != null
+                            && line.getQuantity().compareTo(BigDecimal.ZERO) > 0) {
+                        price = line.getAmount().divide(line.getQuantity(), 2, RoundingMode.HALF_UP);
+                    }
+                    if (price != null) {
+                        row.getCell(8).setCellValue(price.doubleValue());
+                    } else {
+                        row.getCell(8).setCellValue(0);
+                    }
+                    int excelRow = r + 1;
+                    row.getCell(9).setCellFormula("H" + excelRow + "*I" + excelRow);
+                    setString(row.getCell(10), line.getRemark());
+                    r++;
+                }
+                if (r - 1 > groupStart) {
+                    for (int c = 0; c <= 5; c++) {
+                        sheet.addMergedRegion(new CellRangeAddress(groupStart, r - 1, c, c));
+                        Cell top = sheet.getRow(groupStart).getCell(c);
+                        if (top != null && top.getCellStyle() != null) {
+                            CellStyle centered = wb.createCellStyle();
+                            centered.cloneStyleFrom(top.getCellStyle());
+                            centered.setVerticalAlignment(VerticalAlignment.CENTER);
+                            top.setCellStyle(centered);
+                        }
                     }
                 }
-
-                boolean showSeq = line.getSeq() != lastSeq;
-                if (showSeq) {
-                    if (seqMergeStart >= 0 && r - 1 > seqMergeStart) {
-                        seqMerges.add(new int[]{seqMergeStart, r - 1});
-                    }
-                    seqMergeStart = r;
-                    lastSeq = line.getSeq();
-                    row.getCell(0).setCellValue(line.getSeq());
-                }
-                setString(row.getCell(1), line.getSenderName());
-                setString(row.getCell(2), firstNonBlank(line.getSenderMobile(), DEFAULT_SENDER_MOBILE));
-                setString(row.getCell(3), line.getReceiverName());
-                setString(row.getCell(4), line.getReceiverMobile());
-                setString(row.getCell(5), StringUtils.hasText(line.getFullAddress())
-                        ? line.getFullAddress() : line.getRawAddress());
-                setString(row.getCell(6), line.getProductName());
-                if (line.getQuantity() != null) {
-                    row.getCell(7).setCellValue(line.getQuantity().doubleValue());
-                }
-                BigDecimal price = line.getUnitPrice();
-                if (price == null && line.getAmount() != null && line.getQuantity() != null
-                        && line.getQuantity().compareTo(BigDecimal.ZERO) > 0) {
-                    price = line.getAmount().divide(line.getQuantity(), 2, RoundingMode.HALF_UP);
-                }
-                if (price != null) {
-                    row.getCell(8).setCellValue(price.doubleValue());
-                } else {
-                    row.getCell(8).setCellValue(0);
-                }
-                int excelRow = r + 1;
-                row.getCell(9).setCellFormula("H" + excelRow + "*I" + excelRow);
-                setString(row.getCell(10), line.getRemark());
-                r++;
-            }
-            if (seqMergeStart >= 0 && r - 1 > seqMergeStart) {
-                seqMerges.add(new int[]{seqMergeStart, r - 1});
-            }
-            for (int[] m : seqMerges) {
-                sheet.addMergedRegion(new CellRangeAddress(m[0], m[1], 0, 0));
+                displaySeq++;
             }
 
             int lastDataExcelRow = Math.max(firstDataRow, r - 1) + 1;
@@ -319,6 +334,84 @@ public class OrderExcelWriter {
             }
         }
         return styles;
+    }
+
+    /**
+     * 表头沿用原发货单标题。营业员是人名时才写成「发货单-姓名」。
+     * 发件人、400 电话拼出来的标题不用。
+     */
+    private static String shipTitle(OrderBatch batch) {
+        String fromSheet = batch.getSheetTitle() == null ? "" : batch.getSheetTitle().trim();
+        if (isCustomerSheetTitle(fromSheet)) {
+            return fromSheet.startsWith("发货单") ? fromSheet : "发货单-" + fromSheet;
+        }
+        String rawSales = batch.getSalesperson() == null ? "" : batch.getSalesperson().trim();
+        String sales = stripGluedMobile(rawSales);
+        if (StringUtils.hasText(sales) && !GLUED_MOBILE.matcher(rawSales).find()) {
+            return "发货单-" + sales;
+        }
+        return "";
+    }
+
+    private static boolean isCustomerSheetTitle(String title) {
+        return StringUtils.hasText(title)
+                && title.contains("发货单")
+                && !GLUED_MOBILE.matcher(title).find();
+    }
+
+    /** 同一发件人、收件人、电话、地址的多行产品合成一单。 */
+    private static List<List<OrderLine>> groupSameShipment(List<OrderLine> lines) {
+        List<List<OrderLine>> groups = new ArrayList<>();
+        List<String> keys = new ArrayList<>();
+        if (lines == null) {
+            return groups;
+        }
+        for (OrderLine line : lines) {
+            if (line == null) {
+                continue;
+            }
+            String key = shipmentKey(line);
+            int found = keys.indexOf(key);
+            if (found >= 0) {
+                groups.get(found).add(line);
+            } else {
+                List<OrderLine> group = new ArrayList<>();
+                group.add(line);
+                groups.add(group);
+                keys.add(key);
+            }
+        }
+        return groups;
+    }
+
+    private static String shipmentKey(OrderLine line) {
+        String address = StringUtils.hasText(line.getFullAddress()) ? line.getFullAddress() : line.getRawAddress();
+        return stripGluedMobile(line.getSenderName()) + "|"
+                + nullToEmpty(line.getReceiverName()).trim() + "|"
+                + digits(line.getReceiverMobile()) + "|"
+                + OrderAddressEngine.normalize(address);
+    }
+
+    private static String stripGluedMobile(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        return GLUED_MOBILE.matcher(text).replaceAll("").trim();
+    }
+
+    private static String mobileIn(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        java.util.regex.Matcher matcher = GLUED_MOBILE.matcher(text);
+        return matcher.find() ? matcher.group() : "";
+    }
+
+    private static String digits(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        return text.replaceAll("\\D", "");
     }
 
     private static String buildShipRemark(OrderBatch batch) {
