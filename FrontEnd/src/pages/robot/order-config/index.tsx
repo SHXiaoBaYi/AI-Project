@@ -259,8 +259,8 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
         className='max-w-4xl'
       >
         <p className='mb-3 text-sm text-neutral-500'>
-          与 ERP
-          订单助手相同：先确认订单是否存在，不存在直接返回；存在则从今天起逐天往前查，直到对上这笔订单。较久的订单会一直查下去，按钮会保持加载。
+          先确认订单是否存在。存在则只按订单号查，不带店铺、状态等条件。网关要求必须带起止时间，所以按 30
+          天一段往前找，直到对上这笔订单。
         </p>
         <div className='flex flex-wrap items-center gap-2'>
           <Input
@@ -290,6 +290,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
               {lookup.found ? '已查到' : '未查到'}
               {lookup.elapsedMs != null ? `，耗时 ${lookup.elapsedMs} 毫秒` : ''}
             </div>
+            {lookup.filterSummary ? <div>{lookup.filterSummary}</div> : null}
             <pre className='max-h-96 overflow-auto rounded bg-neutral-50 p-3 text-xs break-all whitespace-pre-wrap'>
               {lookup.reply || '（无返回）'}
             </pre>

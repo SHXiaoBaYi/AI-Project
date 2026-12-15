@@ -263,6 +263,7 @@ export type RobotOrderDebaoLookup = {
   found?: boolean;
   elapsedMs?: number;
   error?: string;
+  filterSummary?: string;
   reply?: string;
 };
 

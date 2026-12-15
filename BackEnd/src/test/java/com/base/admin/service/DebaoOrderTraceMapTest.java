@@ -77,6 +77,20 @@ class DebaoOrderTraceMapTest {
     }
 
     @Test
+    void orderNoWebFilterQuerySendsWebOrderFields() {
+        var biz = DebaoPopClient.orderNoWebFilterQuery("2026-11-15 00:00:00", "2026-12-15 00:00:00",
+                " SO281A0902929669 ");
+        assertEquals("SO281A0902929669", biz.get("orderNo"));
+        assertEquals("SO281A0902929669", biz.get("orderNoNew"));
+        assertEquals(0, biz.get("orderNoSelectType"));
+        assertEquals("2026-11-15 00:00:00", biz.get("beginDate"));
+        assertEquals("2026-12-15 00:00:00", biz.get("endDate"));
+        assertTrue(!biz.containsKey("timeType"));
+        assertTrue(!biz.containsKey("shopId"));
+        assertTrue(!biz.containsKey("orderStatus"));
+    }
+
+    @Test
     void orderListQueryDoesNotSendOrderNo() {
         var biz = DebaoPopClient.orderListQuery(1, "2026-11-14 00:00:00", "2026-12-14 00:00:00",
                 "0", null, "SO281A0902211948", "", true);

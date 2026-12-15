@@ -19,6 +19,9 @@ public class RobotOrderDebaoLookupVO {
     @Schema(description = "调用失败原因；查无订单时为空")
     private String error;
 
+    @Schema(description = "带网页订单号条件的 orders.list 实验结果")
+    private String filterSummary;
+
     @Schema(description = "与 ERP 订单助手相同的订单基本信息和物流轨迹")
     private String reply;
 }

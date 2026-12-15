@@ -537,12 +537,23 @@ public class OrderErpAssistRobotHandler {
         String no = orderNo == null ? "" : orderNo.trim();
         RobotOrderDebaoLookupVO out = new RobotOrderDebaoLookupVO();
         out.setOrderNo(no);
+        var parsed = new OrderLogisticsUtteranceParser.Parsed(no, "", "", "", "", "", "", "", "", no);
+        DebaoPopClient.WebOrderNoAttempt filtered = debaoPopClient.tryWebOrderNo(debaoAppService.requireStored(), no);
+        out.setFilterSummary(filtered.summary());
+        if (filtered.stop()) {
+            OnlineKfDebaoTraceVO vo = filtered.trace();
+            out.setElapsedMs(vo == null ? 0 : vo.getElapsedMs());
+            out.setError(vo == null ? null : vo.getError());
+            out.setFound(pickMatchedOrder(vo, no) != null);
+            out.setReply(orderInfoText(vo, parsed));
+            return out;
+        }
         OnlineKfDebaoTraceVO vo = debaoPopClient.traceByKeys(debaoAppService.requireStored(), "", no, "");
         out.setElapsedMs(vo.getElapsedMs());
         out.setError(vo.getError());
-        var parsed = new OrderLogisticsUtteranceParser.Parsed(no, "", "", "", "", "", "", "", "", no);
         out.setFound(pickMatchedOrder(vo, no) != null);
-        out.setReply(orderInfoText(vo, parsed));
+        String info = orderInfoText(vo, parsed);
+        out.setReply(StringUtils.hasText(filtered.summary()) ? filtered.summary() + "\n\n" + info : info);
         return out;
     }
 

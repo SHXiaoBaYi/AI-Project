@@ -245,7 +245,123 @@ public class DebaoPopClient {
         int scanned = found.scanned();
         vo.setScannedOrders(scanned);
         vo.setMatchedOrders(matched.size());
+        fillWaybills(vo, matched, orderNo, onlyDelivered, gateway, clientId, secret, partnerId);
+        vo.setElapsedMs(System.currentTimeMillis() - start);
+        return vo;
+    }
 
+    /**
+     * 导单配置页：orders.list 只按订单号查，不带店铺、状态等条件。
+     * 网关要求起止时间必须成对出现且不超过 31 天，因此按 30 天一段往前移，命中即停。
+     * 返回列表里没有该订单号时，由调用方再逐天查。
+     */
+    public WebOrderNoAttempt tryWebOrderNo(Stored stored, String orderNoRaw) {
+        long start = System.currentTimeMillis();
+        String orderNo = orderNoRaw == null ? "" : orderNoRaw.trim();
+        if (stored == null || !StringUtils.hasText(stored.clientId()) || !StringUtils.hasText(stored.clientSecret())) {
+            return new WebOrderNoAttempt(emptyTrace(start, "企得宝凭证缺失"), 0, 0, false, true,
+                    "订单号条件未发送：企得宝凭证缺失");
+        }
+        if (!StringUtils.hasText(orderNo)) {
+            return new WebOrderNoAttempt(emptyTrace(start, "请提供订单号"), 0, 0, false, true, "未填写订单号");
+        }
+        String clientId = stored.clientId().trim();
+        String secret = stored.clientSecret().trim();
+        String partnerId = DEFAULT_PARTNER_ID;
+        String gateway = "prod".equalsIgnoreCase(stored.gatewayEnv()) ? GATEWAY_PROD : GATEWAY_TEST;
+        OrderPresence presence = confirmOrderPresence(gateway, clientId, secret, partnerId, orderNo);
+        if (presence.error() != null) {
+            return new WebOrderNoAttempt(emptyTrace(start, presence.error()), 0, 0, false, true, presence.error());
+        }
+        if (!presence.present()) {
+            OnlineKfDebaoTraceVO miss = emptyTrace(start, null);
+            return new WebOrderNoAttempt(miss, 0, 0, false, true, "状态接口未返回该订单，未再按订单号条件查列表");
+        }
+        LocalDateTime windowEnd = LocalDateTime.now();
+        LocalDateTime floor = LocalDateTime.of(2016, 1, 1, 0, 0);
+        String summary = "";
+        while (windowEnd.isAfter(floor)) {
+            if (Thread.currentThread().isInterrupted()) {
+                return new WebOrderNoAttempt(null, 0, 0, false, false, "订单号查询被中断");
+            }
+            LocalDateTime windowBegin = windowEnd.minusDays(30);
+            if (windowBegin.isBefore(floor)) {
+                windowBegin = floor;
+            }
+            String beginDate = windowBegin.format(GATEWAY_TIME);
+            String endDate = windowEnd.format(GATEWAY_TIME);
+            Map<String, Object> biz = orderNoWebFilterQuery(beginDate, endDate, orderNo);
+            CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ORDERS_LIST, biz);
+            if (call.error() != null) {
+                return new WebOrderNoAttempt(null, 0, 0, false, false,
+                        "订单号条件查询失败：" + call.error());
+            }
+            JsonNode root = call.json();
+            if (root == null || !root.path("success").asBoolean(false)) {
+                String msg = root == null ? "空响应"
+                        : root.path("msg").asText(root.path("errorCode").asText("未知错误"));
+                return new WebOrderNoAttempt(null, 0, 0, false, false,
+                        "订单号条件被网关拒绝：" + msg);
+            }
+            JsonNode list = orderListOf(root);
+            List<JsonNode> matched = new ArrayList<>();
+            int returned = 0;
+            if (list.isArray()) {
+                returned = list.size();
+                for (JsonNode order : list) {
+                    if (orderIdHit(order, orderNo, "")) {
+                        matched.add(order);
+                    }
+                }
+            }
+            int total = root.path("data").has("total") ? root.path("data").path("total").asInt(returned) : returned;
+            summary = "只按订单号查询 " + beginDate + " ~ " + endDate
+                    + "，total=" + total + "，本页 " + returned + " 条，命中 " + matched.size() + " 条";
+            if (!matched.isEmpty()) {
+                OnlineKfDebaoTraceVO vo = new OnlineKfDebaoTraceVO();
+                vo.setBeginDate(beginDate);
+                vo.setEndDate(endDate);
+                vo.setScannedOrders(returned);
+                vo.setMatchedOrders(matched.size());
+                fillWaybills(vo, matched, orderNo, false, gateway, clientId, secret, partnerId);
+                vo.setElapsedMs(System.currentTimeMillis() - start);
+                return new WebOrderNoAttempt(vo, total, returned, true, true, summary);
+            }
+            windowEnd = windowBegin;
+        }
+        return new WebOrderNoAttempt(null, 0, 0, false, false, summary);
+    }
+
+    /**
+     * 只带订单号。起止时间是网关必填，一段最多 30 天，不传时间类型、店铺、状态等其他条件。
+     * orderNoSelectType=0 表示按订单号。
+     */
+    public static Map<String, Object> orderNoWebFilterQuery(String beginDate, String endDate, String orderNo) {
+        Map<String, Object> biz = new LinkedHashMap<>();
+        biz.put("pageIndex", 1);
+        biz.put("pageSize", 20);
+        biz.put("beginDate", beginDate);
+        biz.put("endDate", endDate);
+        String no = orderNo == null ? "" : orderNo.trim();
+        biz.put("orderNo", no);
+        biz.put("orderNoNew", no);
+        biz.put("orderNoSelectType", 0);
+        return biz;
+    }
+
+    public record WebOrderNoAttempt(OnlineKfDebaoTraceVO trace, int total, int returned, boolean hit,
+                                    boolean stop, String summary) {
+    }
+
+    private OnlineKfDebaoTraceVO emptyTrace(long start, String error) {
+        OnlineKfDebaoTraceVO vo = new OnlineKfDebaoTraceVO();
+        vo.setError(error);
+        vo.setElapsedMs(System.currentTimeMillis() - start);
+        return vo;
+    }
+
+    private void fillWaybills(OnlineKfDebaoTraceVO vo, java.util.List<JsonNode> matched, String orderNo,
+                              boolean onlyDelivered, String gateway, String clientId, String secret, String partnerId) {
         int traced = 0;
         for (JsonNode order : matched) {
             if (traced >= MAX_WAYBILLS) {
@@ -301,8 +417,6 @@ public class DebaoPopClient {
             vo.getOrders().add(trace);
         }
         vo.setTracedWaybills(traced);
-        vo.setElapsedMs(System.currentTimeMillis() - start);
-        return vo;
     }
 
     private record ScanOrders(java.util.List<JsonNode> matched, int scanned, String error, boolean filterIgnored) {
