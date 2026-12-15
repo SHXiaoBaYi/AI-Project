@@ -13,6 +13,7 @@ import {
   deleteRobotOrderTradePeriodApi,
   getRobotOrderImportConfigApi,
   listRobotOrderImportRulesApi,
+  purgeRobotOrderTesterDataApi,
   saveRobotOrderImportHintApi,
   updateRobotOrderImportRuleApi,
   updateRobotOrderTradePeriodApi,
@@ -45,7 +46,7 @@ type PeriodFormValues = {
 };
 
 const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const { has } = usePermission();
   const canEdit = has('robot:order-config:edit');
   const actionRef = useRef<ActionType>(null);
@@ -62,6 +63,7 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
   const [periodSaving, setPeriodSaving] = useState(false);
   const [editingPeriod, setEditingPeriod] = useState<RobotOrderTradePeriod | null>(null);
   const [periods, setPeriods] = useState<RobotOrderTradePeriod[]>([]);
+  const [purging, setPurging] = useState(false);
 
   const load = async () => {
     const data = await getRobotOrderImportConfigApi();
@@ -197,6 +199,41 @@ const RobotOrderConfigPage = memo(function RobotOrderConfigPage() {
           </ul>
         }
       />
+
+      <Card
+        title='清除测试数据'
+        className='max-w-4xl'
+      >
+        <p className='mb-3 text-sm text-neutral-500'>
+          王方扬与发货单机器人、小灵通、ERP
+          订单助手的对话是联调脏数据。这里一键清除这些对话，以及由此产生的订单收录、结构化订单和物流查询记录。已建档下单群里其他人的订单会保留。正式使用后，这个按钮仍然只清理王方扬的测试数据。
+        </p>
+        <PermissionButton
+          perm='robot:order-config:purge'
+          danger
+          loading={purging}
+          onClick={() => {
+            modal.confirm({
+              title: '清除王方扬的测试数据？',
+              content: '将删除他与三个导单机器人的对话和对应订单记录。其他人的下单数据不会删除。',
+              okText: '清除',
+              cancelText: '取消',
+              okButtonProps: { danger: true },
+              onOk: async () => {
+                setPurging(true);
+                try {
+                  const result = await purgeRobotOrderTesterDataApi();
+                  message.success(result?.message || '测试数据已清除');
+                } finally {
+                  setPurging(false);
+                }
+              },
+            });
+          }}
+        >
+          一键清除王方扬的测试数据
+        </PermissionButton>
+      </Card>
 
       <Card
         title='导单结果提示'

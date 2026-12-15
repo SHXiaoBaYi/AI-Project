@@ -247,3 +247,13 @@ export function updateRobotOrderTradePeriodApi(id: number, data: RobotOrderTrade
 export function deleteRobotOrderTradePeriodApi(id: number) {
   return request.delete(`/robot/order-trade-periods/${id}`);
 }
+
+export type RobotOrderTesterPurge = {
+  accountCount?: number;
+  deletedRows?: number;
+  message?: string;
+};
+
+export function purgeRobotOrderTesterDataApi() {
+  return request.post<unknown, RobotOrderTesterPurge>('/robot/order-import-config/purge-tester-data');
+}

@@ -9,10 +9,12 @@ import com.base.admin.domain.dto.RobotOrderImportRuleDTO;
 import com.base.admin.domain.dto.RobotOrderTradePeriodDTO;
 import com.base.admin.domain.vo.RobotOrderImportRuleVO;
 import com.base.admin.domain.vo.RobotOrderImportSettingsVO;
+import com.base.admin.domain.vo.RobotOrderTesterPurgeVO;
 import com.base.admin.robot.LinkMonitorService;
 import com.base.admin.robot.RobotProductRules;
 import com.base.admin.robot.RobotSessionService;
 import com.base.admin.robot.order.OrderImportConfigService;
+import com.base.admin.robot.order.OrderTesterDataPurgeService;
 import com.base.admin.util.SecurityUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -38,6 +40,7 @@ public class RobotAdminController {
     private final LinkMonitorService linkMonitorService;
     private final RobotSessionService robotSessionService;
     private final OrderImportConfigService orderImportConfigService;
+    private final OrderTesterDataPurgeService orderTesterDataPurgeService;
 
     @Operation(summary = "意图列表")
     @GetMapping("/intents")
@@ -337,6 +340,14 @@ public class RobotAdminController {
     @RequiresPermission("robot:order-config:list")
     public Result<RobotOrderImportSettingsVO> getOrderImportConfig() {
         return Result.ok(orderImportConfigService.getSettings());
+    }
+
+    @Operation(summary = "清除王方扬与三个导单机器人的测试对话")
+    @PostMapping("/order-import-config/purge-tester-data")
+    @RequiresPermission("robot:order-config:purge")
+    @Log(title = "清除导单测试数据", businessType = 3)
+    public Result<RobotOrderTesterPurgeVO> purgeTesterData() {
+        return Result.ok(orderTesterDataPurgeService.purgeTesterConversations());
     }
 
     @Operation(summary = "保存导单结果提示文案")
