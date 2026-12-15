@@ -2,12 +2,18 @@ package com.base.admin.robot.order;
 
 import com.base.admin.service.DebaoPopClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.FillPatternType;
+import org.apache.poi.ss.usermodel.IndexedColors;
+import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
@@ -685,6 +691,61 @@ class OrderImportP0Test {
         assertTrue(reply.applied());
         assertTrue(reply.message().contains("发件人改成了李雷"));
         assertTrue(reply.message().contains("地址改成了"));
+    }
+
+    @Test
+    void xiangxiangCountyCityStaysDistrictAndTownPlaceIsDeliverable() {
+        OrderAddressEngine engine = new OrderAddressEngine();
+        OrderLine line = new OrderLine();
+        line.setRawAddress("湖南省湘潭市湘乡市金石镇东江亭");
+        engine.enrich(line);
+        assertEquals("湖南省", line.getProvince());
+        assertEquals("湘潭市", line.getCity());
+        assertEquals("湘乡市", line.getDistrict());
+        assertEquals("金石镇东江亭", line.getDetailAddress());
+        assertTrue(line.getAddressStatus() != OrderAddressStatus.BLOCK, line.getAddressNote());
+    }
+
+    @Test
+    void completedExcelMarksFilledRowAndAddsRemarkColumn() throws Exception {
+        byte[] source;
+        try (XSSFWorkbook wb = new XSSFWorkbook()) {
+            Sheet sheet = wb.createSheet();
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("收件人");
+            header.createCell(1).setCellValue("邮寄地址");
+            header.createCell(2).setCellValue("产品名称");
+            header.createCell(3).setCellValue("数量");
+            Row data = sheet.createRow(1);
+            data.createCell(0).setCellValue("张三");
+            data.createCell(1).setCellValue("福建宁化县中沙镇政府办公1楼");
+            data.createCell(2).setCellValue("全羊");
+            data.createCell(3).setCellValue(1);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            wb.write(out);
+            source = out.toByteArray();
+        }
+        OrderFileContentParser parser = new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser());
+        OrderBatch batch = parser.parseOrderBatch(source);
+        assertEquals(1, batch.getLines().size());
+        new OrderAddressEngine().enrichAll(batch);
+        OrderShipExcelReply reply = new OrderShipExcelReply(
+                parser, new OrderAddressEngine(), null, new OrderShipCompletedImageRenderer());
+        byte[] written = reply.writeBack(source, batch);
+        DataFormatter fmt = new DataFormatter();
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(written))) {
+            Row header = wb.getSheetAt(0).getRow(0);
+            Row data = wb.getSheetAt(0).getRow(1);
+            String headers = fmt.formatCellValue(header.getCell(4));
+            assertEquals("信息备注", headers);
+            assertTrue(fmt.formatCellValue(data.getCell(1)).contains("三明市"));
+            assertTrue(fmt.formatCellValue(data.getCell(4)).contains("三明市"));
+            assertEquals(FillPatternType.SOLID_FOREGROUND, data.getCell(1).getCellStyle().getFillPattern());
+            assertEquals(IndexedColors.LIGHT_YELLOW.getIndex(), data.getCell(1).getCellStyle().getFillForegroundColor());
+        }
+        byte[] png = new OrderShipCompletedImageRenderer().render(batch);
+        assertTrue(png.length > 32);
+        assertEquals("地址：已按区/县补全市「三明市」", OrderShipExcelReply.remarkOf(batch.getLines().get(0)));
     }
 
     @Test

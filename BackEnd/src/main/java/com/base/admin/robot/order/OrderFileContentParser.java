@@ -106,14 +106,19 @@ public class OrderFileContentParser {
         }
     }
 
-    private List<String> parseExcel(byte[] bytes) throws Exception {
+    /** 解析发货单或通用订单表，并记下每行在 Excel 里的位置，供回写补全结果。 */
+    public OrderBatch parseOrderBatch(byte[] bytes) throws Exception {
         OrderBatch ship = shipSheetParser.parse(bytes);
         if (ship.getLines() != null && !ship.getLines().isEmpty()) {
-            return batchToTexts(ship);
+            return ship;
         }
-        OrderBatch table = parseGenericTable(bytes);
-        if (table.getLines() != null && !table.getLines().isEmpty()) {
-            return batchToTexts(table);
+        return parseGenericTable(bytes);
+    }
+
+    private List<String> parseExcel(byte[] bytes) throws Exception {
+        OrderBatch batch = parseOrderBatch(bytes);
+        if (batch.getLines() != null && !batch.getLines().isEmpty()) {
+            return batchToTexts(batch);
         }
         return List.of();
     }
@@ -126,13 +131,13 @@ public class OrderFileContentParser {
                 if (sheet == null) {
                     continue;
                 }
-                readSheet(sheet, batch);
+                readSheet(sheet, batch, s);
             }
         }
         return batch;
     }
 
-    private void readSheet(Sheet sheet, OrderBatch batch) {
+    private void readSheet(Sheet sheet, OrderBatch batch, int sheetIndex) {
         int headerIdx = -1;
         Map<String, Integer> col = Map.of();
         int scan = Math.min(sheet.getLastRowNum(), 12);
@@ -174,6 +179,16 @@ public class OrderFileContentParser {
             line.setReceiverMobile(first(receiverMobile, last == null ? "" : last.getReceiverMobile()));
             line.setRawAddress(first(address, last == null ? "" : last.getRawAddress()));
             line.setProductName(product);
+            line.setOriginalProductName(product);
+            line.setSheetIndex(sheetIndex);
+            line.setSheetRow(r);
+            line.setHeaderRow(headerIdx);
+            if (col.get("address") != null) {
+                line.setAddressCol(col.get("address"));
+            }
+            if (col.get("product") != null) {
+                line.setProductCol(col.get("product"));
+            }
             line.setQuantity(decimal(cell(row, col.get("quantity"))));
             if (!StringUtils.hasText(line.getProductName()) || !StringUtils.hasText(line.getRawAddress())) {
                 continue;

@@ -4,6 +4,7 @@ import com.base.admin.robot.RobotProductRules;
 import com.base.admin.robot.RobotReply;
 import com.base.admin.robot.RobotSessionService;
 import com.base.admin.service.DingTalkCalendarClient;
+import com.base.admin.service.FileStorageService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -33,6 +34,8 @@ public class OrderImportRobotHandler {
     private final OrderProductSummaryService productSummaryService;
     private final OrderSnapshotService orderSnapshotService;
     private final OrderStructuredStoreService structuredStoreService;
+    private final OrderShipExcelReply shipExcelReply;
+    private final FileStorageService fileStorageService;
 
     public RobotReply handle(RobotSessionService.Session session, String text, String utteranceType,
                              String conversationType, String conversationId, String staffId,
@@ -164,7 +167,7 @@ public class OrderImportRobotHandler {
                 我是发货单机器人，只在单聊使用。
 
                 【能做什么】
-                1）补全订单 — 发订单文字 / 发货单文件 / 截图，自动补产品和地址，回可复制正文
+                1）补全订单 — 发订单文字 / 截图，回可复制正文；发 Excel 则回补全后的 Excel 和可直接查看的竖屏图
                 2）生成发货单 — 默认汇总当前时段已记下的订单；当前没有则用上一段。只出发货单 Excel
                 3）时段自动推送 — A（14:00–20:00）、B（20:00–次日14:00）到点后，把上一段发货单推给你
 
@@ -417,6 +420,87 @@ public class OrderImportRobotHandler {
             // best-effort
         }
         return new Delivery(ok, summary == null ? "" : summary);
+    }
+
+    /**
+     * 发货单单聊收到 Excel：回补全后的表（标黄 + 信息备注）和一张可直接查看的竖屏图。
+     * 返回 null 表示这不是能回写的订单表，调用方继续走文字补全。
+     */
+    public SheetReply deliverCompletedSheet(String staffId, byte[] bytes, String originalName) {
+        OrderShipExcelReply.Completed completed;
+        try {
+            completed = shipExcelReply.complete(bytes);
+        } catch (Exception ex) {
+            log.warn("complete ship excel failed: {}", ex.getMessage());
+            return null;
+        }
+        if (completed == null) {
+            return null;
+        }
+        String orderText = OrderImportService.formatCopyText(completed.batch());
+        DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
+        StringBuilder fail = new StringBuilder();
+        if (client == null || !StringUtils.hasText(staffId)) {
+            fail.append("钉钉未配置，补全后的图片和 Excel 发不出去。");
+        } else {
+            try {
+                String url = fileStorageService.saveRobotViewPng(completed.png());
+                var image = client.sendRobotPrivateImage(staffId, url);
+                if (!image.success()) {
+                    fail.append("竖屏图发送失败：").append(image.message()).append("；");
+                }
+            } catch (Exception ex) {
+                fail.append("竖屏图发送失败：").append(ex.getMessage() == null ? "请稍后重试" : ex.getMessage()).append("；");
+            }
+            Path dir = null;
+            try {
+                dir = Files.createTempDirectory("ship-completed-");
+                String name = "补全发货单-" + FILE_TS.format(LocalDateTime.now()) + ".xlsx";
+                Path file = dir.resolve(name);
+                Files.write(file, completed.excel());
+                var sent = client.sendRobotPrivateFile(staffId, file, name);
+                if (!sent.success()) {
+                    fail.append("Excel 发送失败：").append(sent.message()).append("；");
+                }
+            } catch (Exception ex) {
+                fail.append("Excel 发送失败：").append(ex.getMessage() == null ? "请稍后重试" : ex.getMessage()).append("；");
+            } finally {
+                if (dir != null) {
+                    try {
+                        Files.list(dir).forEach(p -> {
+                            try {
+                                Files.deleteIfExists(p);
+                            } catch (Exception ignored) {
+                                // best-effort
+                            }
+                        });
+                        Files.deleteIfExists(dir);
+                    } catch (Exception ignored) {
+                        // best-effort
+                    }
+                }
+            }
+        }
+        StringBuilder message = new StringBuilder();
+        if (completed.filledRows() == 0 && completed.blockedRows() == 0) {
+            message.append("表格里的产品和地址已经是完整的，没有需要补的行。");
+        } else {
+            message.append("已补全产品和地址。标黄的是改过的行，最后一列「信息备注」写了补了什么。");
+            if (completed.filledRows() > 0) {
+                message.append("补了 ").append(completed.filledRows()).append(" 行。");
+            }
+            if (completed.blockedRows() > 0) {
+                message.append("还有 ").append(completed.blockedRows()).append(" 行地址补不全，原因在信息备注里。");
+            }
+        }
+        message.append("竖屏图可直接查看，Excel 也发到本单聊。");
+        if (!fail.isEmpty()) {
+            message.append("\n").append(fail);
+        }
+        return new SheetReply(orderText, message.toString());
+    }
+
+    public record SheetReply(String orderText, String message) {
     }
 
     public static boolean isTriggerOnly(String t) {

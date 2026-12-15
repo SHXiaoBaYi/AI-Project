@@ -50,6 +50,14 @@ public class OrderLine {
     private String goodsMatchNote = "";
     private OrderAddressStatus addressStatus = OrderAddressStatus.OK;
     private String addressNote = "";
+    /** 来源 Excel 的位置，回写补全结果时用。 */
+    private int sheetIndex = -1;
+    private int sheetRow = -1;
+    private int headerRow = -1;
+    private int addressCol = -1;
+    private int productCol = -1;
+    /** 补全前的品名，用来对比是否改过。 */
+    private String originalProductName = "";
 
     public int getSeq() {
         return seq;
@@ -345,6 +353,54 @@ public class OrderLine {
 
     public void setAddressNote(String addressNote) {
         this.addressNote = addressNote == null ? "" : addressNote;
+    }
+
+    public int getSheetIndex() {
+        return sheetIndex;
+    }
+
+    public void setSheetIndex(int sheetIndex) {
+        this.sheetIndex = sheetIndex;
+    }
+
+    public int getSheetRow() {
+        return sheetRow;
+    }
+
+    public void setSheetRow(int sheetRow) {
+        this.sheetRow = sheetRow;
+    }
+
+    public int getHeaderRow() {
+        return headerRow;
+    }
+
+    public void setHeaderRow(int headerRow) {
+        this.headerRow = headerRow;
+    }
+
+    public int getAddressCol() {
+        return addressCol;
+    }
+
+    public void setAddressCol(int addressCol) {
+        this.addressCol = addressCol;
+    }
+
+    public int getProductCol() {
+        return productCol;
+    }
+
+    public void setProductCol(int productCol) {
+        this.productCol = productCol;
+    }
+
+    public String getOriginalProductName() {
+        return originalProductName;
+    }
+
+    public void setOriginalProductName(String originalProductName) {
+        this.originalProductName = originalProductName == null ? "" : originalProductName;
     }
 
     public boolean importable() {

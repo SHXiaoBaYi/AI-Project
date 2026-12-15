@@ -92,6 +92,7 @@ public class RobotIngressService {
         FileRef fileRef = extractFile(message);
         String fileError = "";
         int fileBlocks = 0;
+        byte[] shipSpreadsheet = null;
         java.util.List<String> parsedFileTexts = new java.util.ArrayList<>();
         String robotCode = blank(streamRobotCode);
         RobotAgentCode agent = orderRobotAgentService.resolve(robotCode);
@@ -119,6 +120,9 @@ public class RobotIngressService {
             fileError = ingested.error() == null ? "" : ingested.error();
             if (ingested.texts() != null) {
                 parsedFileTexts.addAll(ingested.texts());
+            }
+            if (shipPrivateEarly && ingested.spreadsheet() != null && ingested.spreadsheet().length > 0) {
+                shipSpreadsheet = ingested.spreadsheet();
             }
             log.info("robot file message cid={} name={} blocks={} err={}",
                     conversationId, fileRef.fileName(), fileBlocks, fileError);
@@ -220,7 +224,10 @@ public class RobotIngressService {
                     return;
                 }
                 if (fileBlocks > 0) {
-                    if (shipPrivateEarly && !parsedFileTexts.isEmpty()) {
+                    if (shipPrivateEarly && shipSpreadsheet != null) {
+                        replyCompletedSheet(assistant, webhook, conversationId, staffId, conversationType,
+                                shipSpreadsheet, parsedFileTexts);
+                    } else if (shipPrivateEarly && !parsedFileTexts.isEmpty()) {
                         replyShipCompleted(assistant, webhook, conversationId, staffId, conversationType, parsedFileTexts);
                     } else {
                         assistant.replyPlain(webhook, fileRecordedReply(conversationType, shipRobot, shipOwnsGroupImport));
@@ -282,6 +289,12 @@ public class RobotIngressService {
                     change ? "group_change" : "group_text", conversationType,
                     conversationId, staffId, message.getMsgId(), "TEXT", "", text, true);
             log.info("collect silent group order cid={} orderGroup={} change={}", conversationId, orderGroup, change);
+            return;
+        }
+
+        if (shipPrivateEarly && shipSpreadsheet != null && StringUtils.hasText(conversationId)) {
+            replyCompletedSheet(assistant, webhook, conversationId, staffId, conversationType,
+                    shipSpreadsheet, parsedFileTexts);
             return;
         }
 
@@ -347,6 +360,26 @@ public class RobotIngressService {
                 || OrderWindowMerger.isCorrectionMessage(text)
                 || OrderWindowMerger.looksLikeCorrection(text)
                 || OrderImportRobotHandler.isTriggerOnly(text);
+    }
+
+    /** 发货单单聊收到 Excel：回补全后的表和可直接查看的竖屏图。解析不出表格时退回文字补全。 */
+    private void replyCompletedSheet(DingTalkRobotAssistantService assistant, String webhook,
+                                     String conversationId, String staffId, String conversationType,
+                                     byte[] spreadsheet, java.util.List<String> fallbackTexts) {
+        OrderImportRobotHandler.SheetReply sheet = orderImportRobotHandler.deliverCompletedSheet(
+                staffId, spreadsheet, "");
+        if (sheet == null) {
+            replyShipCompleted(assistant, webhook, conversationId, staffId, conversationType, fallbackTexts);
+            return;
+        }
+        if (StringUtils.hasText(sheet.orderText())) {
+            orderInboxService.collect(conversationId, staffId, sheet.orderText());
+            orderStructuredStoreService.saveRawAndLines("SHIP", "ship_dm", conversationType,
+                    conversationId, staffId, "", "FILE", "", sheet.orderText(), true);
+        }
+        assistant.replyPlain(webhook, sheet.message());
+        messageLogService.logOut(staffId, conversationId, conversationType, "",
+                sheet.message(), true, "");
     }
 
     /** 发货单单聊：图片或文字都先解析，再补全，回可复制到下单群的正文。一条消息可含多笔。 */

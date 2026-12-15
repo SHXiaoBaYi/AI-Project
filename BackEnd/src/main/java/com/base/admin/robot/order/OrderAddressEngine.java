@@ -20,13 +20,14 @@ public class OrderAddressEngine {
     private static final Pattern MOBILE = Pattern.compile("1\\d{10}");
     private static final Pattern PROVINCE = Pattern.compile(
             "^((?:北京|天津|上海|重庆)市?|[\u4e00-\u9fa5]{2,12}(?:省|自治区|特别行政区))");
+    /** 非贪婪：先匹配第一个「市」，避免「湘潭市湘乡市」被收成一个市名。湘乡市是县级市，应落到区县。 */
     private static final Pattern CITY = Pattern.compile(
-            "^([\u4e00-\u9fa5]{2,12}(?:市|自治州|地区|盟))");
+            "^([\u4e00-\u9fa5]{2,12}?(?:市|自治州|地区|盟))");
     private static final Pattern DISTRICT = Pattern.compile(
             "^([\u4e00-\u9fa5]{2,12}(?:区|县|市|旗|林区|新区|自治县))");
     /** 详细地址需含可派送粒度 */
     private static final Pattern DETAIL_OK = Pattern.compile(
-            "[0-9０-９]+\\s*号|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|大厦|广场|花园|院|巷|道\\d|路\\d");
+            "[0-9０-９]+\\s*号|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|大厦|广场|花园|院|巷|道\\d|路\\d|镇[\u4e00-\u9fa5]{2,}");
     private static final String[][] PROVINCE_ALIAS = {
             {"内蒙古", "内蒙古自治区"}, {"黑龙江", "黑龙江省"},
             {"新疆", "新疆维吾尔自治区"}, {"广西", "广西壮族自治区"},

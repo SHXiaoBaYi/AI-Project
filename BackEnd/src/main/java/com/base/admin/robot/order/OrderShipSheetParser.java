@@ -107,6 +107,12 @@ public class OrderShipSheetParser {
             line.setReceiverMobile(nz(cell(row, 4), last == null ? "" : last.getReceiverMobile()));
             line.setRawAddress(nz(address, last == null ? "" : last.getRawAddress()));
             line.setProductName(product);
+            line.setOriginalProductName(product);
+            line.setSheetIndex(0);
+            line.setSheetRow(r);
+            line.setHeaderRow(headerRowIdx);
+            line.setAddressCol(columnOf(col, "地址", 5));
+            line.setProductCol(columnOf(col, "产品", 6));
             line.setQuantity(parseDecimal(cell(row, col.getOrDefault("数量", 7)), BigDecimal.ONE));
             Integer priceCol = col.get("单价");
             Integer amountCol = col.get("金额");
@@ -223,6 +229,15 @@ public class OrderShipSheetParser {
             sb.append(formatter.formatCellValue(cell)).append(' ');
         }
         return sb.toString();
+    }
+
+    private static int columnOf(Map<String, Integer> col, String keyword, int fallback) {
+        for (Map.Entry<String, Integer> entry : col.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().contains(keyword)) {
+                return entry.getValue();
+            }
+        }
+        return fallback;
     }
 
     private static String nz(String v, String fallback) {

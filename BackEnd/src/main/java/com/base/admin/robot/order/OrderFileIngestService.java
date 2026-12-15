@@ -22,9 +22,13 @@ public class OrderFileIngestService {
     private final OrderInboxService orderInboxService;
     private final AiChatService aiChatService;
 
-    public record IngestResult(int blocks, String error, List<String> texts) {
+    public record IngestResult(int blocks, String error, List<String> texts, byte[] spreadsheet) {
         public IngestResult(int blocks, String error) {
-            this(blocks, error, List.of());
+            this(blocks, error, List.of(), null);
+        }
+
+        public IngestResult(int blocks, String error, List<String> texts) {
+            this(blocks, error, texts, null);
         }
     }
 
@@ -75,6 +79,12 @@ public class OrderFileIngestService {
             n++;
         }
         log.info("ingested order file cid={} name={} blocks={}", conversationId, fileName, n);
-        return new IngestResult(n, "", texts);
+        byte[] sheet = isSpreadsheet(fileName) ? downloaded.bytes() : null;
+        return new IngestResult(n, "", texts, sheet);
+    }
+
+    private static boolean isSpreadsheet(String fileName) {
+        String name = fileName == null ? "" : fileName.toLowerCase();
+        return name.endsWith(".xlsx") || name.endsWith(".xls") || name.endsWith(".xlsm") || name.endsWith(".et");
     }
 }
