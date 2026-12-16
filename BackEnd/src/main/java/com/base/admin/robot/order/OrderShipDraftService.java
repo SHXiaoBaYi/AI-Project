@@ -29,10 +29,10 @@ public class OrderShipDraftService {
     private static final Pattern QTY_ONLY = Pattern.compile("^(\\d+(?:\\.\\d+)?)\\s*件?\\s*$");
     private static final Pattern PHONE = Pattern.compile("(?<!\\d)(1\\d{10}|400\\d{7})(?!\\d)");
     private static final Pattern LABEL = Pattern.compile(
-            "^(发货人电话|发件人电话|寄件人电话|发货人|发件人|寄件人|收货人电话|收件人电话|收货人|收件人|收货地址|邮寄地址|地址|积分到|会员|商品数量|数量|商品名称|商品|产品|品名)\\s*[:：]?\\s*(.*)$");
-    /** 同一句里可以连着写「发货人 … 积分到 …」，后面的标签不能算进发货人姓名。 */
+            "^(发货人电话|发件人电话|寄件人电话|发货人|发件人|寄件人|收货人电话|收件人电话|收货人|收件人|收货地址|邮寄地址|地址|积分到|会员|营业员|销售员|销售|商品数量|数量|商品名称|商品|产品|品名)\\s*[:：]?\\s*(.*)$");
+    /** 同一句里可以连着写「发货人 … 积分到 … 营业员 …」，后面的标签不能算进发货人姓名。 */
     private static final Pattern INLINE_LABEL = Pattern.compile(
-            "(发货人电话|发件人电话|寄件人电话|发货人|发件人|寄件人|收货人电话|收件人电话|收货人|收件人|收货地址|邮寄地址|地址|积分到|会员|商品数量|数量|商品名称|商品|产品|品名)\\s*[:：]?");
+            "(发货人电话|发件人电话|寄件人电话|发货人|发件人|寄件人|收货人电话|收件人电话|收货人|收件人|收货地址|邮寄地址|地址|积分到|会员|营业员|销售员|销售|商品数量|数量|商品名称|商品|产品|品名)\\s*[:：]?");
 
     private final OrderTextAiAssist textAiAssist;
     private final OrderTextParser textParser;
@@ -139,6 +139,9 @@ public class OrderShipDraftService {
         if (item.contains("会员") || item.contains("积分到")) {
             return "会员积分到哪里";
         }
+        if (item.contains("营业员") || item.contains("销售")) {
+            return "营业员";
+        }
         if (item.endsWith("的数量")) {
             return item;
         }
@@ -174,6 +177,9 @@ public class OrderShipDraftService {
         }
         if (missing.stream().anyMatch(item -> item.contains("商品") || item.contains("数量"))) {
             parts.add("全羊 1件");
+        }
+        if (missing.stream().anyMatch(item -> item.contains("营业员") || item.contains("销售"))) {
+            parts.add("营业员 小雪");
         }
         return String.join(" ", parts);
     }
@@ -266,6 +272,7 @@ public class OrderShipDraftService {
             missing.add("收货人地址");
             missing.add("商品名称");
             missing.add("商品数量");
+            missing.add("营业员");
         } else {
             OrderLine head = lines.get(0);
             if (!StringUtils.hasText(head.getSenderName())) {
@@ -305,6 +312,9 @@ public class OrderShipDraftService {
         if (batch == null || (!StringUtils.hasText(batch.getMemberName()) && !phoneOk(batch.getMemberMobile()))) {
             missing.add("会员（积分到）");
         }
+        if (!hasSales(batch)) {
+            missing.add("营业员");
+        }
         return new ArrayList<>(missing);
     }
 
@@ -321,9 +331,14 @@ public class OrderShipDraftService {
         }
         addressEngine.enrichAll(batch);
         completeProductShorthand(batch);
+        stampSalesperson(batch);
         List<String> sheetNotes = new ArrayList<>();
         List<String> rowNotes = new ArrayList<>();
         splitCollected(manualNotes, sheetNotes, rowNotes);
+        if (StringUtils.hasText(batch.getSalesperson())
+                && sheetNotes.stream().noneMatch(item -> item.startsWith("营业员"))) {
+            sheetNotes.add("营业员 " + batch.getSalesperson().trim());
+        }
         batch.setDisplayCollected(String.join("\n", sheetNotes));
         String rowShared = String.join("；", rowNotes);
         String lastKey = null;
@@ -352,6 +367,7 @@ public class OrderShipDraftService {
         String senderPhone = "";
         String member = "";
         String points = "";
+        String sales = "";
         if (notes != null) {
             for (String note : notes) {
                 String text = note == null ? "" : note.replace("手动收集：", "").replace("手动收集:", "").trim();
@@ -366,6 +382,8 @@ public class OrderShipDraftService {
                     member = text.substring("会员".length()).trim();
                 } else if (text.startsWith("积分到")) {
                     points = text.substring("积分到".length()).trim();
+                } else if (text.startsWith("营业员") || text.startsWith("销售")) {
+                    sales = text.replaceFirst("^(营业员|销售员|销售)", "").trim();
                 } else {
                     rowNotes.add(text);
                 }
@@ -376,6 +394,9 @@ public class OrderShipDraftService {
         }
         if (StringUtils.hasText(member) || StringUtils.hasText(points)) {
             sheetNotes.add(("积分到 " + member + " " + points).replaceAll("\\s+", " ").trim());
+        }
+        if (StringUtils.hasText(sales)) {
+            sheetNotes.add("营业员 " + sales);
         }
     }
 
@@ -397,6 +418,14 @@ public class OrderShipDraftService {
             if (StringUtils.hasText(line.getProductName())) {
                 products.add(line.getProductName().trim());
             }
+        }
+        if (!hasSales(batch)) {
+            String hintedSales = salesFrom(corpus);
+            if (StringUtils.hasText(hintedSales)) {
+                setSalesperson(batch, hintedSales);
+            }
+        } else {
+            stampSalesperson(batch);
         }
         String hinted = products.isEmpty() ? productHint(corpus) : "";
         for (OrderLine line : batch.getLines()) {
@@ -539,6 +568,9 @@ public class OrderShipDraftService {
             base.setProductName(extra.getProductName());
             base.setOriginalProductName(extra.getProductName());
         }
+        if (!StringUtils.hasText(base.getSalesperson()) && StringUtils.hasText(extra.getSalesperson())) {
+            base.setSalesperson(extra.getSalesperson());
+        }
         if (!base.isQuantityStated() && extra.isQuantityStated()) {
             base.setQuantity(extra.getQuantity());
             base.setQuantityStated(true);
@@ -551,7 +583,7 @@ public class OrderShipDraftService {
         }
         String text = name.trim();
         int cut = text.length();
-        for (String mark : new String[]{"积分到", "会员", "发货人", "发件人", "寄件人", "收货人", "收件人", "地址"}) {
+        for (String mark : new String[]{"积分到", "会员", "营业员", "销售员", "销售", "发货人", "发件人", "寄件人", "收货人", "收件人", "地址"}) {
             int index = text.indexOf(mark);
             if (index > 0 && index < cut) {
                 cut = index;
@@ -590,6 +622,7 @@ public class OrderShipDraftService {
             if (!StringUtils.hasText(line)) {
                 continue;
             }
+            captureSales(batch, line);
             List<String[]> labeled = splitInlineLabels(line);
             if (labeled.isEmpty()) {
                 unlabeled.add(line);
@@ -693,6 +726,14 @@ public class OrderShipDraftService {
                     batch.setMemberMobile(firstPhone(value));
                 }
             }
+            case "营业员", "销售员", "销售" -> {
+                String name = salesName(value);
+                if (StringUtils.hasText(name)) {
+                    setSalesperson(batch, name);
+                } else if ("销售".equals(label) && StringUtils.hasText(value)) {
+                    setProduct(batch, "销售" + value.trim());
+                }
+            }
             case "商品", "产品", "品名", "商品名称" -> setProduct(batch, value);
             case "数量", "商品数量" -> setQuantity(batch, value);
             default -> {
@@ -703,6 +744,14 @@ public class OrderShipDraftService {
 
     private void applyUnlabeled(OrderBatch batch, String text) {
         List<String> gaps = missingOf(batch);
+        String hintedSales = salesFrom(text);
+        if (StringUtils.hasText(hintedSales)) {
+            setSalesperson(batch, hintedSales);
+            String compact = text.replaceAll("\\s+", "");
+            if (compact.matches("(?:营业员|销售员|销售)[:：]?[\\u4e00-\\u9fa5A-Za-z]{2,8}")) {
+                return;
+            }
+        }
         Matcher qtyLine = QTY_LINE.matcher(text);
         if (qtyLine.matches()) {
             setProduct(batch, text);
@@ -778,6 +827,9 @@ public class OrderShipDraftService {
         }
         if (!same(before.getMemberMobile(), after.getMemberMobile()) && phoneOk(after.getMemberMobile())) {
             notes.add("手动收集：积分到 " + after.getMemberMobile().trim());
+        }
+        if (!same(before.getSalesperson(), after.getSalesperson()) && StringUtils.hasText(after.getSalesperson())) {
+            notes.add("手动收集：营业员 " + after.getSalesperson().trim());
         }
         Set<OrderLine> used = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
         List<OrderLine> previous = before.getLines() == null ? List.of() : before.getLines();
@@ -1007,6 +1059,7 @@ public class OrderShipDraftService {
         line.setUnitPrice(src.getUnitPrice());
         line.setAmount(src.getAmount());
         line.setRemark(src.getRemark());
+        line.setSalesperson(src.getSalesperson());
         line.setGoodsCode(src.getGoodsCode());
         line.setAddressStatus(src.getAddressStatus());
         line.setAddressNote(src.getAddressNote());
@@ -1033,6 +1086,106 @@ public class OrderShipDraftService {
         String joined = base + "\n" + extra;
         int cap = 8000;
         return joined.length() <= cap ? joined : joined.substring(joined.length() - cap);
+    }
+
+    private static boolean hasSales(OrderBatch batch) {
+        if (batch == null) {
+            return false;
+        }
+        if (StringUtils.hasText(salesName(batch.getSalesperson()))) {
+            return true;
+        }
+        if (batch.getLines() == null) {
+            return false;
+        }
+        for (OrderLine line : batch.getLines()) {
+            if (line != null && StringUtils.hasText(salesName(line.getSalesperson()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 整单一份营业员，写到批次和每一行，ERP 按收件人电话查订单时读这一列。 */
+    private static void setSalesperson(OrderBatch batch, String value) {
+        String name = salesName(value);
+        if (batch == null || !StringUtils.hasText(name)) {
+            return;
+        }
+        batch.setSalesperson(name);
+        if (batch.getLines() == null) {
+            return;
+        }
+        for (OrderLine line : batch.getLines()) {
+            if (line != null) {
+                line.setSalesperson(name);
+            }
+        }
+    }
+
+    private static void stampSalesperson(OrderBatch batch) {
+        if (batch == null) {
+            return;
+        }
+        String name = salesName(batch.getSalesperson());
+        if (!StringUtils.hasText(name) && batch.getLines() != null) {
+            for (OrderLine line : batch.getLines()) {
+                name = line == null ? "" : salesName(line.getSalesperson());
+                if (StringUtils.hasText(name)) {
+                    break;
+                }
+            }
+        }
+        if (!StringUtils.hasText(name)) {
+            if (StringUtils.hasText(batch.getSalesperson())) {
+                batch.setSalesperson("");
+            }
+            return;
+        }
+        setSalesperson(batch, name);
+    }
+
+    private static void captureSales(OrderBatch batch, String line) {
+        if (hasSales(batch)) {
+            return;
+        }
+        String found = salesFrom(line);
+        if (StringUtils.hasText(found)) {
+            setSalesperson(batch, found);
+        }
+    }
+
+    private static String salesFrom(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        Matcher matcher = Pattern.compile(
+                "(?:^|[\\s，,])(?:营业员|销售员|销售)\\s*[:：]?\\s*([\\u4e00-\\u9fa5A-Za-z]{2,8})")
+                .matcher("\n" + text);
+        while (matcher.find()) {
+            String name = salesName(matcher.group(1));
+            if (StringUtils.hasText(name)) {
+                return name;
+            }
+        }
+        return "";
+    }
+
+    /** 营业员是人名。商品名、单号一类不收。 */
+    private static String salesName(String value) {
+        if (!StringUtils.hasText(value)) {
+            return "";
+        }
+        String[] nm = OrderAddressEngine.splitNameMobile(value.trim());
+        String name = personName(StringUtils.hasText(nm[0]) ? nm[0] : value.trim());
+        name = name.replaceAll("[^\\u4e00-\\u9fa5A-Za-z]", "");
+        if (name.length() < 2 || name.length() > 8) {
+            return "";
+        }
+        if (name.matches(".*[羊牛肉礼盒件单表份只].*")) {
+            return "";
+        }
+        return name;
     }
 
     private static boolean mentionsMember(String raw) {

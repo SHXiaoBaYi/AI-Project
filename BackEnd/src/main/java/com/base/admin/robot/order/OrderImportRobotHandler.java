@@ -175,7 +175,7 @@ public class OrderImportRobotHandler {
 
                 【能做什么】
                 1）收单 — 文字、图片、Excel、Word 都会先识别成发货单
-                2）追问 — 缺发货人、发货人电话、收货人、收货人电话、收货人地址、会员、积分到、商品名称、商品数量时继续问，齐了才出单
+                2）追问 — 缺发货人、发货人电话、收货人、收货人电话、收货人地址、会员、积分到、营业员、商品名称、商品数量时继续问，齐了才出单
                 3）出单 — 发标准发货单 Excel（不含信息备注列），并回一张带信息备注的完整截图。备注里是自动补上的和追问收集到的内容
                 4）时段汇总 — 发「生成发货单」汇总当前时段；当前没有则用上一段。B（14:00–20:00）、A（20:00–次日14:00）到点后也会推上一段
 
@@ -602,8 +602,14 @@ public class OrderImportRobotHandler {
         if (!StringUtils.hasText(said)) {
             return false;
         }
-        return said.contains("发货人") || said.contains("发件人") || said.contains("寄件人")
-                || said.contains("积分到") || said.contains("会员");
+        if (said.contains("发货人") || said.contains("发件人") || said.contains("寄件人")
+                || said.contains("积分到") || said.contains("会员")
+                || said.contains("营业员") || said.contains("销售员")) {
+            return true;
+        }
+        String compact = said.replaceAll("\\s+", "");
+        return compact.matches("销售[:：]?[\\u4e00-\\u9fa5A-Za-z]{2,8}")
+                && !compact.matches(".*[羊牛肉礼盒件].*");
     }
 
     private static boolean chitChat(String said) {

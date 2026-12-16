@@ -282,7 +282,7 @@ public class OrderFileContentParser {
                 map.put("remark", idx);
             } else if (v.contains("积分") || v.contains("会员")) {
                 map.put("member", idx);
-            } else if (v.contains("营业员")) {
+            } else if (v.contains("营业员") || v.contains("销售员") || v.equals("销售")) {
                 map.put("sales", idx);
             } else if (v.contains("付款") || v.contains("款已付")) {
                 map.put("pay", idx);

@@ -42,11 +42,13 @@ class OrderShipDraftTest {
         String ask = OrderShipDraftService.askText(asked.missing());
         assertTrue(ask.contains("会员"));
         assertTrue(ask.contains("积分到"));
+        assertTrue(ask.contains("营业员"));
         assertTrue(ask.contains("数量"));
 
         OrderShipDraftService.Result done = service.accept(asked.draft(), """
                 会员 王五 13700000000
                 全羊 2件
+                营业员 小雪
                 """, null, true);
         assertTrue(done.ready(), String.join("、", done.missing()));
         assertTrue(done.png().length > 32);
@@ -54,11 +56,18 @@ class OrderShipDraftTest {
         assertTrue(remark.contains("三明市"), remark);
         assertFalse(remark.contains("手动收集"), remark);
         assertFalse(remark.contains("王五"), remark);
+        assertFalse(remark.contains("小雪"), remark);
         String head = done.draft().getBatch().getDisplayCollected();
         assertTrue(head.contains("积分到 王五 13700000000"), head);
+        assertTrue(head.contains("营业员 小雪"), head);
         assertFalse(head.contains("手动收集"), head);
-        assertFalse(workbookText(done.excel()).contains("信息备注"));
-        assertFalse(workbookText(done.excel()).contains("手动收集"));
+        assertEquals("小雪", done.draft().getBatch().getSalesperson());
+        assertEquals("小雪", done.draft().getBatch().getLines().get(0).getSalesperson());
+        assertTrue(done.copyText().contains("营业员：小雪"), done.copyText());
+        String sheet = workbookText(done.excel());
+        assertFalse(sheet.contains("信息备注"));
+        assertFalse(sheet.contains("手动收集"));
+        assertTrue(sheet.contains("营业员：小雪"), sheet);
     }
 
     @Test
@@ -70,6 +79,7 @@ class OrderShipDraftTest {
                 产品：
                 全羊 1件
                 积分到：王五13700000000
+                营业员：小雪
                 """;
         OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
         assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
@@ -89,6 +99,7 @@ class OrderShipDraftTest {
                 产品：
                 全羊 1件
                 积分到：张三13800138000
+                营业员：小雪
                 """;
         OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
         assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
@@ -103,6 +114,7 @@ class OrderShipDraftTest {
                 产品：
                 全羊 1件
                 积分到：张三13800138000
+                营业员：小雪
                 """;
         OrderShipDraftService.Result filled = service.accept(new OrderShipDraftService.Draft(), countyOnly, null, false);
         assertTrue(filled.ready(), OrderShipDraftService.askText(filled.missing()));
@@ -127,6 +139,7 @@ class OrderShipDraftTest {
         String ask = OrderShipDraftService.askText(asked.missing());
         assertTrue(ask.contains("发货人"));
         assertTrue(ask.contains("会员积分到哪里"));
+        assertTrue(ask.contains("营业员"));
         assertTrue(ask.startsWith("该笔订单缺少"));
         assertFalse(ask.contains("还不完整"));
         assertFalse(ask.contains("AI"));
@@ -138,10 +151,18 @@ class OrderShipDraftTest {
         assertFalse(first.getAddressNote() != null && first.getAddressNote().contains("AI"));
 
         OrderShipDraftService.Result done = service.accept(asked.draft(),
-                "发货人 王利 17200000000\n会员 王利 17200000000", null, true);
+                "发货人 王利 17200000000\n会员 王利 17200000000\n销售 小雪", null, true);
         assertTrue(done.ready(), String.join("、", done.missing()));
         assertEquals("王利", done.draft().getBatch().getLines().get(1).getSenderName());
-        assertFalse(workbookText(done.excel()).contains("信息备注"));
+        assertEquals("小雪", done.draft().getBatch().getSalesperson());
+        assertEquals("小雪", done.draft().getBatch().getLines().get(0).getSalesperson());
+        assertEquals("小雪", done.draft().getBatch().getLines().get(1).getSalesperson());
+        assertTrue(done.copyText().contains("营业员：小雪"), done.copyText());
+        assertTrue(done.draft().getBatch().getDisplayCollected().contains("营业员 小雪"));
+        assertFalse(done.draft().getBatch().getLines().get(0).getDisplayInfoRemark().contains("小雪"));
+        String sheet = workbookText(done.excel());
+        assertFalse(sheet.contains("信息备注"));
+        assertTrue(sheet.contains("营业员：小雪"), sheet);
     }
 
     @Test
@@ -181,6 +202,7 @@ class OrderShipDraftTest {
         assertEquals("牛羊肉", result.draft().getBatch().getLines().get(0).getProductName());
         assertEquals("礼盒", result.draft().getBatch().getLines().get(1).getProductName());
         assertTrue(result.missing().contains("会员（积分到）"));
+        assertTrue(result.missing().contains("营业员"));
         assertFalse(OrderShipDraftService.askText(result.missing()).contains("AI"));
     }
 
@@ -211,13 +233,15 @@ class OrderShipDraftTest {
         OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), partial, null, false);
         assertFalse(asked.ready());
         OrderShipDraftService.Result done = service.accept(asked.draft(),
-                "发货人 张三 13800138000 积分到 张三 13800138000", null, true);
+                "发货人 张三 13800138000 积分到 张三 13800138000 营业员 小雪", null, true);
         assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
         OrderLine line = done.draft().getBatch().getLines().get(0);
         assertEquals("张三", line.getSenderName());
         assertEquals("13800138000", line.getSenderMobile());
         assertEquals("张三", done.draft().getBatch().getMemberName());
         assertEquals("13800138000", done.draft().getBatch().getMemberMobile());
+        assertEquals("小雪", done.draft().getBatch().getSalesperson());
+        assertEquals("小雪", line.getSalesperson());
         String sheet = workbookText(done.excel());
         assertFalse(sheet.contains("积分到"), sheet);
         assertTrue(sheet.contains("张三"), sheet);
@@ -246,13 +270,61 @@ class OrderShipDraftTest {
         assertTrue(copy.contains("款已付：16:18/16：19"), copy);
         assertTrue(copy.contains("积分到：13970080919"), copy);
         assertTrue(copy.contains("营业员：小雪"), copy);
+        assertEquals("小雪", done.draft().getBatch().getLines().get(0).getSalesperson());
         String reply = OrderShipDraftService.retailReply(copy);
         assertTrue(reply.startsWith("发件人："));
         assertTrue(reply.contains("可直接复制以上内容到下单群"));
         assertTrue(service.readyRetailOrder(text, null, false));
         assertFalse(service.readyRetailOrder(text, null, true));
         assertFalse(service.opensNewDraft("发货人 张三 13800138000 积分到 张三 13800138000", null));
+        assertFalse(service.opensNewDraft("营业员 小雪", null));
+        assertFalse(service.opensNewDraft("销售 小雪", null));
         assertTrue(service.opensNewDraft(text, null));
+    }
+
+    @Test
+    void countyLevelCityAndLandmarkFillDistrict() {
+        OrderAddressEngine engine = new OrderAddressEngine();
+        OrderLine shaodong = new OrderLine();
+        shaodong.setRawAddress("湖南省邵东市华电新苑15栋2单元");
+        engine.enrich(shaodong);
+        assertEquals("湖南省", shaodong.getProvince());
+        assertEquals("邵阳市", shaodong.getCity());
+        assertEquals("邵东市", shaodong.getDistrict());
+        assertTrue(shaodong.getFullAddress().contains("邵阳市邵东市"), shaodong.getFullAddress());
+        assertTrue(shaodong.getAddressStatus() != OrderAddressStatus.BLOCK, shaodong.getAddressNote());
+
+        OrderLine dongjin = new OrderLine();
+        dongjin.setRawAddress("湖北省襄阳市东津世纪城14区10栋2002");
+        engine.enrich(dongjin);
+        assertEquals("襄阳市", dongjin.getCity());
+        assertEquals("东津新区", dongjin.getDistrict());
+        assertTrue(dongjin.getFullAddress().contains("东津世纪城"), dongjin.getFullAddress());
+        assertTrue(dongjin.getAddressStatus() != OrderAddressStatus.BLOCK, dongjin.getAddressNote());
+    }
+
+    @Test
+    void aiAdminRunsBeforeRules() {
+        OrderAddressAiAssist assist = new OrderAddressAiAssist(null, new com.fasterxml.jackson.databind.ObjectMapper()) {
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            public java.util.Optional<AdminFill> completeAdmin(String rawAddress, String province, String city,
+                                                               String district, String detail) {
+                return java.util.Optional.of(new AdminFill("湖北省", "襄阳市", "樊城区", "测试小区"));
+            }
+        };
+        OrderAddressEngine engine = new OrderAddressEngine(assist);
+        OrderLine line = new OrderLine();
+        line.setRawAddress("湖北省襄阳市测试小区88号");
+        engine.enrich(line);
+        assertEquals("樊城区", line.getDistrict());
+        assertTrue(line.getAddressNote().contains("已补区/县"), line.getAddressNote());
+        assertFalse(line.getAddressNote().contains("规则"), line.getAddressNote());
+        assertTrue(line.getDetailAddress().contains("88号"), line.getDetailAddress());
     }
 
     private static String workbookText(byte[] excel) throws Exception {

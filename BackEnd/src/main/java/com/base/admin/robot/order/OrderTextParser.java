@@ -30,7 +30,7 @@ public class OrderTextParser {
     private static final Pattern MEMBER = Pattern.compile(
             "积分到\\s*[:：]?\\s*(.+)");
     private static final Pattern SALES = Pattern.compile(
-            "营业员\\s*[:：]?\\s*(.+)");
+            "^(?:营业员|销售员)\\s*[:：]?\\s*(.+)$|^销售\\s*[:：]\\s*(.+)$");
     private static final Pattern REMARK = Pattern.compile(
             "^备注\\s*[:：]\\s*(.+)$");
 
@@ -91,7 +91,7 @@ public class OrderTextParser {
                 flush(drafts, draft);
                 draft = null;
                 inProducts = false;
-                batch.setSalesperson(sales.group(1).trim());
+                batch.setSalesperson(StringUtils.hasText(sales.group(1)) ? sales.group(1).trim() : sales.group(2).trim());
                 continue;
             }
             Matcher remark = REMARK.matcher(line);
