@@ -20,7 +20,7 @@ final class OrderLooseListParser {
 
     static OrderBatch parse(String text) {
         OrderBatch batch = new OrderBatch();
-        if (!StringUtils.hasText(text) || text.contains("收件人")) {
+        if (!StringUtils.hasText(text) || text.contains("收件人") || text.contains("收货人")) {
             return batch;
         }
         StringBuilder buf = new StringBuilder();

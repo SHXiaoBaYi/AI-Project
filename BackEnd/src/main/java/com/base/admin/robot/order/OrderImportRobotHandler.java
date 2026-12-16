@@ -516,7 +516,8 @@ public class OrderImportRobotHandler {
     }
 
     /**
-     * 发货单单聊：图片、文字、Excel、Word 都先识别。缺必要字段就追问；齐了出发货单文件和带信息备注的截图。
+     * 发货单单聊：图片、文字、Excel、Word 都先识别。缺必要字段就追问。
+     * 散客正文齐了只回可复制文字。表格、清单这类大客户齐了才出发货单文件和确认图。
      * 返回 empty 表示这句话不是在收单（例如帮助、或空闲时的「生成发货单」汇总）。
      */
     public Optional<String> tryShipIntake(String conversationId, String staffId, String caption, String raw,
@@ -575,7 +576,8 @@ public class OrderImportRobotHandler {
                 rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, ask);
                 return Optional.of(ask);
             }
-            boolean retail = shipDraftService.readyRetailOrder(incoming, spreadsheet, waiting && hasInput);
+            boolean retail = shipDraftService.readyRetailOrder(
+                    result.draft(), incoming, spreadsheet, waiting && hasInput);
             if (retail) {
                 if (StringUtils.hasText(result.copyText())) {
                     orderInboxService.collect(conversationId, staffId, result.copyText());

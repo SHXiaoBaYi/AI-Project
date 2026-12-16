@@ -54,6 +54,8 @@ class OrderShipDraftTest {
                 营业员 小雪
                 """, null, true);
         assertTrue(done.ready(), String.join("、", done.missing()));
+        assertTrue(service.readyRetailOrder(done.draft(), "营业员 小雪", null, true));
+        assertTrue(done.copyText().contains("收件人"), done.copyText());
         assertTrue(done.png().length > 32);
         String remark = done.draft().getBatch().getLines().get(0).getDisplayInfoRemark();
         assertTrue(remark.contains("三明市"), remark);
@@ -278,7 +280,7 @@ class OrderShipDraftTest {
         assertEquals("小雪", done.draft().getBatch().getLines().get(0).getSalesperson());
         String reply = OrderShipDraftService.retailReply(copy);
         assertTrue(reply.startsWith("发件人："));
-        assertTrue(reply.contains("可直接复制以上内容到下单群"));
+        assertTrue(reply.contains("可直接复制以上内容到下单群。并@小灵通"));
         assertTrue(service.readyRetailOrder(text, null, false));
         assertFalse(service.readyRetailOrder(text, null, true));
         assertFalse(service.opensNewDraft("发货人 张三 13800138000 积分到 张三 13800138000", null));
@@ -320,7 +322,7 @@ class OrderShipDraftTest {
         assertTrue(reply.contains("一起到货"), reply);
         assertTrue(reply.contains("款扣肉票：23100127"), reply);
         assertTrue(reply.contains("营业员：颖儿"), reply);
-        assertTrue(reply.contains("可直接复制以上内容到下单群"), reply);
+        assertTrue(reply.contains("可直接复制以上内容到下单群。并@小灵通"), reply);
         assertFalse(reply.contains("该笔订单缺少"), reply);
     }
 
@@ -524,6 +526,7 @@ class OrderShipDraftTest {
 
         OrderShipDraftService.Result done = service.accept(afterMember.draft(), "营业员 小雪", null, true);
         assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        assertFalse(service.readyRetailOrder(done.draft(), "营业员 小雪", null, true));
         assertTrue(done.png().length > 32);
         OrderBatch recognized = new OrderShipSheetParser().parse(done.excel());
         assertEquals(2, recognized.getLines().size());
@@ -687,6 +690,69 @@ class OrderShipDraftTest {
         return sb.toString();
     }
 
+    @Test
+    void labeledShipperTextKeepsProductAndDoesNotLoopOnMember() throws Exception {
+        OrderShipDraftService asking = new OrderShipDraftService(
+                new OrderTextAiAssist(null, new ObjectMapper()),
+                new OrderTextParser(),
+                new OrderAddressEngine(),
+                new OrderExcelWriter(),
+                new OrderShipCompletedImageRenderer(),
+                new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser()),
+                new ForeignCatalog());
+        String text = """
+                发货人：刘闯13289325555
+                收货人：俞老师15355445609
+                地址：浙江杭州星洲花园圣陶沙韵33号；
+                乳羔羊全羊2件
+                款已付 16:40:11
+                """;
+        OrderShipDraftService.Result asked = asking.accept(new OrderShipDraftService.Draft(), text, null, false);
+        String ask = OrderShipDraftService.askText(asked.missing());
+        assertFalse(asked.ready());
+        assertTrue(ask.contains("营业员"), ask);
+        assertFalse(ask.contains("会员"), ask);
+        assertFalse(ask.contains("具体"), ask);
+        OrderLine line = asked.draft().getBatch().getLines().get(0);
+        assertEquals("刘闯", line.getSenderName());
+        assertEquals("13289325555", line.getSenderMobile());
+        assertEquals("俞老师", line.getReceiverName());
+        assertEquals("15355445609", line.getReceiverMobile());
+        assertEquals("乳羔羊全羊", line.getProductName());
+        assertEquals(0, new java.math.BigDecimal("2").compareTo(line.getQuantity()));
+        assertTrue(line.getRawAddress().contains("星洲花园"), line.getRawAddress());
+
+        OrderShipDraftService.Result again = asking.accept(asked.draft(), "乳羔羊全羊", null, true);
+        String second = OrderShipDraftService.askText(again.missing());
+        assertFalse(second.contains("会员"), second);
+        assertFalse(second.contains("具体"), second);
+        assertTrue(second.contains("营业员"), second);
+
+        OrderShipDraftService.Result named = asking.accept(again.draft(), "刘闯 13289325555", null, true);
+        assertFalse(OrderShipDraftService.askText(named.missing()).contains("会员"),
+                OrderShipDraftService.askText(named.missing()));
+
+        OrderShipDraftService.Result done = asking.accept(named.draft(), "营业员 颖儿", null, true);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        assertTrue(asking.readyRetailOrder(done.draft(), "营业员 颖儿", null, true));
+        assertTrue(done.copyText().contains("乳羔羊全羊 2件"), done.copyText());
+        assertTrue(done.copyText().contains("俞老师"), done.copyText());
+        assertTrue(done.copyText().contains("16:40:11"), done.copyText());
+        assertTrue(done.copyText().contains("颖儿"), done.copyText());
+    }
+
+    /** 商品库里没有这个全称时，发货单仍收下已经写明的品名。 */
+    private static final class ForeignCatalog extends OrderGoodsCodeService {
+        private ForeignCatalog() {
+            super(null, null);
+        }
+
+        @Override
+        List<DebaoPopClient.SysGoods> loadCatalog() {
+            return List.of(new DebaoPopClient.SysGoods(1L, "A001", "冰碴驹俐全羊", "", "", null));
+        }
+    }
+
     /** 按企得宝命中规则回填：全称对上就收，过短且多种候选就追问。 */
     private static final class CatalogGoods extends OrderGoodsCodeService {
         private final List<DebaoPopClient.SysGoods> catalog;
@@ -737,8 +803,8 @@ class OrderShipDraftTest {
                 line.setGoodsCode("");
                 if (needle.length() <= 1 && hits.size() > 1) {
                     line.setGoodsMatchNote(OrderGoodsCodeService.confirmNote(name, hits));
-                } else if (hits.size() > 1) {
-                    line.setGoodsMatchNote("简称保留");
+                } else if (hits.size() > 1 || needle.length() > 1) {
+                    line.setGoodsMatchNote(hits.size() > 1 ? "简称保留" : "原文保留");
                 } else {
                     line.setGoodsMatchNote(OrderGoodsCodeService.confirmNote(name, hits));
                 }

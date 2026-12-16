@@ -825,7 +825,7 @@ public class RobotSchemaMigrator implements ApplicationRunner {
 
     private void ensureMenus() {
         SysMenuSeedSupport.assertIdsInRange(SysMenuIdRanges.Owner.ROBOT,
-                250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 290, 291, 292, 293);
+                250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 290, 291, 292, 293, 294, 295);
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 250, "机器人", 0, 45, "/robot", "", "M",
                 "", "RobotOutlined", "多意图机器人后台");
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 251, "意图管理", 250, 1, "intent",
@@ -857,10 +857,15 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 "robot:order-config:purge", "#", "清除王方扬与三个导单机器人的测试对话");
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 293, "按订单号查企得宝订单", 290, 3, "", "", "F",
                 "robot:order-config:probe", "#", "与 ERP 订单助手同一条查单链路");
+        SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 294, "收集信息", 250, 6, "order-collected",
+                "robot/order-collected/index", "C", "robot:collect:list", "ProfileOutlined",
+                "发货单、小灵通、ERP订单助手收集到的订单");
+        SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 295, "删除空收集", 294, 1, "", "", "F",
+                "robot:collect:purge", "#", "删除没有收件人、商品和地址的收集记录");
         jdbc.update("""
                 INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
                 SELECT 1, menu_id, 1 FROM sys_menu
-                WHERE menu_id BETWEEN 250 AND 260 OR menu_id IN (290, 291, 292, 293)
+                WHERE menu_id BETWEEN 250 AND 260 OR menu_id IN (290, 291, 292, 293, 294, 295)
                 """);
         jdbc.update("""
                 INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
@@ -871,6 +876,16 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
                 SELECT role_id, 293, 1 FROM sys_role_menu
                 WHERE menu_id = 291 AND is_active = 1
+                """);
+        jdbc.update("""
+                INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
+                SELECT role_id, 294, 1 FROM sys_role_menu
+                WHERE menu_id = 290 AND is_active = 1
+                """);
+        jdbc.update("""
+                INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
+                SELECT role_id, 295, 1 FROM sys_role_menu
+                WHERE menu_id = 294 AND is_active = 1
                 """);
     }
 }

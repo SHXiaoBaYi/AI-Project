@@ -618,7 +618,7 @@ class OrderImportP0Test {
         assertTrue(copy.orderText().contains("浦东新区"), copy.orderText());
         assertTrue(copy.orderText().contains("全羊 1件"));
         assertTrue(copy.orderText().startsWith("发件人："));
-        assertTrue(copy.reply().contains("可直接复制以上内容到下单群"));
+        assertTrue(copy.reply().contains("可直接复制以上内容到下单群。并@小灵通"));
         assertFalse(copy.orderText().contains("可直接复制"));
 
         String two = """
@@ -1142,6 +1142,25 @@ class OrderImportP0Test {
             Sheet s = wb.getSheetAt(0);
             assertEquals("小巴依客服部", s.getRow(0).getCell(1).getStringCellValue());
             assertEquals("2026.12.11A", s.getRow(1).getCell(1).getStringCellValue());
+            boolean dataMerged = false;
+            boolean totalMerged = false;
+            for (int i = 0; i < s.getNumMergedRegions(); i++) {
+                CellRangeAddress region = s.getMergedRegion(i);
+                if (region.getFirstColumn() == 1 && region.getLastColumn() == 3 && region.getFirstRow() == region.getLastRow()) {
+                    Row row = s.getRow(region.getFirstRow());
+                    if (row != null && row.getCell(0) != null
+                            && "冰碴驹俐全羊".equals(row.getCell(0).getStringCellValue())) {
+                        dataMerged = true;
+                        assertEquals(4d, row.getCell(1).getNumericCellValue());
+                    }
+                    if (row != null && row.getCell(0) != null && "总件数".equals(row.getCell(0).getStringCellValue())) {
+                        totalMerged = true;
+                        assertEquals(11d, row.getCell(1).getNumericCellValue());
+                    }
+                }
+            }
+            assertTrue(dataMerged);
+            assertTrue(totalMerged);
         }
 
         byte[] png = new OrderProductSummaryImageRenderer().renderPng(sheet);

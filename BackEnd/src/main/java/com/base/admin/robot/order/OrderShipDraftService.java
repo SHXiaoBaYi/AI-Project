@@ -69,6 +69,10 @@ public class OrderShipDraftService {
         private List<String> manualNotes = new ArrayList<>();
         /** 已经看过的原文，方便下一句和前面的图片、表格、文档合在一起再识别。 */
         private String corpus = "";
+        /** 第一句就是带收件人、地址、货品的散客正文。齐了只回可复制文字，不出确认图和发货单文件。 */
+        private boolean labeledOrder;
+        /** 这张单来自表格或文档。齐了才出发货单文件，不能被后面的补句改成散客。 */
+        private boolean spreadsheetBacked;
     }
 
     public record Result(Draft draft, List<String> missing, byte[] excel, byte[] png, String copyText) {
@@ -111,13 +115,21 @@ public class OrderShipDraftService {
                 addNotes(draft.getManualNotes(), diffNotes(before, next));
             }
         }
+        if (spreadsheet != null && spreadsheet.length > 0) {
+            draft.setSpreadsheetBacked(true);
+        }
+        String corpus = draft.getCorpus() == null ? "" : draft.getCorpus();
+        if (!draft.isSpreadsheetBacked() && !draft.isLabeledOrder()
+                && (textParser.looksLikeOrderText(text) || textParser.looksLikeOrderText(corpus))) {
+            draft.setLabeledOrder(true);
+        }
         shareBigCustomer(next, draft.getCorpus());
         finish(next, draft.getManualNotes(), false);
         draft.setBatch(next);
-        List<String> missing = missingFor(next, text, spreadsheet);
+        List<String> missing = missingFor(draft, next, spreadsheet);
         if (missing.isEmpty()) {
             finish(next, draft.getManualNotes(), true);
-            missing = missingFor(next, text, spreadsheet);
+            missing = missingFor(draft, next, spreadsheet);
         }
         if (!missing.isEmpty()) {
             return new Result(draft, missing, null, null, OrderImportService.formatCopyText(next));
@@ -132,15 +144,33 @@ public class OrderShipDraftService {
      * 大客户一次只问当前最缺的一项，避免一条消息把发货人、会员、营业员、商品全堆上被截断。
      * 发货人和发货人电话算同一问。业务一次回复里写了多项，仍然全部收下。
      */
-    private List<String> missingFor(OrderBatch batch, String text, byte[] spreadsheet) {
+    private List<String> missingFor(Draft draft, OrderBatch batch, byte[] spreadsheet) {
         List<String> missing = new ArrayList<>(missingOf(batch));
-        boolean retail = (spreadsheet == null || spreadsheet.length == 0)
-                && textParser.looksLikeOrderText(text)
-                && !mentionsMember(text);
+        String corpus = draft == null || draft.getCorpus() == null ? "" : draft.getCorpus();
+        boolean retail = draft != null && draft.isLabeledOrder()
+                && (spreadsheet == null || spreadsheet.length == 0)
+                && !mentionsMember(corpus);
         if (retail) {
             missing.removeIf(item -> item.contains("会员") || item.contains("积分"));
         }
         return missing;
+    }
+
+    public boolean readyRetailOrder(Draft draft, String text, byte[] spreadsheet, boolean followUp) {
+        if (spreadsheet != null && spreadsheet.length > 0) {
+            return false;
+        }
+        if (draft != null && draft.isSpreadsheetBacked()) {
+            return false;
+        }
+        if (draft != null && draft.isLabeledOrder()) {
+            return true;
+        }
+        String corpus = draft == null || draft.getCorpus() == null ? "" : draft.getCorpus();
+        if (textParser.looksLikeOrderText(corpus) || textParser.looksLikeOrderText(text)) {
+            return true;
+        }
+        return readyRetailOrder(text, spreadsheet, followUp);
     }
 
     public static String askText(List<String> missing) {
@@ -254,9 +284,9 @@ public class OrderShipDraftService {
     public static String retailReply(String copyText) {
         String body = copyText == null ? "" : copyText.trim();
         if (!StringUtils.hasText(body)) {
-            return "产品和地址已齐，可直接复制以上内容到下单群。";
+            return "产品和地址已齐，可直接复制以上内容到下单群。并@小灵通";
         }
-        return body + "\n\n产品和地址已齐，可直接复制以上内容到下单群。";
+        return body + "\n\n产品和地址已齐，可直接复制以上内容到下单群。并@小灵通";
     }
 
     OrderBatch recognize(String raw, byte[] spreadsheet) {
@@ -913,9 +943,16 @@ public class OrderShipDraftService {
         if (gaps.contains("发货人电话") && phone && !receiverOpen) {
             setSenderMobile(batch, nm[1]);
         }
-        if (gaps.contains("会员（积分到的姓名）") && gaps.contains("积分到的手机号") && name && phone && !senderOpen && !receiverOpen) {
-            batch.setMemberName(nm[0]);
-            batch.setMemberMobile(nm[1]);
+        boolean memberOpen = gaps.stream().anyMatch(item -> item.contains("会员") || item.contains("积分"));
+        if (memberOpen && !senderOpen && !receiverOpen && (name || phone)) {
+            if (name) {
+                batch.setMemberName(personName(nm[0]));
+            }
+            if (phone) {
+                batch.setMemberMobile(nm[1]);
+            } else if (phoneOk(firstPhone(text))) {
+                batch.setMemberMobile(firstPhone(text));
+            }
         }
     }
 

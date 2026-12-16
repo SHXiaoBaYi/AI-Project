@@ -263,6 +263,51 @@ export function purgeRobotOrderTesterDataApi() {
   return request.post<unknown, RobotOrderTesterPurge>('/robot/order-import-config/purge-tester-data');
 }
 
+export type RobotOrderCollected = {
+  id: number;
+  agentCode?: string;
+  agentName?: string;
+  senderName?: string;
+  senderMobile?: string;
+  receiverName?: string;
+  receiverMobile?: string;
+  address?: string;
+  productName?: string;
+  quantity?: number;
+  salesperson?: string;
+  memberName?: string;
+  memberMobile?: string;
+  bizDate?: string;
+  periodCode?: string;
+  staffId?: string;
+  content?: string;
+  createTime?: string;
+};
+
+export type RobotOrderCollectedPurge = {
+  lineCount?: number;
+  batchCount?: number;
+  rawCount?: number;
+  message?: string;
+};
+
+export function listRobotOrderCollectedApi(params: {
+  pageNum?: number;
+  pageSize?: number;
+  agentCode?: string;
+  keyword?: string;
+}) {
+  return request.get<unknown, PageResult<RobotOrderCollected>>('/robot/order-collected', { params });
+}
+
+export function purgeEmptyRobotOrderCollectedApi() {
+  return request.post<unknown, RobotOrderCollectedPurge>('/robot/order-collected/purge-empty');
+}
+
+export function deleteRobotOrderCollectedApi(id: number) {
+  return request.delete(`/robot/order-collected/${id}`);
+}
+
 export type RobotOrderDebaoLookup = {
   orderNo?: string;
   found?: boolean;

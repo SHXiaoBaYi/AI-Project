@@ -87,7 +87,8 @@ public class OrderProductSummaryExcelWriter {
                 Cell cell = sub.createCell(c);
                 cell.setCellStyle(subHeaderStyle);
             }
-            sub.getCell(2).setCellValue(sheetData.periodSubLabel() == null ? "" : sheetData.periodSubLabel());
+            sub.getCell(1).setCellValue(sheetData.periodSubLabel() == null ? "" : sheetData.periodSubLabel());
+            sheet.addMergedRegion(new CellRangeAddress(sub.getRowNum(), sub.getRowNum(), 1, 3));
 
             for (OrderProductSummarySheet.Row rowData : sheetData.rows()) {
                 Row row = sheet.createRow(r++);
@@ -98,9 +99,7 @@ public class OrderProductSummaryExcelWriter {
                         ? nanjiangStyles.get(rowData.band())
                         : labelStyles.get(rowData.band()));
                 name.setCellValue(rowData.displayName());
-                writeQty(row, 1, rowData.qty().systemQty(), qtyStyles.get(rowData.band()));
-                writeQty(row, 2, rowData.qty().a4Qty(), qtyStyles.get(rowData.band()));
-                writeQty(row, 3, rowData.qty().ticketQty(), qtyStyles.get(rowData.band()));
+                writeMergedQty(sheet, row, rowData.qty().total(), qtyStyles.get(rowData.band()));
             }
 
             Row total = sheet.createRow(r);
@@ -108,9 +107,7 @@ public class OrderProductSummaryExcelWriter {
             Cell totalLabel = total.createCell(0);
             totalLabel.setCellStyle(totalLabelStyle);
             totalLabel.setCellValue("总件数");
-            writeQty(total, 1, sheetData.grandTotal().systemQty(), totalQtyStyle);
-            writeQty(total, 2, sheetData.grandTotal().a4Qty(), totalQtyStyle);
-            writeQty(total, 3, sheetData.grandTotal().ticketQty(), totalQtyStyle);
+            writeMergedQty(sheet, total, sheetData.grandTotal().total(), totalQtyStyle);
 
             // silence unused
             if (qtyStyle != null) {
@@ -122,13 +119,17 @@ public class OrderProductSummaryExcelWriter {
         }
     }
 
-    private static void writeQty(Row row, int col, java.math.BigDecimal qty, CellStyle style) {
-        Cell cell = row.createCell(col);
-        cell.setCellStyle(style);
+    /** 系统单、A4、小票三格合成一格，数量写在合并后的单元格里。 */
+    private static void writeMergedQty(Sheet sheet, Row row, java.math.BigDecimal qty, CellStyle style) {
+        for (int c = 1; c <= 3; c++) {
+            Cell cell = row.createCell(c);
+            cell.setCellStyle(style);
+        }
         String text = OrderProductSummarySheet.formatQty(qty);
         if (!text.isEmpty()) {
-            cell.setCellValue(Double.parseDouble(text));
+            row.getCell(1).setCellValue(Double.parseDouble(text));
         }
+        sheet.addMergedRegion(new CellRangeAddress(row.getRowNum(), row.getRowNum(), 1, 3));
     }
 
     private static CellStyle titleStyle(XSSFWorkbook wb) {

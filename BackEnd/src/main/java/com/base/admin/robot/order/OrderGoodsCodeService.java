@@ -102,6 +102,11 @@ public class OrderGoodsCodeService {
             }
             List<DebaoPopClient.SysGoods> hits = searchHits(name, catalog);
             if (hits.isEmpty()) {
+                // 发货单里已经写了具体品名就照原文收下。只有「羊」「牛」这种一个字才追问。
+                if (!allowAi && normalize(name).length() > 1) {
+                    line.setGoodsMatchNote("原文保留");
+                    continue;
+                }
                 line.setGoodsMatchNote("待确认：" + name.trim() + "在商品库里没有，请发具体商品名称");
                 missing++;
                 continue;
@@ -431,7 +436,7 @@ public class OrderGoodsCodeService {
         }
     }
 
-    private List<DebaoPopClient.SysGoods> loadCatalog() {
+    List<DebaoPopClient.SysGoods> loadCatalog() {
         CachedGoods cached = cache.get();
         long now = System.currentTimeMillis();
         if (cached != null && now - cached.loadedAtMs() < 10 * 60_000L && cached.goods() != null) {

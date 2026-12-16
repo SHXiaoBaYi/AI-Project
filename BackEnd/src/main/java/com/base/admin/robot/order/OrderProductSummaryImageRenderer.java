@@ -58,7 +58,7 @@ public class OrderProductSummaryImageRenderer {
             g.setColor(WHITE);
             g.setFont(titleFont);
             drawCentered(g, sheet.title(), COL_PRODUCT, y, WIDTH - COL_PRODUCT, TITLE_H);
-            strokeGrid(g, y, TITLE_H);
+            strokeGrid(g, y, TITLE_H, false);
             y += TITLE_H;
 
             // period
@@ -67,7 +67,7 @@ public class OrderProductSummaryImageRenderer {
             g.setColor(Color.BLACK);
             g.setFont(headerFont);
             drawCentered(g, sheet.periodLabel(), COL_PRODUCT, y, WIDTH - COL_PRODUCT, PERIOD_H);
-            strokeGrid(g, y, PERIOD_H);
+            strokeGrid(g, y, PERIOD_H, false);
             y += PERIOD_H;
 
             // headers
@@ -80,7 +80,7 @@ public class OrderProductSummaryImageRenderer {
             drawCellText(g, headers[1], COL_PRODUCT, y, COL_QTY, HEADER_H, true);
             drawCellText(g, headers[2], COL_PRODUCT + COL_QTY, y, COL_QTY, HEADER_H, true);
             drawCellText(g, headers[3], COL_PRODUCT + COL_QTY * 2, y, COL_QTY, HEADER_H, true);
-            strokeGrid(g, y, HEADER_H);
+            strokeGrid(g, y, HEADER_H, true);
             y += HEADER_H;
 
             // sub header under A4
@@ -89,8 +89,8 @@ public class OrderProductSummaryImageRenderer {
             g.setColor(Color.DARK_GRAY);
             g.setFont(cellFont);
             drawCellText(g, sheet.periodSubLabel() == null ? "" : sheet.periodSubLabel(),
-                    COL_PRODUCT + COL_QTY, y, COL_QTY, SUB_H, true);
-            strokeGrid(g, y, SUB_H);
+                    COL_PRODUCT, y, WIDTH - COL_PRODUCT, SUB_H, true);
+            strokeGrid(g, y, SUB_H, false);
             y += SUB_H;
 
             for (OrderProductSummarySheet.Row row : rows) {
@@ -122,10 +122,9 @@ public class OrderProductSummaryImageRenderer {
             drawCellText(g, name, 0, y, COL_PRODUCT, ROW_H, false);
         }
         g.setColor(Color.BLACK);
-        drawCellText(g, OrderProductSummarySheet.formatQty(qty.systemQty()), COL_PRODUCT, y, COL_QTY, ROW_H, true);
-        drawCellText(g, OrderProductSummarySheet.formatQty(qty.a4Qty()), COL_PRODUCT + COL_QTY, y, COL_QTY, ROW_H, true);
-        drawCellText(g, OrderProductSummarySheet.formatQty(qty.ticketQty()), COL_PRODUCT + COL_QTY * 2, y, COL_QTY, ROW_H, true);
-        strokeGrid(g, y, ROW_H);
+        drawCellText(g, OrderProductSummarySheet.formatQty(qty.total()),
+                COL_PRODUCT, y, WIDTH - COL_PRODUCT, ROW_H, true);
+        strokeGrid(g, y, ROW_H, false);
     }
 
     private void drawNanjiangName(Graphics2D g, String name, int x, int y, int w, int h) {
@@ -151,13 +150,15 @@ public class OrderProductSummaryImageRenderer {
         g.drawString(right, textX, textY);
     }
 
-    private void strokeGrid(Graphics2D g, int y, int h) {
+    private void strokeGrid(Graphics2D g, int y, int h, boolean splitQty) {
         g.setColor(BORDER);
         g.setStroke(new BasicStroke(1.2f));
         g.drawRect(0, y, WIDTH - 1, h);
         g.drawLine(COL_PRODUCT, y, COL_PRODUCT, y + h);
-        g.drawLine(COL_PRODUCT + COL_QTY, y, COL_PRODUCT + COL_QTY, y + h);
-        g.drawLine(COL_PRODUCT + COL_QTY * 2, y, COL_PRODUCT + COL_QTY * 2, y + h);
+        if (splitQty) {
+            g.drawLine(COL_PRODUCT + COL_QTY, y, COL_PRODUCT + COL_QTY, y + h);
+            g.drawLine(COL_PRODUCT + COL_QTY * 2, y, COL_PRODUCT + COL_QTY * 2, y + h);
+        }
     }
 
     private static void drawCentered(Graphics2D g, String text, int x, int y, int w, int h) {

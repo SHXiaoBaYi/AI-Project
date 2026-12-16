@@ -96,7 +96,7 @@ public class OrderImportService {
         String orderText = String.join("\n\n", orders);
         StringBuilder reply = new StringBuilder(orderText);
         if (issues.isEmpty()) {
-            reply.append("\n\n产品和地址已齐，可直接复制以上内容到下单群。");
+            reply.append("\n\n产品和地址已齐，可直接复制以上内容到下单群。并@小灵通");
             if (orders.size() > 1) {
                 reply.append("共 ").append(orders.size()).append(" 笔。");
             }
@@ -142,7 +142,7 @@ public class OrderImportService {
         }
         StringBuilder reply = new StringBuilder(orderText);
         if (issues.isEmpty()) {
-            reply.append("\n\n产品和地址已齐，可直接复制以上内容到下单群。");
+            reply.append("\n\n产品和地址已齐，可直接复制以上内容到下单群。并@小灵通");
             if (catalogSoftFail(batch)) {
                 reply.append("品名暂按原文，商品库暂时没连上。");
             }

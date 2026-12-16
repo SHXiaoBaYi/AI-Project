@@ -11,8 +11,11 @@ import com.base.admin.domain.dto.RobotOrderTradePeriodDTO;
 import com.base.admin.domain.vo.RobotOrderImportRuleVO;
 import com.base.admin.domain.vo.RobotOrderImportSettingsVO;
 import com.base.admin.domain.vo.RobotOrderDebaoLookupVO;
+import com.base.admin.domain.vo.RobotOrderCollectedPurgeVO;
+import com.base.admin.domain.vo.RobotOrderCollectedVO;
 import com.base.admin.domain.vo.RobotOrderTesterPurgeVO;
 import com.base.admin.robot.LinkMonitorService;
+import com.base.admin.robot.order.OrderCollectedAdminService;
 import com.base.admin.robot.order.OrderErpAssistRobotHandler;
 import com.base.admin.robot.RobotProductRules;
 import com.base.admin.robot.RobotSessionService;
@@ -43,6 +46,7 @@ public class RobotAdminController {
     private final LinkMonitorService linkMonitorService;
     private final RobotSessionService robotSessionService;
     private final OrderImportConfigService orderImportConfigService;
+    private final OrderCollectedAdminService orderCollectedAdminService;
     private final OrderTesterDataPurgeService orderTesterDataPurgeService;
     private final OrderErpAssistRobotHandler orderErpAssistRobotHandler;
 
@@ -337,6 +341,34 @@ public class RobotAdminController {
         private Integer timeoutMs;
         @Schema(description = "状态")
         private String status;
+    }
+
+    @Operation(summary = "三个机器人收集到的订单")
+    @GetMapping("/order-collected")
+    @RequiresPermission("robot:collect:list")
+    public Result<PageResult<RobotOrderCollectedVO>> orderCollected(
+            @RequestParam(defaultValue = "1") int pageNum,
+            @RequestParam(defaultValue = "20") int pageSize,
+            @RequestParam(required = false) String agentCode,
+            @RequestParam(required = false) String keyword) {
+        return Result.ok(orderCollectedAdminService.page(agentCode, keyword, pageNum, pageSize));
+    }
+
+    @Operation(summary = "一键删除没有收件人、商品和地址的收集记录")
+    @PostMapping("/order-collected/purge-empty")
+    @RequiresPermission("robot:collect:purge")
+    @Log(title = "删除空收集", businessType = 3)
+    public Result<RobotOrderCollectedPurgeVO> purgeEmptyCollected() {
+        return Result.ok(orderCollectedAdminService.purgeEmpty());
+    }
+
+    @Operation(summary = "删除一条收集记录")
+    @DeleteMapping("/order-collected/{id}")
+    @RequiresPermission("robot:collect:purge")
+    @Log(title = "删除收集记录", businessType = 3)
+    public Result<Void> deleteCollected(@PathVariable Long id) {
+        orderCollectedAdminService.deleteLine(id);
+        return Result.ok();
     }
 
     @Operation(summary = "导单配置总览（提示文案 + 多条汇总规则）")

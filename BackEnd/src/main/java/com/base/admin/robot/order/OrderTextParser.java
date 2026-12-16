@@ -16,9 +16,9 @@ import java.util.regex.Pattern;
 public class OrderTextParser {
 
     private static final Pattern RECEIVER_HEAD = Pattern.compile(
-            "^收件人\\s*(\\d*)\\s*[:：]\\s*(.+)$");
+            "^收(?:件|货)人\\s*(\\d*)\\s*[:：]\\s*(.+)$");
     private static final Pattern SENDER_HEAD = Pattern.compile(
-            "^发件人\\s*[:：]\\s*(.+)$");
+            "^(?:发件人|发货人|寄件人)\\s*[:：]\\s*(.+)$");
     private static final Pattern ADDRESS_LINE = Pattern.compile(
             "^地址\\s*[:：]\\s*(.+)$");
     private static final Pattern PRODUCT_LINE = Pattern.compile(
@@ -41,7 +41,7 @@ public class OrderTextParser {
             return false;
         }
         String t = text.replace("\r\n", "\n");
-        boolean hasReceiver = t.contains("收件人");
+        boolean hasReceiver = t.contains("收件人") || t.contains("收货人");
         boolean hasAddress = t.contains("地址");
         boolean hasProduct = t.contains("产品") || t.contains("件");
         return hasReceiver && hasAddress && hasProduct;
@@ -146,7 +146,7 @@ public class OrderTextParser {
             }
             Matcher addr = ADDRESS_LINE.matcher(line);
             if (addr.find() && draft != null) {
-                draft.address = addr.group(1).trim();
+                draft.address = addr.group(1).trim().replaceAll("[；;]+$", "");
                 inProducts = false;
                 continue;
             }

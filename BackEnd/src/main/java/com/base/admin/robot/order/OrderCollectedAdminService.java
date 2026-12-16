@@ -1,0 +1,250 @@
+package com.base.admin.robot.order;
+
+import com.base.admin.common.PageResult;
+import com.base.admin.domain.vo.RobotOrderCollectedPurgeVO;
+import com.base.admin.domain.vo.RobotOrderCollectedVO;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 发货单、小灵通、ERP 订单助手已经落库的收集记录。
+ * 没有收件人、电话、商品和地址的行，以及没有任何订单行的批次，可以一次清掉。
+ */
+@Service
+@RequiredArgsConstructor
+public class OrderCollectedAdminService {
+
+    private static final String AGENTS = "'SHIP','COLLECT','ERP'";
+
+    private final JdbcTemplate jdbc;
+
+    public PageResult<RobotOrderCollectedVO> page(String agentCode, String keyword, int pageNum, int pageSize) {
+        int size = Math.min(Math.max(pageSize, 1), 100);
+        int offset = Math.max(0, (Math.max(pageNum, 1) - 1) * size);
+        List<Object> args = new ArrayList<>();
+        String where = baseWhere(agentCode, keyword, args);
+        Integer total = jdbc.queryForObject("SELECT COUNT(1) " + fromSql() + where, Integer.class, args.toArray());
+        args.add(size);
+        args.add(offset);
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                selectSql() + fromSql() + where + " ORDER BY l.id DESC LIMIT ? OFFSET ?", args.toArray());
+        List<RobotOrderCollectedVO> list = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            list.add(toVo(row));
+        }
+        return new PageResult<>(total == null ? 0 : total, list);
+    }
+
+    @Transactional
+    public RobotOrderCollectedPurgeVO purgeEmpty() {
+        int lines = jdbc.update("""
+                UPDATE robot_order_line
+                   SET is_active = 0, status = 'EMPTY', update_time = NOW()
+                 WHERE is_active = 1
+                   AND TRIM(IFNULL(receiver_name, '')) = ''
+                   AND TRIM(IFNULL(receiver_mobile, '')) = ''
+                   AND TRIM(IFNULL(product_name, '')) = ''
+                   AND TRIM(IFNULL(raw_address, '')) = ''
+                   AND TRIM(IFNULL(full_address, '')) = ''
+                   AND batch_id IN (
+                        SELECT id FROM (
+                          SELECT id FROM robot_order_batch
+                           WHERE agent_code IN (%s)
+                        ) empty_batch
+                   )
+                """.formatted(AGENTS));
+        int batches = jdbc.update("""
+                UPDATE robot_order_batch b
+                   SET b.is_active = 0, b.status = 'EMPTY', b.update_time = NOW()
+                 WHERE b.is_active = 1
+                   AND b.agent_code IN (%s)
+                   AND NOT EXISTS (
+                        SELECT 1 FROM robot_order_line l
+                         WHERE l.batch_id = b.id AND l.is_active = 1
+                   )
+                """.formatted(AGENTS));
+        int raws = jdbc.update("""
+                UPDATE robot_order_raw r
+                  JOIN robot_order_batch b ON b.id = r.batch_id
+                   SET r.is_active = 0
+                 WHERE r.is_active = 1
+                   AND b.agent_code IN (%s)
+                   AND NOT EXISTS (
+                        SELECT 1 FROM robot_order_line l
+                         WHERE l.batch_id = b.id AND l.is_active = 1
+                   )
+                """.formatted(AGENTS));
+        RobotOrderCollectedPurgeVO vo = new RobotOrderCollectedPurgeVO();
+        vo.setLineCount(lines);
+        vo.setBatchCount(batches);
+        vo.setRawCount(raws);
+        int n = lines + batches + raws;
+        vo.setMessage(n == 0
+                ? "没有缺少收件人、商品和地址的收集记录。"
+                : "已删除空订单 " + lines + " 条，空批次 " + batches + " 个，空原文 " + raws + " 条。");
+        return vo;
+    }
+
+    @Transactional
+    public void deleteLine(long id) {
+        List<Map<String, Object>> found = jdbc.queryForList("""
+                SELECT l.batch_id AS batchId
+                  FROM robot_order_line l
+                  JOIN robot_order_batch b ON b.id = l.batch_id
+                 WHERE l.id = ? AND l.is_active = 1
+                   AND b.agent_code IN (%s)
+                """.formatted(AGENTS), id);
+        if (found.isEmpty()) {
+            return;
+        }
+        Object batchId = found.get(0).get("batchId");
+        jdbc.update("""
+                UPDATE robot_order_line
+                   SET is_active = 0, status = 'DELETED', update_time = NOW()
+                 WHERE id = ? AND is_active = 1
+                """, id);
+        Integer left = jdbc.queryForObject("""
+                SELECT COUNT(1) FROM robot_order_line WHERE batch_id = ? AND is_active = 1
+                """, Integer.class, batchId);
+        if (left != null && left == 0) {
+            jdbc.update("""
+                    UPDATE robot_order_batch
+                       SET is_active = 0, status = 'DELETED', update_time = NOW()
+                     WHERE id = ? AND is_active = 1
+                    """, batchId);
+            jdbc.update("UPDATE robot_order_raw SET is_active = 0 WHERE batch_id = ? AND is_active = 1", batchId);
+        }
+    }
+
+    private static String selectSql() {
+        return """
+                SELECT l.id,
+                       b.agent_code AS agentCode,
+                       l.sender_name AS senderName,
+                       l.sender_mobile AS senderMobile,
+                       l.receiver_name AS receiverName,
+                       l.receiver_mobile AS receiverMobile,
+                       CASE WHEN TRIM(IFNULL(l.full_address, '')) <> '' THEN l.full_address ELSE l.raw_address END AS address,
+                       l.product_name AS productName,
+                       l.quantity,
+                       l.salesperson,
+                       l.member_name AS memberName,
+                       l.member_mobile AS memberMobile,
+                       l.biz_date AS bizDate,
+                       l.period_code AS periodCode,
+                       l.staff_id AS staffId,
+                       LEFT(IFNULL(r.content, ''), 180) AS content,
+                       DATE_FORMAT(l.create_time, '%Y-%m-%d %H:%i:%s') AS createTime
+                """;
+    }
+
+    private static String fromSql() {
+        return """
+                 FROM robot_order_line l
+                 JOIN robot_order_batch b ON b.id = l.batch_id AND b.is_active = 1
+                 LEFT JOIN robot_order_raw r ON r.id = (
+                      SELECT MAX(x.id) FROM robot_order_raw x
+                       WHERE x.batch_id = l.batch_id AND x.is_active = 1
+                 )
+                 WHERE l.is_active = 1
+                   AND b.agent_code IN (%s)
+                """.formatted(AGENTS);
+    }
+
+    private static String baseWhere(String agentCode, String keyword, List<Object> args) {
+        StringBuilder where = new StringBuilder();
+        String agent = normalizeAgent(agentCode);
+        if (StringUtils.hasText(agent)) {
+            where.append(" AND b.agent_code = ? ");
+            args.add(agent);
+        }
+        if (StringUtils.hasText(keyword)) {
+            String like = "%" + keyword.trim() + "%";
+            where.append("""
+                     AND (
+                       l.sender_name LIKE ? OR l.sender_mobile LIKE ?
+                       OR l.receiver_name LIKE ? OR l.receiver_mobile LIKE ?
+                       OR l.product_name LIKE ? OR l.raw_address LIKE ? OR l.full_address LIKE ?
+                       OR l.salesperson LIKE ? OR l.member_name LIKE ? OR IFNULL(r.content, '') LIKE ?
+                     )
+                    """);
+            for (int i = 0; i < 10; i++) {
+                args.add(like);
+            }
+        }
+        return where.toString();
+    }
+
+    static String normalizeAgent(String agentCode) {
+        if (!StringUtils.hasText(agentCode)) {
+            return "";
+        }
+        String code = agentCode.trim().toUpperCase();
+        return switch (code) {
+            case "SHIP", "COLLECT", "ERP" -> code;
+            default -> "";
+        };
+    }
+
+    private static RobotOrderCollectedVO toVo(Map<String, Object> row) {
+        RobotOrderCollectedVO vo = new RobotOrderCollectedVO();
+        vo.setId(longVal(row.get("id")));
+        String code = str(row.get("agentCode"));
+        vo.setAgentCode(code);
+        vo.setAgentName(agentName(code));
+        vo.setSenderName(str(row.get("senderName")));
+        vo.setSenderMobile(str(row.get("senderMobile")));
+        vo.setReceiverName(str(row.get("receiverName")));
+        vo.setReceiverMobile(str(row.get("receiverMobile")));
+        vo.setAddress(str(row.get("address")));
+        vo.setProductName(str(row.get("productName")));
+        vo.setQuantity(decimal(row.get("quantity")));
+        vo.setSalesperson(str(row.get("salesperson")));
+        vo.setMemberName(str(row.get("memberName")));
+        vo.setMemberMobile(str(row.get("memberMobile")));
+        vo.setBizDate(str(row.get("bizDate")));
+        vo.setPeriodCode(str(row.get("periodCode")));
+        vo.setStaffId(str(row.get("staffId")));
+        vo.setContent(str(row.get("content")));
+        vo.setCreateTime(str(row.get("createTime")));
+        return vo;
+    }
+
+    private static String agentName(String code) {
+        return switch (code) {
+            case "SHIP" -> "发货单机器人";
+            case "COLLECT" -> "小灵通";
+            case "ERP" -> "ERP订单助手";
+            default -> code;
+        };
+    }
+
+    private static String str(Object value) {
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private static Long longVal(Object value) {
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        return null;
+    }
+
+    private static BigDecimal decimal(Object value) {
+        if (value instanceof BigDecimal decimal) {
+            return decimal;
+        }
+        if (value instanceof Number number) {
+            return BigDecimal.valueOf(number.doubleValue());
+        }
+        return null;
+    }
+}
