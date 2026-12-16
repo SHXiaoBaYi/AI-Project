@@ -266,6 +266,21 @@ public class OrderGoodsCodeService {
         return copy;
     }
 
+    /**
+     * 业务给的简称：取得分够高的标准品名。多个候选时取最高分，由发货单备注说明，不拦住出单。
+     */
+    public String bestStandardName(String productName) {
+        try {
+            MatchResult mr = match(productName, loadCatalog());
+            if (mr.goods() == null || mr.score() < 500 || !StringUtils.hasText(mr.goods().goodsName())) {
+                return "";
+            }
+            return mr.goods().goodsName().trim();
+        } catch (Exception ex) {
+            return "";
+        }
+    }
+
     /** 命中企得宝商品时返回当前 goodsName；未命中返回空。 */
     public String standardName(String productName, List<DebaoPopClient.SysGoods> catalog) {
         MatchResult mr = match(productName, catalog);

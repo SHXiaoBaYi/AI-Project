@@ -65,9 +65,10 @@ public class OrderGroupFilePullService {
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
-    /** 签名下载自己跟跳转，不能用会自动跳转并丢掉 Authorization 的客户端。 */
+    /** 签名下载自己跟跳转。钉钉 OSS 走 HTTP/1.1，HTTP/2 会把同一条签名下载成另一份内容。 */
     private static final HttpClient SIGNED_HTTP = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10))
+            .version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(4))
             .followRedirects(HttpClient.Redirect.NEVER)
             .build();
 
@@ -737,53 +738,59 @@ public class OrderGroupFilePullService {
         if (!StringUtils.hasText(file.id())) {
             return null;
         }
-        ObjectNode body = objectMapper.createObjectNode();
-        ObjectNode option = body.putObject("option");
-        option.put("preferIntranet", false);
-        JsonNode json = post(token,
-                "https://api.dingtalk.com/v1.0/storage/spaces/" + enc(spaceId)
-                        + "/dentries/" + enc(file.id()) + "/downloadInfos/query?unionId=" + enc(unionId),
-                body);
-        JsonNode info = json.path("headerSignatureInfo");
-        if (!info.isObject() || info.isMissingNode()) {
-            info = json.path("headerSignatureDownloadInfo");
-        }
-        List<String> urls = downloadUrls(info);
-        if (urls.isEmpty()) {
-            throw new IllegalStateException("群文件未返回下载地址：" + brief(json));
-        }
-        Map<String, String> headers = signatureHeaders(info.path("headers"));
         StringBuilder problems = new StringBuilder();
         java.util.Set<String> tried = new java.util.LinkedHashSet<>();
-        for (String url : urls) {
-            String absolute = absoluteHttpUrl(url);
-            if (!tried.add(absolute)) {
+        for (boolean intranet : new boolean[]{true, false}) {
+            ObjectNode body = objectMapper.createObjectNode();
+            ObjectNode option = body.putObject("option");
+            option.put("preferIntranet", intranet);
+            JsonNode json = post(token,
+                    "https://api.dingtalk.com/v1.0/storage/spaces/" + enc(spaceId)
+                            + "/dentries/" + enc(file.id()) + "/downloadInfos/query?unionId=" + enc(unionId),
+                    body);
+            JsonNode info = json.path("headerSignatureInfo");
+            if (!info.isObject() || info.isMissingNode()) {
+                info = json.path("headerSignatureDownloadInfo");
+            }
+            List<String> urls = downloadUrls(info);
+            if (urls.isEmpty()) {
+                appendProblem(problems, intranet ? "内网下载没有地址" : "公网下载没有地址");
                 continue;
             }
-            for (SignatureRelay relay : SignatureRelay.values()) {
-                SignedFetch fetched;
-                try {
-                    fetched = fetchSigned(absolute, headers, relay);
-                } catch (IllegalArgumentException ex) {
-                    appendProblem(problems, ex.getMessage() == null ? "下载地址无效" : ex.getMessage());
-                    log.info("group file download url rejected name={} host={} relay={}",
-                            file.name(), urlHost(absolute), relay);
-                    break;
-                } catch (IOException ex) {
-                    appendProblem(problems, urlHost(absolute) + " 连接失败");
-                    log.info("group file download connect failed name={} host={} relay={} msg={}",
-                            file.name(), urlHost(absolute), relay, ex.getMessage());
-                    break;
+            Map<String, String> headers = signatureHeaders(info.path("headers"));
+            for (String url : urls) {
+                for (String absolute : candidateUrls(url)) {
+                    if (!tried.add(absolute)) {
+                        continue;
+                    }
+                    SignedFetch fetched;
+                    try {
+                        fetched = fetchSigned(absolute, headers, SignatureRelay.ALL_HOPS);
+                    } catch (IllegalArgumentException ex) {
+                        appendProblem(problems, ex.getMessage() == null ? "下载地址无效" : ex.getMessage());
+                        log.info("group file download url rejected name={} host={}", file.name(), urlHost(absolute));
+                        continue;
+                    } catch (IOException ex) {
+                        appendProblem(problems, urlHost(absolute) + " 连接失败");
+                        log.info("group file download connect failed name={} host={} msg={}",
+                                file.name(), urlHost(absolute), ex.getMessage());
+                        continue;
+                    }
+                    byte[] got = unwrapStoredFile(fetched.body());
+                    if (acceptableDownload(file.name(), file.size(), got)) {
+                        log.info("group file downloaded name={} listed={} got={} status={} host={}",
+                                file.name(), file.size(), got.length, fetched.status(), urlHost(absolute));
+                        return got;
+                    }
+                    String type = fetched.contentType() == null ? "" : fetched.contentType();
+                    String detail = "HTTP " + fetched.status()
+                            + (type.isBlank() ? "" : " " + type)
+                            + " 清单" + file.size() + " " + bodyHint(got);
+                    appendProblem(problems, detail);
+                    log.info("group file download rejected name={} listed={} status={} type={} host={} hex={} hint={}",
+                            file.name(), file.size(), fetched.status(), type, urlHost(absolute),
+                            hexPrefix(got), bodyHint(got));
                 }
-                byte[] got = unwrapStoredFile(fetched.body());
-                if (acceptableDownload(file.name(), file.size(), got)) {
-                    log.info("group file downloaded name={} listed={} got={} status={} relay={}",
-                            file.name(), file.size(), got.length, fetched.status(), relay);
-                    return got;
-                }
-                appendProblem(problems, "HTTP " + fetched.status() + " " + bodyHint(got));
-                log.info("group file download rejected name={} listed={} status={} relay={} hex={} hint={}",
-                        file.name(), file.size(), fetched.status(), relay, hexPrefix(got), bodyHint(got));
             }
         }
         throw new IllegalStateException("群文件「" + file.name() + "」下载到的不是表格。" + problems);
@@ -855,18 +862,22 @@ public class OrderGroupFilePullService {
             if (got.length > MAX_BYTES) {
                 throw new IllegalStateException("群文件超过 10MB");
             }
-            return new SignedFetch(status, got);
+            String type = response.headers().firstValue("content-type").orElse("");
+            return new SignedFetch(status, got, type);
         }
         return new SignedFetch(0, new byte[0]);
     }
 
-    record SignedFetch(int status, byte[] body) {
+    record SignedFetch(int status, byte[] body, String contentType) {
+        SignedFetch(int status, byte[] body) {
+            this(status, body == null ? new byte[0] : body, "");
+        }
     }
 
     /**
      * 钉钉有时给的下载地址没有协议，形如 {@code //oss.../a.xlsx}。
-     * 生产机在阿里云上时，地址还经常是 {@code *-internal.aliyuncs.com}，外网连上去会一直超时。
-     * 这里补上 https，并把内网域名换成同一地域的公网域名。签名只跟路径有关，换域名仍然有效。
+     * 内网域名 {@code *-internal.aliyuncs.com} 必须原样请求，签名含主机名，改成公网会 403。
+     * 公网兜底见 {@link #candidateUrls}。
      */
     static String absoluteHttpUrl(String raw) {
         String text = raw == null ? "" : raw.trim();
@@ -883,7 +894,17 @@ public class OrderGroupFilePullService {
                 }
             }
         }
-        return text.replace("-internal.aliyuncs.com", ".aliyuncs.com");
+        return text;
+    }
+
+    /** 先内网原地址，连不上再换同地域公网。 */
+    static List<String> candidateUrls(String raw) {
+        String kept = absoluteHttpUrl(raw);
+        String pub = kept.replace("-internal.aliyuncs.com", ".aliyuncs.com");
+        if (kept.equals(pub)) {
+            return List.of(kept);
+        }
+        return List.of(kept, pub);
     }
 
     private static URI httpUri(String url) {

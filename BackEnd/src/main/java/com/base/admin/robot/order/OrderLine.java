@@ -60,6 +60,8 @@ public class OrderLine {
     private String originalProductName = "";
     /** 原文里写了数量。没写时不能把默认 1 当成已收集。 */
     private boolean quantityStated;
+    /** 大客户清单没写数量时按 1 补上，只出现在截图备注。 */
+    private boolean autoQuantity;
     /** 只用于截图的信息备注，不写入发货单文件。 */
     private String displayInfoRemark = "";
 
@@ -413,6 +415,14 @@ public class OrderLine {
 
     public void setQuantityStated(boolean quantityStated) {
         this.quantityStated = quantityStated;
+    }
+
+    public boolean isAutoQuantity() {
+        return autoQuantity;
+    }
+
+    public void setAutoQuantity(boolean autoQuantity) {
+        this.autoQuantity = autoQuantity;
     }
 
     public String getDisplayInfoRemark() {

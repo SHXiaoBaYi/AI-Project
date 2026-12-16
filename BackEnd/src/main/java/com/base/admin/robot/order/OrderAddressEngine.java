@@ -23,8 +23,9 @@ public class OrderAddressEngine {
     /** 非贪婪：先匹配第一个「市」，避免「湘潭市湘乡市」被收成一个市名。湘乡市是县级市，应落到区县。 */
     private static final Pattern CITY = Pattern.compile(
             "^([\u4e00-\u9fa5]{2,12}?(?:市|自治州|地区|盟))");
+    /** 非贪婪，并优先长后缀：避免「鄞州区…小区」把小区的「区」吃进区县。 */
     private static final Pattern DISTRICT = Pattern.compile(
-            "^([\u4e00-\u9fa5]{2,12}(?:区|县|市|旗|林区|新区|自治县))");
+            "^([\\u4e00-\\u9fa5]{2,12}?(?:自治县|林区|新区|区|县|市|旗))");
     /** 详细地址需含可派送粒度 */
     private static final Pattern DETAIL_OK = Pattern.compile(
             "[0-9０-９]+\\s*号|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|大厦|广场|花园|院|巷|道\\d|路\\d|镇[\u4e00-\u9fa5]{2,}");
@@ -154,10 +155,7 @@ public class OrderAddressEngine {
         }
         if (!StringUtils.hasText(p.district)) {
             line.setAddressStatus(OrderAddressStatus.BLOCK);
-            String aiHint = (aiAssist == null || !aiAssist.available())
-                    ? "（系统 AI 未启用或调用失败）"
-                    : "（AI 也无法唯一确定）";
-            line.setAddressNote("缺少区/县且无法自动补全" + aiHint + "，ERP 导入需要区县级地址，请补全");
+            line.setAddressNote("已按规则补齐可确定的省市，区/县未唯一确定");
             return;
         }
         if (!StringUtils.hasText(detail) || detail.length() < 4) {

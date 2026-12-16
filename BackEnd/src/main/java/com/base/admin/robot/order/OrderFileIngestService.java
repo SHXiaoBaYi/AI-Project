@@ -65,6 +65,9 @@ public class OrderFileIngestService {
             raw = fileParser.extractPlain(fileName, downloaded.bytes());
             texts = fileParser.parseToOrderTexts(fileName, downloaded.bytes());
         }
+        if (StringUtils.hasText(fileName) && StringUtils.hasText(raw) && !raw.startsWith("文件名：")) {
+            raw = "文件名：" + fileName.trim() + "\n" + raw;
+        }
         byte[] sheet = isSpreadsheet(fileName) ? downloaded.bytes() : null;
         if (texts.isEmpty() && !StringUtils.hasText(raw)) {
             return new IngestResult(0, "文件「" + (fileName == null ? "" : fileName) + "」未解析出订单内容");

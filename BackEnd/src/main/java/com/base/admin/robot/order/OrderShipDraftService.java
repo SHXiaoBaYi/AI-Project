@@ -104,6 +104,7 @@ public class OrderShipDraftService {
                 addNotes(draft.getManualNotes(), diffNotes(before, next));
             }
         }
+        shareBigCustomer(next, draft.getCorpus());
         finish(next, draft.getManualNotes());
         draft.setBatch(next);
         List<String> missing = missingOf(next);
@@ -145,7 +146,7 @@ public class OrderShipDraftService {
                 batch = rule;
             }
         }
-        if (batch.getLines().isEmpty() && spreadsheet != null && spreadsheet.length > 0 && fileParser != null) {
+        if (spreadsheet != null && spreadsheet.length > 0 && fileParser != null) {
             try {
                 OrderBatch sheet = fileParser.parseOrderBatch(spreadsheet);
                 if (sheet.getLines() != null && !sheet.getLines().isEmpty()) {
@@ -153,6 +154,12 @@ public class OrderShipDraftService {
                 }
             } catch (Exception ignored) {
                 // 表格解析失败时保留前面的识别结果
+            }
+        }
+        if (batch.getLines().isEmpty() && StringUtils.hasText(raw)) {
+            OrderBatch loose = OrderLooseListParser.parse(raw);
+            if (!loose.getLines().isEmpty()) {
+                batch = loose;
             }
         }
         if (!mentionsMember(raw)) {
@@ -197,7 +204,7 @@ public class OrderShipDraftService {
                     }
                     if (!StringUtils.hasText(addressOf(line))) {
                         missing.add(who + "的地址");
-                    } else if (line.getAddressStatus() == OrderAddressStatus.BLOCK) {
+                    } else if (line.getAddressStatus() == OrderAddressStatus.BLOCK && !districtGap(line)) {
                         String note = line.getAddressNote() == null ? "" : line.getAddressNote().trim();
                         missing.add(who + "的地址还不完整" + (note.isEmpty() ? "" : "：" + note));
                     }
@@ -210,17 +217,10 @@ public class OrderShipDraftService {
                 } else if (line.getQuantity() == null || line.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
                     missing.add(line.getProductName().trim() + "的数量");
                 }
-                String goods = line.getGoodsMatchNote() == null ? "" : line.getGoodsMatchNote();
-                if (goods.startsWith("多候选")) {
-                    missing.add("商品「" + line.getProductName().trim() + "」有多个标准品名，请发全称");
-                }
             }
         }
-        if (batch == null || !StringUtils.hasText(batch.getMemberName())) {
-            missing.add("会员（积分到的姓名）");
-        }
-        if (batch == null || !phoneOk(batch.getMemberMobile())) {
-            missing.add("积分到的手机号");
+        if (batch == null || (!StringUtils.hasText(batch.getMemberName()) && !phoneOk(batch.getMemberMobile()))) {
+            missing.add("会员（积分到）");
         }
         return new ArrayList<>(missing);
     }
@@ -237,13 +237,7 @@ public class OrderShipDraftService {
             priceBefore.put(line, line.getUnitPrice());
         }
         addressEngine.enrichAll(batch);
-        if (goodsCodeService != null) {
-            try {
-                goodsCodeService.enrichForShipCopy(batch);
-            } catch (Exception ex) {
-                batch.setGoodsLookupNote("商品主数据暂不可用：" + (ex.getMessage() == null ? "" : ex.getMessage()));
-            }
-        }
+        completeProductShorthand(batch);
         String shared = String.join("；", manualNotes == null ? List.of() : manualNotes);
         String lastKey = null;
         for (OrderLine line : batch.getLines()) {
@@ -253,6 +247,9 @@ public class OrderShipDraftService {
             if (before == null && line.getUnitPrice() != null) {
                 append(sb, "自动补：单价 " + line.getUnitPrice().stripTrailingZeros().toPlainString());
             }
+            if (line.isAutoQuantity()) {
+                append(sb, "自动补：数量按1");
+            }
             String key = receiverKey(line);
             if (!key.equals(lastKey)) {
                 append(sb, shared);
@@ -260,6 +257,111 @@ public class OrderShipDraftService {
             }
             line.setDisplayInfoRemark(sb.toString());
         }
+    }
+
+    /** 大客户清单：发货人、电话、会员、商品整单共用；没写数量按 1。某行单独标了商品则保留。 */
+    private void shareBigCustomer(OrderBatch batch, String corpus) {
+        if (batch == null || batch.getLines() == null || batch.getLines().isEmpty()) {
+            return;
+        }
+        String senderName = "";
+        String senderPhone = "";
+        java.util.LinkedHashSet<String> products = new java.util.LinkedHashSet<>();
+        for (OrderLine line : batch.getLines()) {
+            if (!StringUtils.hasText(senderName) && StringUtils.hasText(line.getSenderName())) {
+                senderName = line.getSenderName().trim();
+            }
+            if (!phoneOk(senderPhone) && phoneOk(line.getSenderMobile())) {
+                senderPhone = line.getSenderMobile().trim();
+            }
+            if (StringUtils.hasText(line.getProductName())) {
+                products.add(line.getProductName().trim());
+            }
+        }
+        String hinted = products.isEmpty() ? productHint(corpus) : "";
+        for (OrderLine line : batch.getLines()) {
+            if (StringUtils.hasText(senderName) && !StringUtils.hasText(line.getSenderName())) {
+                line.setSenderName(senderName);
+            }
+            if (phoneOk(senderPhone) && !phoneOk(line.getSenderMobile())) {
+                line.setSenderMobile(senderPhone);
+            }
+            if (!StringUtils.hasText(line.getProductName()) && products.size() == 1) {
+                String shared = products.iterator().next();
+                line.setProductName(shared);
+                line.setOriginalProductName(shared);
+            } else if (!StringUtils.hasText(line.getProductName()) && StringUtils.hasText(hinted)) {
+                line.setProductName(hinted);
+                line.setOriginalProductName(hinted);
+            }
+            if (batch.getLines().size() >= 2 && !line.isQuantityStated()) {
+                line.setQuantity(BigDecimal.ONE);
+                line.setQuantityStated(true);
+                line.setAutoQuantity(true);
+            }
+        }
+    }
+
+    private void completeProductShorthand(OrderBatch batch) {
+        if (goodsCodeService == null || batch.getLines() == null) {
+            return;
+        }
+        try {
+            goodsCodeService.enrichForShipCopy(batch);
+        } catch (Exception ex) {
+            batch.setGoodsLookupNote("商品主数据暂不可用：" + (ex.getMessage() == null ? "" : ex.getMessage()));
+            return;
+        }
+        for (OrderLine line : batch.getLines()) {
+            String note = line.getGoodsMatchNote() == null ? "" : line.getGoodsMatchNote();
+            if (!note.startsWith("多候选") && !note.startsWith("未匹配")) {
+                continue;
+            }
+            if (note.contains("主数据")) {
+                continue;
+            }
+            String source = StringUtils.hasText(line.getOriginalProductName())
+                    ? line.getOriginalProductName() : line.getProductName();
+            String standard = goodsCodeService.bestStandardName(source);
+            if (!StringUtils.hasText(standard) || standard.equals(line.getProductName())) {
+                if (note.startsWith("多候选")) {
+                    line.setGoodsMatchNote("简称保留");
+                }
+                continue;
+            }
+            if (!StringUtils.hasText(line.getOriginalProductName())) {
+                line.setOriginalProductName(line.getProductName());
+            }
+            line.setProductName(standard);
+            line.setGoodsMatchNote("简称已补齐");
+        }
+    }
+
+    private static String productHint(String corpus) {
+        if (!StringUtils.hasText(corpus)) {
+            return "";
+        }
+        String fileName = "";
+        for (String line : corpus.split("\n")) {
+            String text = line == null ? "" : line.trim();
+            if (text.startsWith("文件名")) {
+                fileName = text;
+                break;
+            }
+        }
+        if (!StringUtils.hasText(fileName)) {
+            return "";
+        }
+        if (fileName.contains("牛") && fileName.contains("羊")) {
+            return "牛羊肉";
+        }
+        if (fileName.contains("羊")) {
+            return "羊肉";
+        }
+        if (fileName.contains("牛")) {
+            return "牛肉";
+        }
+        return "";
     }
 
     private static void mergeFill(OrderBatch base, OrderBatch extra) {
@@ -414,6 +516,11 @@ public class OrderShipDraftService {
         List<String> gaps = missingOf(batch);
         Matcher qtyLine = QTY_LINE.matcher(text);
         if (qtyLine.matches()) {
+            setProduct(batch, text);
+            return;
+        }
+        if (!PHONE.matcher(text).find() && text.length() <= 16
+                && !text.contains("省") && !text.contains("市") && !text.contains("区") && !text.contains("县")) {
             setProduct(batch, text);
             return;
         }
@@ -577,26 +684,45 @@ public class OrderShipDraftService {
             quantity = new BigDecimal(qty.group(2));
             stated = true;
         }
-        OrderLine target = null;
-        for (OrderLine line : ensureLines(batch)) {
-            if (!StringUtils.hasText(line.getProductName()) || !line.isQuantityStated()) {
-                target = line;
-                break;
+        List<OrderLine> targets = productTargets(batch);
+        for (OrderLine target : targets) {
+            if (StringUtils.hasText(name)) {
+                target.setProductName(name);
+                target.setOriginalProductName(name);
+                target.setGoodsCode("");
+                target.setGoodsMatchNote("");
+            }
+            if (stated) {
+                target.setQuantity(quantity);
+                target.setQuantityStated(true);
+                target.setAutoQuantity(false);
             }
         }
-        if (target == null) {
-            target = batch.getLines().get(0);
+    }
+
+    /** 整单只有一个商品时，补写的简称作用到每一行；某行单独标了别的商品则不动。 */
+    private static List<OrderLine> productTargets(OrderBatch batch) {
+        List<OrderLine> lines = ensureLines(batch);
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        for (OrderLine line : lines) {
+            if (StringUtils.hasText(line.getProductName())) {
+                names.add(line.getProductName().trim());
+            }
         }
-        if (StringUtils.hasText(name)) {
-            target.setProductName(name);
-            target.setOriginalProductName(name);
-            target.setGoodsCode("");
-            target.setGoodsMatchNote("");
+        List<OrderLine> targets = new ArrayList<>();
+        if (names.size() <= 1) {
+            targets.addAll(lines);
+            return targets;
         }
-        if (stated) {
-            target.setQuantity(quantity);
-            target.setQuantityStated(true);
+        for (OrderLine line : lines) {
+            if (!StringUtils.hasText(line.getProductName())) {
+                targets.add(line);
+            }
         }
+        if (targets.isEmpty()) {
+            targets.add(lines.get(0));
+        }
+        return targets;
     }
 
     private static void setQuantity(OrderBatch batch, String value) {
@@ -607,18 +733,18 @@ public class OrderShipDraftService {
         BigDecimal quantity = new BigDecimal(matcher.group(1));
         List<OrderLine> open = new ArrayList<>();
         for (OrderLine line : ensureLines(batch)) {
-            if (StringUtils.hasText(line.getProductName()) && !line.isQuantityStated()) {
+            if (!line.isQuantityStated() || line.isAutoQuantity()) {
                 open.add(line);
             }
         }
         if (open.isEmpty() && batch.getLines().size() == 1) {
             open.add(batch.getLines().get(0));
         }
-        if (open.size() != 1) {
-            return;
+        for (OrderLine line : open) {
+            line.setQuantity(quantity);
+            line.setQuantityStated(true);
+            line.setAutoQuantity(false);
         }
-        open.get(0).setQuantity(quantity);
-        open.get(0).setQuantityStated(true);
     }
 
     private static OrderLine match(List<OrderLine> lines, OrderLine incoming) {
@@ -688,6 +814,7 @@ public class OrderShipDraftService {
         line.setOriginalProductName(src.getOriginalProductName());
         line.setQuantity(src.getQuantity());
         line.setQuantityStated(src.isQuantityStated());
+        line.setAutoQuantity(src.isAutoQuantity());
         line.setUnitPrice(src.getUnitPrice());
         line.setAmount(src.getAmount());
         line.setRemark(src.getRemark());
@@ -724,6 +851,12 @@ public class OrderShipDraftService {
             return false;
         }
         return raw.contains("积分") || raw.contains("会员");
+    }
+
+    /** 区/县补不上时不追问，确认图的信息备注里标记。 */
+    private static boolean districtGap(OrderLine line) {
+        String note = line.getAddressNote() == null ? "" : line.getAddressNote();
+        return note.contains("区/县");
     }
 
     static boolean phoneOk(String value) {

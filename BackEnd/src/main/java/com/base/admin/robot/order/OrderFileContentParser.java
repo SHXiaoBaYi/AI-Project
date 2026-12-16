@@ -164,6 +164,10 @@ public class OrderFileContentParser {
         if (headerIdx < 0) {
             return;
         }
+        promoteSinglePhoneColumn(col);
+        String[] titleSender = senderAboveHeader(sheet, headerIdx);
+        String productHeader = headerText(sheet, headerIdx, col.get("product"));
+        boolean productHeaderIsDefault = defaultProductHeader(productHeader);
         OrderLine last = null;
         for (int r = headerIdx + 1; r <= sheet.getLastRowNum(); r++) {
             Row row = sheet.getRow(r);
@@ -173,17 +177,34 @@ public class OrderFileContentParser {
             String receiver = cell(row, col.get("receiver"));
             String address = cell(row, col.get("address"));
             String product = cell(row, col.get("product"));
-            if (!StringUtils.hasText(receiver) && !StringUtils.hasText(address) && !StringUtils.hasText(product)) {
+            String altReceiver = cell(row, col.get("altReceiver"));
+            if (productHeaderIsDefault) {
+                product = StringUtils.hasText(product) ? product : productHeader;
+            }
+            if (!StringUtils.hasText(receiver) && !StringUtils.hasText(address) && !StringUtils.hasText(product)
+                    && !StringUtils.hasText(altReceiver)) {
+                continue;
+            }
+            if (!StringUtils.hasText(address) && !StringUtils.hasText(receiver) && !StringUtils.hasText(altReceiver)) {
                 continue;
             }
             OrderLine line = new OrderLine();
-            line.setSenderName(first(cell(row, col.get("sender")), last == null ? "" : last.getSenderName()));
-            line.setSenderMobile(first(cell(row, col.get("senderMobile")), last == null ? "" : last.getSenderMobile()));
-            line.setReceiverName(first(receiver, last == null ? "" : last.getReceiverName()));
+            line.setSenderName(first(cell(row, col.get("sender")), first(titleSender[0], last == null ? "" : last.getSenderName())));
+            line.setSenderMobile(first(cell(row, col.get("senderMobile")), first(titleSender[1], last == null ? "" : last.getSenderMobile())));
             String receiverMobile = cell(row, col.get("receiverMobile"));
             if (!StringUtils.hasText(receiverMobile) && !col.containsKey("receiverMobile")) {
                 receiverMobile = cell(row, col.get("senderMobile"));
             }
+            String[] alt = OrderAddressEngine.splitNameMobile(altReceiver);
+            if (StringUtils.hasText(alt[0]) && phoneOk(alt[1])) {
+                receiver = alt[0];
+                if (!phoneOk(receiverMobile)) {
+                    receiverMobile = alt[1];
+                }
+            } else if (!phoneOk(receiverMobile) && phoneOk(alt[1])) {
+                receiverMobile = alt[1];
+            }
+            line.setReceiverName(first(receiver, last == null ? "" : last.getReceiverName()));
             line.setReceiverMobile(first(receiverMobile, last == null ? "" : last.getReceiverMobile()));
             line.setRawAddress(first(address, last == null ? "" : last.getRawAddress()));
             line.setProductName(product);
@@ -198,9 +219,18 @@ public class OrderFileContentParser {
                 line.setProductCol(col.get("product"));
             }
             String qtyText = cell(row, col.get("quantity"));
+            String remark = cell(row, col.get("remark"));
+            String qtyInRemark = quantityInRemark(remark);
+            if (!StringUtils.hasText(qtyText) && StringUtils.hasText(qtyInRemark)) {
+                qtyText = qtyInRemark;
+                remark = "";
+            }
             line.setQuantity(decimal(qtyText));
             line.setQuantityStated(StringUtils.hasText(qtyText));
-            if (!StringUtils.hasText(line.getProductName()) || !StringUtils.hasText(line.getRawAddress())) {
+            if (StringUtils.hasText(remark) && !remark.equals(product)) {
+                line.setRemark(remark);
+            }
+            if (!StringUtils.hasText(line.getRawAddress())) {
                 continue;
             }
             batch.getLines().add(line);
@@ -238,15 +268,19 @@ public class OrderFileContentParser {
                 map.put(phoneSeen == 1 ? "senderMobile" : "receiverMobile", idx);
             } else if (v.contains("发件人") || v.contains("寄件人")) {
                 map.put("sender", idx);
-            } else if (v.contains("收件人") || v.contains("收货人")) {
-                map.put("receiver", idx);
+            } else if (v.contains("收件人") || v.contains("收货人") || v.equals("姓名") || v.equals("名字")) {
+                map.putIfAbsent("receiver", idx);
+            } else if (v.contains("接收人") || v.contains("代收人")) {
+                map.put("altReceiver", idx);
             } else if (v.contains("地址")) {
                 map.put("address", idx);
-            } else if (v.contains("产品") || v.contains("商品") || v.contains("品名")) {
-                map.put("product", idx);
-            } else if (v.contains("数量") || v.equals("件数")) {
+            } else if (v.contains("产品") || v.contains("商品") || v.contains("品名") || defaultProductHeader(v)) {
+                map.putIfAbsent("product", idx);
+            } else if (v.contains("数量") || v.contains("份数") || v.equals("件数")) {
                 map.put("quantity", idx);
-            } else if (v.contains("积分")) {
+            } else if (v.contains("备注")) {
+                map.put("remark", idx);
+            } else if (v.contains("积分") || v.contains("会员")) {
                 map.put("member", idx);
             } else if (v.contains("营业员")) {
                 map.put("sales", idx);
@@ -509,6 +543,88 @@ public class OrderFileContentParser {
         return q.stripTrailingZeros().toPlainString();
     }
 
+    private static void promoteSinglePhoneColumn(Map<String, Integer> col) {
+        if (!col.containsKey("sender") && col.containsKey("senderMobile") && !col.containsKey("receiverMobile")) {
+            col.put("receiverMobile", col.remove("senderMobile"));
+        }
+    }
+
+    private String[] senderAboveHeader(Sheet sheet, int headerIdx) {
+        String name = "";
+        String phone = "";
+        for (int i = 0; i < headerIdx; i++) {
+            Row row = sheet.getRow(i);
+            if (row == null) {
+                continue;
+            }
+            boolean labeled = false;
+            for (Cell cell : row) {
+                String value = formatter.formatCellValue(cell).trim();
+                if (!StringUtils.hasText(value)) {
+                    continue;
+                }
+                if (value.contains("寄件人") || value.contains("发件人") || value.contains("发货人")) {
+                    labeled = true;
+                    String rest = value.replace("寄件人", "").replace("发件人", "").replace("发货人", "")
+                            .replace("：", "").replace(":", "").trim();
+                    String[] nm = OrderAddressEngine.splitNameMobile(rest);
+                    if (StringUtils.hasText(nm[0])) {
+                        name = nm[0];
+                    }
+                    if (phoneOk(nm[1])) {
+                        phone = nm[1];
+                    }
+                } else if (labeled) {
+                    String[] nm = OrderAddressEngine.splitNameMobile(value);
+                    if (StringUtils.hasText(nm[0])) {
+                        name = nm[0];
+                    }
+                    if (phoneOk(nm[1])) {
+                        phone = nm[1];
+                    }
+                }
+            }
+        }
+        return new String[]{name, phone};
+    }
+
+    private String headerText(Sheet sheet, int headerIdx, Integer col) {
+        if (col == null || col < 0) {
+            return "";
+        }
+        return cell(sheet.getRow(headerIdx), col);
+    }
+
+    static boolean defaultProductHeader(String value) {
+        if (!StringUtils.hasText(value)) {
+            return false;
+        }
+        String v = value.replace(" ", "");
+        if (v.contains("单价") || v.contains("金额") || v.contains("份数") || v.contains("数量")
+                || v.contains("客户") || v.contains("备注") || v.contains("名称") || v.contains("电话")) {
+            return false;
+        }
+        return v.contains("羊") || v.contains("牛") || v.contains("礼盒") || v.contains("礼品");
+    }
+
+    private static String quantityInRemark(String remark) {
+        if (!StringUtils.hasText(remark)) {
+            return "";
+        }
+        String text = remark.trim();
+        if (!text.matches("\\d+(?:\\.\\d+)?\\s*[件只]")) {
+            return "";
+        }
+        return text.replaceAll("[件只\\s]", "");
+    }
+
+    private static boolean phoneOk(String value) {
+        if (!StringUtils.hasText(value)) {
+            return false;
+        }
+        return value.replaceAll("\\D", "").length() >= 7;
+    }
+
     private String cell(Row row, Integer idx) {
         if (row == null || idx == null || idx < 0) {
             return "";
@@ -522,7 +638,7 @@ public class OrderFileContentParser {
             return BigDecimal.ONE;
         }
         try {
-            return new BigDecimal(text.replace(",", "").replace("件", "").trim());
+            return new BigDecimal(text.replace(",", "").replace("件", "").replace("只", "").trim());
         } catch (Exception ex) {
             return BigDecimal.ONE;
         }
