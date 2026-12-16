@@ -13,13 +13,16 @@ import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 用企得宝 {@code foonsu.erp.sysGoods.list} 按品名回填商品编码（及规格/标准售价）。
- * 接口不支持自由品名检索，本地做归一化匹配。
+ * 接口不支持按品名检索：整张启用商品表分页拉一次，再按本批品名在这张表里找候选。
+ * 只有企得宝里查出的商品才交给 AI 选编码。AI 不生成品名；写回的名称是选中商品的全称。
  */
 @Slf4j
 @Service
@@ -77,6 +80,8 @@ public class OrderGoodsCodeService {
         int matched = 0;
         int missing = 0;
         int multi = 0;
+        Map<OrderLine, MatchResult> pending = new LinkedHashMap<>();
+        List<String> aiNames = new ArrayList<>();
         for (OrderLine line : batch.getLines()) {
             if (StringUtils.hasText(line.getGoodsCode())) {
                 if (!StringUtils.hasText(line.getGoodsMatchNote())) {
@@ -91,11 +96,36 @@ public class OrderGoodsCodeService {
                 missing++;
                 continue;
             }
-            MatchResult mr = match(name, catalog);
-            if (!exactName(name, mr.goods())) {
-                MatchResult ai = matchByAi(name, catalog, mr);
-                if (ai.goods() != null) {
-                    mr = ai;
+            List<DebaoPopClient.SysGoods> hits = searchHits(name, catalog);
+            if (hits.isEmpty()) {
+                line.setGoodsMatchNote("企得宝未找到：" + name.trim());
+                missing++;
+                continue;
+            }
+            if (hits.size() == 1 && exactName(name, hits.get(0))) {
+                pending.put(line, matchedGoods(hits.get(0), "已匹配"));
+                continue;
+            }
+            pending.put(line, new MatchResult(null, "", false, 0));
+            aiNames.add(name.trim());
+        }
+        Map<String, String> aiCodes = matchManyByAi(aiNames, catalog);
+        for (Map.Entry<OrderLine, MatchResult> entry : pending.entrySet()) {
+            OrderLine line = entry.getKey();
+            String name = line.getProductName().trim();
+            MatchResult mr = entry.getValue();
+            if (mr.goods() == null) {
+                List<DebaoPopClient.SysGoods> hits = searchHits(name, catalog);
+                String code = aiCodes.get(normalize(name));
+                DebaoPopClient.SysGoods chosen = findHit(hits, code);
+                if (chosen != null) {
+                    mr = matchedGoods(chosen, "AI匹配");
+                } else if (hits.size() == 1) {
+                    mr = matchedGoods(hits.get(0), "已匹配");
+                } else {
+                    line.setGoodsMatchNote("企得宝有多条，未选定：" + name);
+                    missing++;
+                    continue;
                 }
             }
             if (mr.goods() != null) {
@@ -134,43 +164,192 @@ public class OrderGoodsCodeService {
         return needle.equals(normalize(goods.goodsName())) || needle.equals(normalize(goods.shortGoodsName()));
     }
 
-    private MatchResult matchByAi(String productName, List<DebaoPopClient.SysGoods> catalog, MatchResult fallback) {
-        if (aiChatService == null || catalog == null || catalog.isEmpty()) {
-            return fallback == null ? new MatchResult(null, "未匹配", false, 0) : fallback;
+    private static final int GOODS_AI_BATCH = 25;
+
+    private static final String GOODS_SYSTEM = "你是商品匹配助手。每个客户商品名都已经在企得宝查过，结果列在该名称下面。"
+            + "只能从该名称自己的结果里选一个编码，不要选别的名称下面的编码，不要编造编码。"
+            + "不要生成、改写或新造商品名称。对不上就 goodsCode 返回空字符串。"
+            + "只输出 JSON：{\"items\":[{\"name\":\"客户商品名\",\"goodsCode\":\"\"}]}";
+
+    /** 对不上全称的品名一次问完。键是归一化品名，值是候选里真实存在的编码。 */
+    private Map<String, String> matchManyByAi(List<String> productNames, List<DebaoPopClient.SysGoods> catalog) {
+        Map<String, String> found = new LinkedHashMap<>();
+        if (aiChatService == null || productNames == null || productNames.isEmpty()
+                || catalog == null || catalog.isEmpty()) {
+            return found;
         }
         try {
             if (!aiChatService.isEnabled()) {
-                return fallback;
+                return found;
             }
-            List<DebaoPopClient.SysGoods> candidates = candidatesForAi(productName, catalog);
-            if (candidates.isEmpty()) {
-                return fallback;
+        } catch (Exception ex) {
+            return found;
+        }
+        List<String> unique = new ArrayList<>();
+        List<String> seen = new ArrayList<>();
+        Map<String, List<DebaoPopClient.SysGoods>> hitsByName = new LinkedHashMap<>();
+        for (String name : productNames) {
+            if (!StringUtils.hasText(name)) {
+                continue;
             }
-            StringBuilder list = new StringBuilder();
-            for (DebaoPopClient.SysGoods g : candidates) {
-                list.append(nullToEmpty(g.goodsCode())).append(" | ")
+            String key = normalize(name);
+            if (seen.contains(key)) {
+                continue;
+            }
+            List<DebaoPopClient.SysGoods> hits = searchHits(name, catalog);
+            if (hits.isEmpty()) {
+                continue;
+            }
+            seen.add(key);
+            unique.add(name.trim());
+            hitsByName.put(name.trim(), hits);
+        }
+        for (int from = 0; from < unique.size(); from += GOODS_AI_BATCH) {
+            List<String> chunk = unique.subList(from, Math.min(unique.size(), from + GOODS_AI_BATCH));
+            try {
+                String content = aiChatService.chat(GOODS_SYSTEM, goodsUser(chunk, hitsByName), null, 0.1);
+                Map<String, String> parsed = parseGoodsCodes(content);
+                for (String name : chunk) {
+                    String code = lookupCode(parsed, name);
+                    if (findHit(hitsByName.get(name), code) != null) {
+                        found.put(normalize(name), code);
+                    }
+                }
+                log.info("goods AI batch done, names={}", chunk.size());
+            } catch (Exception ex) {
+                log.warn("AI goods batch match failed: {}", ex.getMessage());
+            }
+        }
+        return found;
+    }
+
+    private static String goodsUser(List<String> names, Map<String, List<DebaoPopClient.SysGoods>> hitsByName) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("每个客户商品名下面是企得宝已经查到的商品。只许从该名称自己的结果里选编码。\n");
+        for (String name : names) {
+            sb.append("客户商品名：").append(name).append('\n');
+            List<DebaoPopClient.SysGoods> hits = hitsByName.get(name);
+            if (hits == null) {
+                continue;
+            }
+            for (DebaoPopClient.SysGoods g : hits) {
+                sb.append(nullToEmpty(g.goodsCode())).append(" | ")
                         .append(nullToEmpty(g.goodsName())).append(" | ")
                         .append(nullToEmpty(g.shortGoodsName())).append(" | ")
                         .append(nullToEmpty(g.specs())).append('\n');
             }
-            String system = "你是商品匹配助手。客户给出的商品名可能不是全称，可能是简称、别称或省略写法。"
-                    + "只能从候选列表中选出最可能的一个商品编码，不要编造编码。"
-                    + "无法确定时 goodsCode 返回空字符串。只输出 JSON：{\"goodsCode\":\"\"}";
-            String user = "客户商品名：" + productName + "\n候选（编码 | 全称 | 简称 | 规格）：\n" + list;
-            String content = aiChatService.chat(system, user, null, 0.1);
-            String code = parseGoodsCode(content);
-            if (!StringUtils.hasText(code)) {
-                return fallback;
+        }
+        return sb.toString();
+    }
+
+    private static String lookupCode(Map<String, String> parsed, String name) {
+        if (parsed.containsKey(name)) {
+            return parsed.get(name);
+        }
+        String key = normalize(name);
+        for (Map.Entry<String, String> entry : parsed.entrySet()) {
+            if (key.equals(normalize(entry.getKey()))) {
+                return entry.getValue();
             }
-            for (DebaoPopClient.SysGoods g : catalog) {
-                if (g != null && code.equals(g.goodsCode())) {
-                    return new MatchResult(g, "AI匹配：" + nullToEmpty(g.goodsName()) + "/" + code, false, 1000);
+        }
+        return "";
+    }
+
+    /** 在已拉下的企得宝商品里按品名找包含或全称命中。没有这种命中就不交给 AI。 */
+    static List<DebaoPopClient.SysGoods> searchHits(String productName, List<DebaoPopClient.SysGoods> catalog) {
+        String needle = normalize(productName);
+        if (!StringUtils.hasText(needle) || catalog == null || catalog.isEmpty()) {
+            return List.of();
+        }
+        List<Scored> scored = new ArrayList<>();
+        for (DebaoPopClient.SysGoods g : catalog) {
+            if (g == null || !StringUtils.hasText(g.goodsCode())) {
+                continue;
+            }
+            int score = score(needle, normalize(g.goodsName()), normalize(g.shortGoodsName()), normalize(g.specs()));
+            if (score < 500 && (orderedHit(needle, normalize(g.goodsName()))
+                    || orderedHit(needle, normalize(g.shortGoodsName())))) {
+                score = 500;
+            }
+            if (score >= 500) {
+                scored.add(new Scored(g, score));
+            }
+        }
+        scored.sort(Comparator.comparingInt(Scored::score).reversed());
+        List<DebaoPopClient.SysGoods> out = new ArrayList<>();
+        for (Scored item : scored) {
+            out.add(item.goods());
+            if (out.size() >= 12) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    /** 简称按顺序出现在企得宝品名里，例如「冰碴全羊」对上「冰碴驹俐全羊」。 */
+    private static boolean orderedHit(String needle, String hay) {
+        if (!StringUtils.hasText(needle) || !StringUtils.hasText(hay) || needle.length() < 2) {
+            return false;
+        }
+        int index = 0;
+        for (int i = 0; i < hay.length() && index < needle.length(); i++) {
+            if (hay.charAt(i) == needle.charAt(index)) {
+                index++;
+            }
+        }
+        return index == needle.length();
+    }
+
+    private static DebaoPopClient.SysGoods findHit(List<DebaoPopClient.SysGoods> hits, String code) {
+        if (!StringUtils.hasText(code) || hits == null) {
+            return null;
+        }
+        for (DebaoPopClient.SysGoods g : hits) {
+            if (g != null && code.equals(g.goodsCode())) {
+                return g;
+            }
+        }
+        return null;
+    }
+
+    private static MatchResult matchedGoods(DebaoPopClient.SysGoods goods, String prefix) {
+        return new MatchResult(goods,
+                prefix + "：" + nullToEmpty(goods.goodsName()) + "/" + nullToEmpty(goods.goodsCode()),
+                false, 1000);
+    }
+
+    static Map<String, String> parseGoodsCodes(String content) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (!StringUtils.hasText(content)) {
+            return out;
+        }
+        String s = content.trim();
+        int start = s.indexOf('{');
+        int end = s.lastIndexOf('}');
+        if (start < 0 || end <= start) {
+            start = s.indexOf('[');
+            end = s.lastIndexOf(']');
+        }
+        if (start < 0 || end <= start) {
+            return out;
+        }
+        try {
+            JsonNode root = new ObjectMapper().readTree(s.substring(start, end + 1));
+            JsonNode items = root.isArray() ? root : root.path("items");
+            if (!items.isArray()) {
+                return out;
+            }
+            for (JsonNode item : items) {
+                String name = item.path("name").asText("").trim();
+                if (!StringUtils.hasText(name)) {
+                    continue;
                 }
+                out.put(name, item.path("goodsCode").asText("").trim());
             }
         } catch (Exception ex) {
-            log.warn("AI goods match failed: {}", ex.getMessage());
+            return out;
         }
-        return fallback;
+        return out;
     }
 
     static String parseGoodsCode(String content) {
@@ -189,63 +368,6 @@ public class OrderGoodsCodeService {
         } catch (Exception ex) {
             return "";
         }
-    }
-
-    private static List<DebaoPopClient.SysGoods> candidatesForAi(String productName,
-                                                                List<DebaoPopClient.SysGoods> catalog) {
-        String needle = normalize(productName);
-        List<Scored> scored = new ArrayList<>();
-        for (DebaoPopClient.SysGoods g : catalog) {
-            if (g == null || !StringUtils.hasText(g.goodsCode())) {
-                continue;
-            }
-            int score = score(needle, normalize(g.goodsName()), normalize(g.shortGoodsName()), normalize(g.specs()));
-            if (score <= 0) {
-                score = partialScore(needle, normalize(g.goodsName()), normalize(g.shortGoodsName()));
-            }
-            if (score > 0) {
-                scored.add(new Scored(g, score));
-            }
-        }
-        scored.sort(Comparator.comparingInt(Scored::score).reversed());
-        List<DebaoPopClient.SysGoods> out = new ArrayList<>();
-        for (Scored item : scored) {
-            out.add(item.goods());
-            if (out.size() >= 40) {
-                break;
-            }
-        }
-        if (out.isEmpty()) {
-            for (DebaoPopClient.SysGoods g : catalog) {
-                if (g != null && StringUtils.hasText(g.goodsCode())) {
-                    out.add(g);
-                }
-                if (out.size() >= 60) {
-                    break;
-                }
-            }
-        }
-        return out;
-    }
-
-    private static int partialScore(String needle, String goodsName, String shortName) {
-        if (!StringUtils.hasText(needle)) {
-            return 0;
-        }
-        int best = 0;
-        for (String hay : List.of(goodsName == null ? "" : goodsName, shortName == null ? "" : shortName)) {
-            if (!StringUtils.hasText(hay)) {
-                continue;
-            }
-            int hit = 0;
-            for (int i = 0; i < needle.length(); i++) {
-                if (hay.indexOf(needle.charAt(i)) >= 0) {
-                    hit++;
-                }
-            }
-            best = Math.max(best, hit);
-        }
-        return best;
     }
 
     private List<DebaoPopClient.SysGoods> loadCatalog() {

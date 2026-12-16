@@ -118,7 +118,7 @@ public class OrderShipExcelReply {
                 String remark = remarkOf(line);
                 int noteCol = noteColumn(sheet, line.getHeaderRow(), noteCols);
                 if (line.getAddressCol() >= 0 && StringUtils.hasText(line.getFullAddress())
-                        && line.getAddressStatus() != OrderAddressStatus.BLOCK) {
+                        && addressWritable(line)) {
                     cell(row, line.getAddressCol()).setCellValue(line.getFullAddress());
                 }
                 if (line.getProductCol() >= 0 && StringUtils.hasText(line.getProductName())) {
@@ -192,6 +192,16 @@ public class OrderShipExcelReply {
         style.setWrapText(true);
         cache.put(key, style);
         return style;
+    }
+
+    /** 省市区已经齐的地址写回单元格。缺省、市或区县的行仍留原文。 */
+    private static boolean addressWritable(OrderLine line) {
+        if (line.getAddressStatus() != OrderAddressStatus.BLOCK) {
+            return true;
+        }
+        return StringUtils.hasText(line.getProvince())
+                && StringUtils.hasText(line.getCity())
+                && StringUtils.hasText(line.getDistrict());
     }
 
     private static boolean addressChanged(OrderLine line) {

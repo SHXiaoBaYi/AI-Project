@@ -4,7 +4,9 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -206,8 +208,27 @@ public class OrderAddressEngine {
     }
 
     public void enrichAll(OrderBatch batch) {
-        if (batch == null) {
+        if (batch == null || batch.getLines() == null) {
             return;
+        }
+        if (aiAssist != null && aiAssist.available()) {
+            List<OrderAddressAiAssist.AdminRequest> requests = new ArrayList<>();
+            for (OrderLine line : batch.getLines()) {
+                String raw = normalize(line.getRawAddress());
+                if (!StringUtils.hasText(raw)) {
+                    continue;
+                }
+                Parsed parsed = parse(raw);
+                if (!needsAdminAi(parsed)) {
+                    continue;
+                }
+                String detail = parsed.detail == null ? "" : parsed.detail.trim();
+                requests.add(new OrderAddressAiAssist.AdminRequest(
+                        raw, parsed.province, parsed.city, parsed.district, detail));
+            }
+            if (!requests.isEmpty()) {
+                aiAssist.completeBatch(requests);
+            }
         }
         for (OrderLine line : batch.getLines()) {
             enrich(line);

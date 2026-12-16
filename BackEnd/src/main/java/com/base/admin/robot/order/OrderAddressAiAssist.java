@@ -8,6 +8,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -33,11 +37,29 @@ public class OrderAddressAiAssist {
             或 {"ok":false,"reason":"无法判断行政区"}
             """;
 
+    private static final String BATCH_SYSTEM = """
+            你是中国大陆收货地址行政区划助手。下面有多条原始收货地址，请逐条判断省、地级市、区或县。
+            硬性规则：
+            1. 以每条「原始地址」为准。县级市、县不能当成地级市。例如「湖南省邵东市华电新苑」省=湖南省，市=邵阳市，区县=邵东市。
+            2. 路名、街道、小区、楼盘、商圈能确定区县时必须补上。区县必须带区、县、市或旗后缀。
+            3. 禁止编造、改写门牌号、弄号、楼栋、室号、路名。不要输出 detail。
+            4. 直辖市：province 与 city 都填「上海市」这类全称。
+            5. 只有该条完全没有可判断的地名时才 ok=false。能判断就必须 ok=true，并填满省、市、区县。
+            6. 只输出一个 JSON 对象，不要 markdown。items 与输入的 i 一一对应，每条都要返回：
+            {"items":[{"i":0,"ok":true,"province":"辽宁省","city":"鞍山市","district":"铁东区","reason":"湖南街道位于铁东区"}]}
+            """;
+
+    private static final int BATCH_SIZE = 30;
+
     private final AiChatService aiChatService;
     private final ObjectMapper objectMapper;
     private final ConcurrentHashMap<String, Optional<AdminFill>> cache = new ConcurrentHashMap<>();
 
     public record AdminFill(String province, String city, String district, String reason) {
+    }
+
+    /** 一批地址里的一条。字段与单条补全时的规则初拆一致，用于缓存键。 */
+    public record AdminRequest(String raw, String province, String city, String district, String detail) {
     }
 
     public boolean available() {
@@ -58,6 +80,102 @@ public class OrderAddressAiAssist {
         }
         String key = normalizeKey(rawAddress, province, city, district, detail);
         return cache.computeIfAbsent(key, k -> callModel(rawAddress, province, city, district, detail));
+    }
+
+    /**
+     * 同一批发货单里缺省市区的地址一次问完，结果写入缓存。之后单条补全直接命中缓存。
+     */
+    public void completeBatch(List<AdminRequest> requests) {
+        if (!available() || requests == null || requests.isEmpty()) {
+            return;
+        }
+        List<AdminRequest> pending = new ArrayList<>();
+        for (AdminRequest req : requests) {
+            if (req == null || !StringUtils.hasText(req.raw())) {
+                continue;
+            }
+            String key = keyOf(req);
+            if (cache.containsKey(key)) {
+                continue;
+            }
+            boolean duplicated = false;
+            for (AdminRequest exist : pending) {
+                if (key.equals(keyOf(exist))) {
+                    duplicated = true;
+                    break;
+                }
+            }
+            if (!duplicated) {
+                pending.add(req);
+            }
+        }
+        for (int from = 0; from < pending.size(); from += BATCH_SIZE) {
+            List<AdminRequest> chunk = pending.subList(from, Math.min(pending.size(), from + BATCH_SIZE));
+            try {
+                String content = aiChatService.chat(BATCH_SYSTEM, batchUser(chunk), null, 0.1);
+                Map<Integer, Optional<AdminFill>> parsed = parseBatchResponse(content, chunk);
+                for (int i = 0; i < chunk.size(); i++) {
+                    remember(chunk.get(i), parsed.getOrDefault(i, Optional.empty()));
+                }
+                log.info("address AI batch done, size={}", chunk.size());
+            } catch (Exception ex) {
+                log.warn("address AI batch failed: {}", ex.getMessage());
+            }
+        }
+    }
+
+    void remember(AdminRequest req, Optional<AdminFill> fill) {
+        cache.put(keyOf(req), fill == null ? Optional.empty() : fill);
+    }
+
+    private static String keyOf(AdminRequest req) {
+        return normalizeKey(req.raw(), req.province(), req.city(), req.district(), req.detail());
+    }
+
+    private static String batchUser(List<AdminRequest> chunk) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("请逐条判断省、地级市、区县。不要改写道路和门牌。\n");
+        for (int i = 0; i < chunk.size(); i++) {
+            AdminRequest req = chunk.get(i);
+            sb.append(i).append(". 原始地址：").append(nullToEmpty(req.raw()))
+                    .append("\n   规则初拆仅供参考：province=").append(nullToEmpty(req.province()))
+                    .append("；city=").append(nullToEmpty(req.city()))
+                    .append("；district=").append(nullToEmpty(req.district()))
+                    .append("；detail=").append(nullToEmpty(req.detail()))
+                    .append('\n');
+        }
+        return sb.toString();
+    }
+
+    /** 供单测：解析批量 JSON。键是输入序号 i。 */
+    static Map<Integer, Optional<AdminFill>> parseBatchResponse(String content, List<AdminRequest> chunk) {
+        Map<Integer, Optional<AdminFill>> out = new LinkedHashMap<>();
+        if (!StringUtils.hasText(content) || chunk == null || chunk.isEmpty()) {
+            return out;
+        }
+        try {
+            JsonNode root = new ObjectMapper().readTree(extractJson(content));
+            JsonNode items = root.isArray() ? root : root.path("items");
+            if (!items.isArray()) {
+                return out;
+            }
+            int fallback = 0;
+            for (JsonNode item : items) {
+                int i = item.path("i").asInt(item.path("id").asInt(-1));
+                if (i < 0) {
+                    i = fallback;
+                }
+                fallback++;
+                if (i < 0 || i >= chunk.size() || out.containsKey(i)) {
+                    continue;
+                }
+                AdminRequest req = chunk.get(i);
+                out.put(i, parseResponse(item.toString(), req.province(), req.city(), req.district(), req.detail()));
+            }
+        } catch (Exception ex) {
+            return out;
+        }
+        return out;
     }
 
     private Optional<AdminFill> callModel(String raw, String province, String city,

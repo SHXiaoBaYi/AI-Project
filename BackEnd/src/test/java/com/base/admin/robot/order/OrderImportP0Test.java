@@ -106,7 +106,7 @@ class OrderImportP0Test {
         assertEquals("浙江省", fixed.getProvince());
 
         OrderLine blockNoDoor = new OrderLine();
-        blockNoDoor.setRawAddress("浙江省杭州市萧山区瓜沥镇党山路");
+        blockNoDoor.setRawAddress("浙江省杭州市萧山区党山路");
         engine.enrich(blockNoDoor);
         assertEquals(OrderAddressStatus.BLOCK, blockNoDoor.getAddressStatus());
 
@@ -149,6 +149,82 @@ class OrderImportP0Test {
                 "{\"ok\":false,\"reason\":\"无法唯一确定\"}",
                 "上海市", "上海市", "", "某某路");
         assertTrue(unsure.isEmpty());
+    }
+
+    @Test
+    void addressAiBatchFillsDistrictFromRawAddressOnce() {
+        List<OrderAddressAiAssist.AdminRequest> requests = List.of(
+                new OrderAddressAiAssist.AdminRequest(
+                        "鞍山市湖南街道胜利路18号", "辽宁省", "鞍山市", "", "湖南街道胜利路18号"),
+                new OrderAddressAiAssist.AdminRequest(
+                        "鞍山市立山街道自由路20号", "辽宁省", "鞍山市", "", "立山街道自由路20号"));
+        Map<Integer, Optional<OrderAddressAiAssist.AdminFill>> parsed = OrderAddressAiAssist.parseBatchResponse("""
+                {"items":[
+                  {"i":0,"ok":true,"province":"辽宁省","city":"鞍山市","district":"铁东区","reason":"湖南街道"},
+                  {"i":1,"ok":true,"province":"辽宁省","city":"鞍山市","district":"立山区","reason":"立山街道"}
+                ]}
+                """, requests);
+        assertEquals("铁东区", parsed.get(0).orElseThrow().district());
+        assertEquals("立山区", parsed.get(1).orElseThrow().district());
+
+        class BatchAssist extends OrderAddressAiAssist {
+            int batches;
+
+            BatchAssist() {
+                super(null, new ObjectMapper());
+            }
+
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            public void completeBatch(List<AdminRequest> incoming) {
+                batches++;
+                assertEquals(2, incoming.size());
+                remember(incoming.get(0), parsed.get(0));
+                remember(incoming.get(1), parsed.get(1));
+            }
+        }
+        BatchAssist assist = new BatchAssist();
+        OrderAddressEngine engine = new OrderAddressEngine(assist);
+        OrderBatch batch = new OrderBatch();
+        OrderLine east = new OrderLine();
+        east.setRawAddress("鞍山市湖南街道胜利路18号");
+        OrderLine li = new OrderLine();
+        li.setRawAddress("鞍山市立山街道自由路20号");
+        batch.setLines(List.of(east, li));
+        engine.enrichAll(batch);
+        assertEquals(1, assist.batches);
+        assertEquals("辽宁省", east.getProvince());
+        assertEquals("鞍山市", east.getCity());
+        assertEquals("铁东区", east.getDistrict());
+        assertEquals("立山区", li.getDistrict());
+        assertTrue(east.getFullAddress().contains("铁东区"));
+        assertTrue(east.getFullAddress().contains("胜利路18号"));
+        assertTrue(east.getAddressStatus() != OrderAddressStatus.BLOCK, east.getAddressNote());
+    }
+
+    @Test
+    void goodsAiBatchParsesManyNames() {
+        Map<String, String> codes = OrderGoodsCodeService.parseGoodsCodes("""
+                {"items":[{"name":"冰碴全羊","goodsCode":"G001"},{"name":"未知","goodsCode":""}]}
+                """);
+        assertEquals("G001", codes.get("冰碴全羊"));
+        assertEquals("", codes.get("未知"));
+    }
+
+    @Test
+    void goodsSearchUsesDebaoNamesBeforeAi() {
+        List<DebaoPopClient.SysGoods> catalog = List.of(
+                new DebaoPopClient.SysGoods(1L, "G001", "冰碴驹俐全羊", "全羊", "", null),
+                new DebaoPopClient.SysGoods(2L, "G002", "新疆胡杨鸽", "胡杨鸽", "", null)
+        );
+        List<DebaoPopClient.SysGoods> lamb = OrderGoodsCodeService.searchHits("冰碴全羊", catalog);
+        assertEquals(1, lamb.size());
+        assertEquals("G001", lamb.get(0).goodsCode());
+        assertTrue(OrderGoodsCodeService.searchHits("不存在的点心", catalog).isEmpty());
     }
 
     @Test
