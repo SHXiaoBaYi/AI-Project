@@ -29,6 +29,10 @@ public class OrderAddressEngine {
     /** 详细地址需含可派送粒度 */
     private static final Pattern DETAIL_OK = Pattern.compile(
             "[0-9０-９]+\\s*号|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|大厦|广场|花园|院|巷|道\\d|路\\d|镇[\u4e00-\u9fa5]{2,}");
+    private static final java.util.Set<String> PROVINCE_STEMS = java.util.Set.of(
+            "北京", "天津", "上海", "重庆", "内蒙古", "黑龙江", "新疆", "广西", "宁夏", "西藏",
+            "河北", "山西", "辽宁", "吉林", "江苏", "浙江", "安徽", "福建", "江西", "山东",
+            "河南", "湖北", "湖南", "广东", "海南", "四川", "贵州", "云南", "陕西", "甘肃", "青海");
     private static final String[][] PROVINCE_ALIAS = {
             {"内蒙古", "内蒙古自治区"}, {"黑龙江", "黑龙江省"},
             {"新疆", "新疆维吾尔自治区"}, {"广西", "广西壮族自治区"},
@@ -70,6 +74,16 @@ public class OrderAddressEngine {
         Parsed p = parse(raw);
         StringBuilder fixedNote = new StringBuilder();
         boolean fixed = false;
+        if (!StringUtils.hasText(p.city)) {
+            String cityKey = findCityKey(raw);
+            if (StringUtils.hasText(cityKey)) {
+                p.district = "";
+                p.detail = "";
+                if (applyCityAnchor(p, raw, cityKey, fixedNote)) {
+                    fixed = true;
+                }
+            }
+        }
         if (!StringUtils.hasText(p.city) && StringUtils.hasText(p.district)) {
             String filled = OrderCountyCities.lookup(p.province, p.district);
             if (StringUtils.hasText(filled)) {
@@ -89,7 +103,28 @@ public class OrderAddressEngine {
 
         if (!StringUtils.hasText(p.province) && StringUtils.hasText(p.city)) {
             String prov = cityToProvince.get(normalizeCityKey(p.city));
+            if (!StringUtils.hasText(prov)) {
+                prov = cityToProvince.get(p.city);
+            }
             if (StringUtils.hasText(prov)) {
+                p.province = prov;
+                fixed = true;
+                fixedNote.append("已补省份「").append(prov).append("」；");
+            }
+        }
+        if (!StringUtils.hasText(p.province) && StringUtils.hasText(p.city)) {
+            String filled = OrderCountyCities.lookup("", p.city);
+            if (StringUtils.hasText(filled)) {
+                int sep = filled.indexOf('|');
+                String prov = filled.substring(0, sep);
+                String city = filled.substring(sep + 1);
+                if (!p.city.equals(city)) {
+                    if (!StringUtils.hasText(p.district)) {
+                        p.district = p.city;
+                    }
+                    p.city = city;
+                    fixedNote.append("已按区/县补全市「").append(city).append("」；");
+                }
                 p.province = prov;
                 fixed = true;
                 fixedNote.append("已补省份「").append(prov).append("」；");
@@ -149,7 +184,7 @@ public class OrderAddressEngine {
 
         if (!StringUtils.hasText(p.province) || !StringUtils.hasText(p.city)) {
             line.setAddressStatus(OrderAddressStatus.BLOCK);
-            line.setAddressNote("缺少省或市，无法唯一确定行政区，请补全后重提"
+            line.setAddressNote("缺少省或市，已保留原文"
                     + (fixedNote.isEmpty() ? "" : "（" + fixedNote + "）"));
             return;
         }
@@ -158,14 +193,16 @@ public class OrderAddressEngine {
             line.setAddressNote("已按规则补齐可确定的省市，区/县未唯一确定");
             return;
         }
-        if (!StringUtils.hasText(detail) || detail.length() < 4) {
+        boolean deliverable = DETAIL_OK.matcher(detail).find();
+        if (!StringUtils.hasText(detail) || (detail.length() < 4 && !deliverable
+                && !detail.contains("路") && !detail.contains("街") && !detail.contains("巷"))) {
             line.setAddressStatus(OrderAddressStatus.BLOCK);
-            line.setAddressNote("详细地址过短，请补充路名与门牌/小区");
+            line.setAddressNote("详细地址较短，已按现有地址发货");
             return;
         }
-        if (!DETAIL_OK.matcher(detail).find()) {
+        if (!deliverable) {
             line.setAddressStatus(OrderAddressStatus.BLOCK);
-            line.setAddressNote("详细地址缺少门牌/楼栋/室号等可派送信息（如仅写到某路），请联系顾客补全");
+            line.setAddressNote("未写到门牌/楼栋/室号，已按现有地址发货；补了门牌后会写上");
             return;
         }
 
@@ -292,6 +329,108 @@ public class OrderAddressEngine {
             return new String[]{name, mobile};
         }
         return new String[]{s, ""};
+    }
+
+    private String findCityKey(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return "";
+        }
+        String best = "";
+        boolean bestIsStem = false;
+        for (String key : cityToProvince.keySet()) {
+            if (key.length() < 2) {
+                continue;
+            }
+            int from = 0;
+            while (from < raw.length()) {
+                int index = raw.indexOf(key, from);
+                if (index < 0) {
+                    break;
+                }
+                if (cityHitOk(raw, index, key)) {
+                    boolean stem = PROVINCE_STEMS.contains(key);
+                    if (key.length() > best.length() || (key.length() == best.length() && bestIsStem && !stem)) {
+                        best = key;
+                        bestIsStem = stem;
+                    }
+                }
+                from = index + 1;
+            }
+        }
+        if (bestIsStem) {
+            return "";
+        }
+        return best;
+    }
+
+    private static boolean cityHitOk(String raw, int index, String key) {
+        int end = index + key.length();
+        if (end >= raw.length()) {
+            return true;
+        }
+        char next = raw.charAt(end);
+        if (next == '省') {
+            return false;
+        }
+        if (!key.endsWith("市") && !key.endsWith("州") && !key.endsWith("盟")) {
+            return !raw.startsWith("自治区", end) && !raw.startsWith("维吾尔", end)
+                    && !raw.startsWith("壮族", end) && !raw.startsWith("回族", end);
+        }
+        return true;
+    }
+
+    private boolean applyCityAnchor(Parsed parsed, String raw, String cityKey, StringBuilder fixedNote) {
+        int index = raw.indexOf(cityKey);
+        if (index < 0) {
+            return false;
+        }
+        String before = raw.substring(0, index);
+        String rest = raw.substring(index + cityKey.length());
+        if (cityKey.endsWith("市") || cityKey.endsWith("州") || cityKey.endsWith("地区") || cityKey.endsWith("盟")) {
+            parsed.city = cityKey;
+        } else if (rest.startsWith("市")) {
+            parsed.city = cityKey + "市";
+            rest = rest.substring(1);
+        } else {
+            parsed.city = normalizeCityKey(cityKey);
+        }
+        String province = cityToProvince.get(normalizeCityKey(parsed.city));
+        if (!StringUtils.hasText(province)) {
+            province = cityToProvince.get(cityKey);
+        }
+        if (!StringUtils.hasText(parsed.province) && StringUtils.hasText(province)) {
+            parsed.province = province;
+        }
+        before = stripLeadingProvince(before);
+        Matcher district = DISTRICT.matcher(rest);
+        if (district.find() && district.start() == 0) {
+            parsed.district = district.group(1);
+            rest = rest.substring(district.end());
+        }
+        parsed.detail = (before + rest).trim();
+        fixedNote.append("已按地名补全市「").append(parsed.city).append("」；");
+        return true;
+    }
+
+    private static String stripLeadingProvince(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        String rest = text;
+        for (String[] alias : PROVINCE_ALIAS) {
+            if (rest.startsWith(alias[1])) {
+                rest = rest.substring(alias[1].length());
+            } else if (rest.startsWith(alias[0])) {
+                rest = rest.substring(alias[0].length());
+                if (rest.startsWith("省")) {
+                    rest = rest.substring(1);
+                }
+            }
+        }
+        if (rest.endsWith("省") || rest.endsWith("自治区") || rest.endsWith("市")) {
+            return "";
+        }
+        return rest;
     }
 
     private String resolveDistrictByLandmark(String city, String detail) {

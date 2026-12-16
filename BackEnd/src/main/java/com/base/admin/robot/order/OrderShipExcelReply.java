@@ -75,7 +75,12 @@ public class OrderShipExcelReply {
         }
         StringBuilder sb = new StringBuilder();
         if (line.getAddressStatus() == OrderAddressStatus.BLOCK) {
-            append(sb, "地址未补全：" + empty(line.getAddressNote()));
+            String note = empty(line.getAddressNote());
+            if (note.contains("门牌") || note.contains("过短") || note.contains("较短")) {
+                append(sb, "提示：" + note);
+            } else {
+                append(sb, "地址未补全：" + note);
+            }
         } else if (line.getAddressStatus() == OrderAddressStatus.FIXED
                 || addressChanged(line)) {
             String note = empty(line.getAddressNote());

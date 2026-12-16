@@ -99,6 +99,7 @@ public class OrderShipDraftService {
                 next = copyBatch(draft.getBatch());
                 mergeFill(next, incoming);
                 applyLoose(next, text);
+                supplementReceiverAddress(next, text);
             }
             if (followUp) {
                 addNotes(draft.getManualNotes(), diffNotes(before, next));
@@ -117,18 +118,61 @@ public class OrderShipDraftService {
     }
 
     public static String askText(List<String> missing) {
-        StringBuilder sb = new StringBuilder("这张发货单还缺必要信息，补齐后我会出发货单文件和截图：");
-        int n = 1;
+        LinkedHashSet<String> labels = new LinkedHashSet<>();
+        List<String> raw = new ArrayList<>();
         if (missing != null) {
             for (String item : missing) {
                 if (!StringUtils.hasText(item)) {
                     continue;
                 }
-                sb.append('\n').append(n++).append(". ").append(item);
+                raw.add(item.trim());
+                labels.add(askLabel(item.trim()));
             }
         }
-        sb.append("\n直接回复缺少的内容即可，例如：发货人 张三 13800138000；收货人 李四 13900000000；地址 …；会员 王五 13700000000；全羊 1件");
-        return sb.toString();
+        return "该笔订单缺少 " + String.join("，", labels) + "？\n例如：" + exampleOf(raw);
+    }
+
+    private static String askLabel(String item) {
+        if (item.contains("会员") || item.contains("积分到")) {
+            return "会员积分到哪里";
+        }
+        if (item.endsWith("的数量")) {
+            return item;
+        }
+        if (item.endsWith("的姓名")) {
+            return "收货人";
+        }
+        if (item.endsWith("的电话")) {
+            return "收货人电话";
+        }
+        if (item.endsWith("的地址")) {
+            return "收货人地址";
+        }
+        return item;
+    }
+
+    private static String exampleOf(List<String> missing) {
+        List<String> parts = new ArrayList<>();
+        boolean sender = missing.stream().anyMatch(item -> "发货人".equals(item) || "发货人电话".equals(item));
+        if (sender) {
+            parts.add("发货人 张三 13800138000");
+        }
+        boolean member = missing.stream().anyMatch(item -> item.contains("会员") || item.contains("积分"));
+        if (member) {
+            parts.add("积分到 张三 13800138000");
+        }
+        boolean receiver = missing.stream().anyMatch(item -> item.contains("收货人") || item.endsWith("的姓名")
+                || (item.endsWith("的电话") && !item.contains("发货人")));
+        if (receiver) {
+            parts.add("收货人 李四 13900000000");
+        }
+        if (missing.stream().anyMatch(item -> item.contains("地址"))) {
+            parts.add("地址 浙江省杭州市西湖区文三路100号");
+        }
+        if (missing.stream().anyMatch(item -> item.contains("商品") || item.contains("数量"))) {
+            parts.add("全羊 1件");
+        }
+        return String.join(" ", parts);
     }
 
     OrderBatch recognize(String raw, byte[] spreadsheet) {
@@ -204,9 +248,6 @@ public class OrderShipDraftService {
                     }
                     if (!StringUtils.hasText(addressOf(line))) {
                         missing.add(who + "的地址");
-                    } else if (line.getAddressStatus() == OrderAddressStatus.BLOCK && !districtGap(line)) {
-                        String note = line.getAddressNote() == null ? "" : line.getAddressNote().trim();
-                        missing.add(who + "的地址还不完整" + (note.isEmpty() ? "" : "：" + note));
                     }
                     lastKey = key;
                 }
@@ -445,6 +486,37 @@ public class OrderShipDraftService {
         }
         for (String line : unlabeled) {
             applyUnlabeled(batch, line);
+        }
+    }
+
+    /** 追问期间业务补了某位收货人的门牌，写回该行地址。 */
+    private static void supplementReceiverAddress(OrderBatch batch, String text) {
+        if (batch.getLines() == null || !StringUtils.hasText(text)) {
+            return;
+        }
+        for (String lineText : text.split("\\R")) {
+            String row = lineText.trim();
+            if (!row.matches(".*(号|栋|幢|室|单元|楼).*")) {
+                continue;
+            }
+            for (OrderLine line : batch.getLines()) {
+                String name = line.getReceiverName() == null ? "" : line.getReceiverName().trim();
+                if (name.length() < 2 || !row.contains(name)) {
+                    continue;
+                }
+                String tail = row.substring(row.indexOf(name) + name.length()).trim();
+                tail = tail.replaceAll("^[的地址:：\\s]+", "");
+                if (!tail.matches(".*(号|栋|幢|室|单元|楼).*") || tail.length() > 80) {
+                    continue;
+                }
+                String raw = line.getRawAddress() == null ? "" : line.getRawAddress();
+                if (!raw.contains(tail)) {
+                    line.setRawAddress(raw + tail);
+                    line.setFullAddress("");
+                    line.setAddressStatus(OrderAddressStatus.OK);
+                    line.setAddressNote("");
+                }
+            }
         }
     }
 
@@ -851,12 +923,6 @@ public class OrderShipDraftService {
             return false;
         }
         return raw.contains("积分") || raw.contains("会员");
-    }
-
-    /** 区/县补不上时不追问，确认图的信息备注里标记。 */
-    private static boolean districtGap(OrderLine line) {
-        String note = line.getAddressNote() == null ? "" : line.getAddressNote();
-        return note.contains("区/县");
     }
 
     static boolean phoneOk(String value) {

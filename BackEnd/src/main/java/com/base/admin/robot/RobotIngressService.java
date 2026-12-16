@@ -166,6 +166,51 @@ public class RobotIngressService {
                     conversationId, ingested.blocks(), ingested.error());
         }
 
+        boolean erpPrivate = erpRobot && "1".equals(conversationType);
+        if (erpPrivate && StringUtils.hasText(conversationId)
+                && (fileRef != null || !pictures.isEmpty())) {
+            java.util.List<String> sheetTexts = new java.util.ArrayList<>();
+            String sheetError = "";
+            String sheetName = fileRef == null ? "" : blank(fileRef.fileName());
+            if (fileRef != null && StringUtils.hasText(fileRef.downloadCode())) {
+                OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
+                        conversationId, message.getMsgId(), staffId, blank(message.getSenderNick()),
+                        fileRef.downloadCode(), fileRef.fileName(), robotCode, message.getCreateAt(), false);
+                if (ingested.texts() != null) {
+                    sheetTexts.addAll(ingested.texts());
+                }
+                sheetError = ingested.error() == null ? "" : ingested.error();
+            }
+            for (int i = 0; i < pictures.size(); i++) {
+                FileRef pic = pictures.get(i);
+                if (pic == null || !StringUtils.hasText(pic.downloadCode())) {
+                    continue;
+                }
+                String picMsgId = (message.getMsgId() == null ? "pic" : message.getMsgId()) + "-img" + i;
+                OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
+                        conversationId, picMsgId, staffId, blank(message.getSenderNick()),
+                        pic.downloadCode(), pic.fileName(), robotCode, message.getCreateAt(), false);
+                if (ingested.texts() != null) {
+                    sheetTexts.addAll(ingested.texts());
+                }
+                if (!StringUtils.hasText(sheetName)) {
+                    sheetName = blank(pic.fileName());
+                }
+                if (StringUtils.hasText(ingested.error())) {
+                    sheetError = ingested.error();
+                }
+            }
+            RobotSessionService.Session sheetSession = sessionService.getOrCreate(
+                    conversationType, conversationId, staffId);
+            String filed = orderErpAssistRobotHandler.acceptPrivateSheet(
+                    sheetSession, staffId, blank(message.getSenderNick()), sheetName,
+                    message.getMsgId(), sheetTexts, sheetError);
+            DingTalkRobotAssistantService assistant = dingTalkRobotAssistantService.getObject();
+            assistant.replyPlain(webhook, filed);
+            messageLogService.logOut(staffId, conversationId, conversationType, "", filed, true, "");
+            return;
+        }
+
         boolean mentioned = isMentioned(message, text);
         if (recordOrders && StringUtils.hasText(text) && StringUtils.hasText(conversationId)
                 && ("2".equals(conversationType) || "1".equals(conversationType))
@@ -532,6 +577,10 @@ public class RobotIngressService {
             return orderErpImportRobotHandler.handle(session, text, route.utteranceType(),
                     conversationType, conversationId);
         }
+        if (erpRobot && isWaitingErpFileGroup(session) && !isFreshErpAssistCommand(text)) {
+            String filed = orderErpAssistRobotHandler.acceptFileGroupChoice(session, text, staffId);
+            return RobotReply.text(filed);
+        }
         if (erpRobot) {
             if (isWaitingErpGroup(session) && !isFreshErpAssistCommand(text)) {
                 intent = StringUtils.hasText(session.intentCode())
@@ -712,7 +761,8 @@ public class RobotIngressService {
                 本群可对我说：
 
                 1）记录订单 / 改单
-                   请 @我 发送已确认订单文字或发货单文件；平时不回复。
+                   请 @我 发送已确认订单文字；平时不回复。
+                   发货单表格请单聊发给 ERP 订单助手，本群下载、报单、审单和定时出表都会带上。
                    @我 发送「下载ERP」「报单」「审单」，我会把对应文件发回本群。
 
                 2）闲忙 / 链接监控
@@ -723,6 +773,10 @@ public class RobotIngressService {
 
     private static boolean isWaitingErpGroup(RobotSessionService.Session session) {
         return session != null && RobotProductRules.STATE_WAIT_ERP_GROUP.equals(session.state());
+    }
+
+    private static boolean isWaitingErpFileGroup(RobotSessionService.Session session) {
+        return session != null && RobotProductRules.STATE_WAIT_ERP_FILE_GROUP.equals(session.state());
     }
 
     /** 选群过程中又说了新指令，则重新开始，不把「下载ERP」当成群名。 */

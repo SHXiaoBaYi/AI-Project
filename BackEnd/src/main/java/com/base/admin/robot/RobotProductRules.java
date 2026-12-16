@@ -49,6 +49,8 @@ public final class RobotProductRules {
     public static final String STATE_WAIT_ERP_CONFIRM = "WAIT_ERP_CONFIRM";
     /** ERP 助手等待选择下单群（或全部） */
     public static final String STATE_WAIT_ERP_GROUP = "WAIT_ERP_GROUP";
+    /** ERP 助手单聊收到发货单后，等待归入哪一个下单群 */
+    public static final String STATE_WAIT_ERP_FILE_GROUP = "WAIT_ERP_FILE_GROUP";
     /** 发货单单聊：缺字段，等用户补全后再出发货单 */
     public static final String STATE_WAIT_SHIP_DRAFT = "WAIT_SHIP_DRAFT";
 

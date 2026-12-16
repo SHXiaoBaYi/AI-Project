@@ -43,6 +43,8 @@ public class OrderErpAssistRobotHandler {
     private final OrderProductSummaryService productSummaryService;
     private final OrderSnapshotService orderSnapshotService;
     private final OrderStructuredStoreService structuredStoreService;
+    private final OrderInboxService orderInboxService;
+    private final OrderGroupMessageStore groupMessageStore;
     private final DebaoAppService debaoAppService;
     private final DebaoPopClient debaoPopClient;
     private final OrderTraceReplyAiAssist traceReplyAiAssist;
@@ -125,8 +127,9 @@ public class OrderErpAssistRobotHandler {
                 · 需要选群时，会列出下单群；回复序号、群名或「全部」即可
                 · 群名对不上不会代选，可再发一次「帮助」看菜单
                 · 下载 ERP、报单、审单都先用当前时段；当前没有再用上一段
+                · 发货单表格直接发到本单聊，我会解析并归入下单群
                 · 下单群里 @小灵通 发送「下载ERP」「报单」「审单」，直接发到本群
-                · 下单群里直接发的发货单文件不用 @，出表时从群文件读取
+                · 下单群到点自动出表时，单聊归入的这些订单同样计入
 
                 也可直接发：帮助 / 菜单""");
     }
@@ -333,6 +336,122 @@ public class OrderErpAssistRobotHandler {
         } catch (Exception ignored) {
             // best-effort
         }
+    }
+
+    /**
+     * 单聊发来的发货单已解析成订单正文。归入下单群的收件箱，下载 ERP、报单、审单和群定时出表都读这里。
+     * 只有一个下单群时直接归入；有多个时让发送人指定群。
+     */
+    public String acceptPrivateSheet(RobotSessionService.Session session, String staffId, String senderNick,
+                                     String fileName, String msgId, List<String> texts, String error) {
+        List<String> orders = texts == null ? List.of() : texts.stream().filter(StringUtils::hasText).toList();
+        if (orders.isEmpty()) {
+            return StringUtils.hasText(error) ? error : "文件未解析出订单内容。";
+        }
+        List<Map<String, Object>> groups = configService.listMatchedGroups("下单");
+        List<String> cids = new ArrayList<>();
+        List<String> titles = new ArrayList<>();
+        for (Map<String, Object> g : groups) {
+            String cid = str(g.get("open_conversation_id"));
+            if (!StringUtils.hasText(cid)) {
+                continue;
+            }
+            cids.add(cid);
+            String title = str(g.get("title"));
+            titles.add(StringUtils.hasText(title) ? title : "未命名下单群");
+        }
+        String shown = StringUtils.hasText(fileName) ? fileName.trim() : "发货单";
+        if (cids.isEmpty()) {
+            return "发货单「" + shown + "」解析出 " + orders.size()
+                    + " 条订单，但还没有名称里带「下单」的群，无法归入。请先让小灵通进下单群。";
+        }
+        if (cids.size() == 1) {
+            int n = fileIntoGroup(cids.get(0), staffId, senderNick, shown, msgId, orders);
+            if (session != null) {
+                sessionService.clear(session.sessionKey());
+            }
+            return filedReply(shown, n, titles.get(0));
+        }
+        Map<String, Object> slots = new HashMap<>();
+        if (session != null && session.slots() != null && session.slots().get(RobotProductRules.SLOT_HISTORY) != null) {
+            slots.put(RobotProductRules.SLOT_HISTORY, session.slots().get(RobotProductRules.SLOT_HISTORY));
+        }
+        slots.put("erpFileTexts", orders);
+        slots.put("erpFileName", shown);
+        slots.put("erpFileMsgId", msgId == null ? "" : msgId);
+        slots.put("erpFileNick", senderNick == null ? "" : senderNick);
+        slots.put("erpCids", cids);
+        slots.put("erpTitles", titles);
+        if (session != null) {
+            sessionService.save(session.sessionKey(), RobotProductRules.STATE_WAIT_ERP_FILE_GROUP,
+                    RobotProductRules.INTENT_ORDER_ERP_DOWNLOAD, slots);
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("发货单「").append(shown).append("」解析出 ").append(orders.size())
+                .append(" 条订单。归入哪个下单群？\n");
+        for (int i = 0; i < titles.size(); i++) {
+            sb.append(i + 1).append("）").append(titles.get(i)).append('\n');
+        }
+        sb.append("回复序号或群名。");
+        return sb.toString();
+    }
+
+    /** 多下单群时，发送人选定群后再入库。 */
+    public String acceptFileGroupChoice(RobotSessionService.Session session, String text, String staffId) {
+        Map<String, Object> slots = session == null || session.slots() == null ? Map.of() : session.slots();
+        List<String> cids = stringList(slots.get("erpCids"));
+        List<String> titles = stringList(slots.get("erpTitles"));
+        List<String> orders = stringList(slots.get("erpFileTexts"));
+        if (cids.isEmpty() || titles.size() != cids.size() || orders.isEmpty()) {
+            if (session != null) {
+                sessionService.clear(session.sessionKey());
+            }
+            return "这份发货单已失效，请再发一次表格。";
+        }
+        int pick = pickGroupChoice(text, titles);
+        if (pick < 0) {
+            return "请指定一个下单群，回复序号或群名。\n" + fileGroupMenu(titles);
+        }
+        String name = str(slots.get("erpFileName"));
+        String msgId = str(slots.get("erpFileMsgId"));
+        String nick = str(slots.get("erpFileNick"));
+        int n = fileIntoGroup(cids.get(pick), staffId, nick, name, msgId, orders);
+        sessionService.clear(session.sessionKey());
+        return filedReply(name, n, titles.get(pick));
+    }
+
+    private static String fileGroupMenu(List<String> titles) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < titles.size(); i++) {
+            sb.append(i + 1).append("）").append(titles.get(i)).append('\n');
+        }
+        return sb.toString().trim();
+    }
+
+    private static String filedReply(String fileName, int count, String groupTitle) {
+        return "已记下发货单「" + fileName + "」里的 " + count + " 条订单，归入「" + groupTitle
+                + "」。下载ERP、报单、审单，以及该群定时出表，都会带上这些单。";
+    }
+
+    private int fileIntoGroup(String groupCid, String staffId, String senderNick, String fileName,
+                              String msgId, List<String> orders) {
+        String nick = senderNick == null ? "" : senderNick;
+        String mid = StringUtils.hasText(msgId) ? msgId.trim() : "erp-file";
+        int n = 0;
+        for (int i = 0; i < orders.size(); i++) {
+            String text = orders.get(i);
+            if (!StringUtils.hasText(text)) {
+                continue;
+            }
+            String id = mid + "-" + i;
+            groupMessageStore.remember(groupCid, id, staffId, nick, "user", text, System.currentTimeMillis());
+            orderInboxService.collectParsed(groupCid, staffId, text);
+            structuredStoreService.saveRawAndLines("ERP", "erp_dm_file", "2",
+                    groupCid, staffId, id, "FILE", fileName, text, true);
+            n++;
+        }
+        log.info("erp private sheet filed group={} file={} lines={}", groupCid, fileName, n);
+        return n;
     }
 
     private RobotReply askGroup(RobotSessionService.Session session, String action, boolean daily,

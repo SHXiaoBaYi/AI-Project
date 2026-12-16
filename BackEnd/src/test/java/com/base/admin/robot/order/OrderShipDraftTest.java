@@ -77,6 +77,39 @@ class OrderShipDraftTest {
     }
 
     @Test
+    void missingDoorDoesNotBlockAndCountyFillsProvince() throws Exception {
+        String text = """
+                发件人：张三13800138000
+                收件人1：鲁非13900000000
+                地址：浙江省杭州市西湖区文三路
+                产品：
+                全羊 1件
+                积分到：张三13800138000
+                """;
+        OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        assertFalse(OrderShipDraftService.askText(done.missing()).contains("门牌"));
+        String remark = done.draft().getBatch().getLines().get(0).getDisplayInfoRemark();
+        assertTrue(remark.contains("门牌"), remark);
+
+        String countyOnly = """
+                发件人：张三13800138000
+                收件人1：潘女士13900000001
+                地址：萧山区瓜沥镇党山路182号
+                产品：
+                全羊 1件
+                积分到：张三13800138000
+                """;
+        OrderShipDraftService.Result filled = service.accept(new OrderShipDraftService.Draft(), countyOnly, null, false);
+        assertTrue(filled.ready(), OrderShipDraftService.askText(filled.missing()));
+        OrderLine line = filled.draft().getBatch().getLines().get(0);
+        assertEquals("浙江省", line.getProvince());
+        assertEquals("杭州市", line.getCity());
+        assertEquals("萧山区", line.getDistrict());
+        assertFalse(OrderShipDraftService.askText(filled.missing()).contains("省"));
+    }
+
+    @Test
     void bigCustomerListSharesSenderAndProductAndDoesNotMentionAi() throws Exception {
         String list = """
                 文件名：订羊.docx
@@ -89,7 +122,9 @@ class OrderShipDraftTest {
         assertFalse(asked.ready());
         String ask = OrderShipDraftService.askText(asked.missing());
         assertTrue(ask.contains("发货人"));
-        assertTrue(ask.contains("会员（积分到）"));
+        assertTrue(ask.contains("会员积分到哪里"));
+        assertTrue(ask.startsWith("该笔订单缺少"));
+        assertFalse(ask.contains("还不完整"));
         assertFalse(ask.contains("AI"));
         assertFalse(ask.contains("莫磊的"), ask);
         OrderLine first = asked.draft().getBatch().getLines().get(0);

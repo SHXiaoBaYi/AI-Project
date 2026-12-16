@@ -763,6 +763,10 @@ public class OrderGroupFilePullService {
                     if (!tried.add(absolute)) {
                         continue;
                     }
+                    // 张家口内网地址只在同地域专有网络里能通。这台机器连不上，对象和公网是同一份。
+                    if (urlHost(absolute).contains("-internal.")) {
+                        continue;
+                    }
                     SignedFetch fetched;
                     try {
                         fetched = fetchSigned(absolute, headers, SignatureRelay.ALL_HOPS);
@@ -783,6 +787,15 @@ public class OrderGroupFilePullService {
                         return got;
                     }
                     String type = fetched.contentType() == null ? "" : fetched.contentType();
+                    if (fetched.status() == 200 && file.size() > 0 && got.length == file.size()) {
+                        log.info("group file object is not a spreadsheet name={} listed={} type={} hex={} hint={}",
+                                file.name(), file.size(), type, hexPrefix(got), bodyHint(got));
+                        throw new IllegalStateException("群文件「" + file.name() + "」已经完整下载了 "
+                                + got.length + " 字节，但钉钉存的不是 Excel（"
+                                + (type.isBlank() ? "无类型" : type) + "，开头 " + bodyHint(got)
+                                + "）。聊天里发的文件，群文件接口拿到的就是这份内容；单聊能打开，是因为单聊走消息下载码。"
+                                + "群聊不会把文件消息交给机器人，所以没有这个下载码。请把发货单直接发给机器人单聊。");
+                    }
                     String detail = "HTTP " + fetched.status()
                             + (type.isBlank() ? "" : " " + type)
                             + " 清单" + file.size() + " " + bodyHint(got);
