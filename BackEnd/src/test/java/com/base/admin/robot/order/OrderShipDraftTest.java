@@ -1,5 +1,6 @@
 package com.base.admin.robot.order;
 
+import com.base.admin.service.DebaoPopClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.DataFormatter;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -328,6 +330,52 @@ class OrderShipDraftTest {
     }
 
     @Test
+    void exampleReplyReplacesVagueSheepAndLeavesOtherProducts() throws Exception {
+        List<DebaoPopClient.SysGoods> catalog = java.util.List.of(
+                new DebaoPopClient.SysGoods(1L, "BEEF", "牛肉", "牛肉", "", null),
+                new DebaoPopClient.SysGoods(2L, "D1", "熏羊羔羊肉胴体", "熏羊", "", null),
+                new DebaoPopClient.SysGoods(3L, "D2", "葱爆羊肉-快手菜", "葱爆", "", null),
+                new DebaoPopClient.SysGoods(4L, "D3", "羊排抓饭-快手菜", "羊排抓饭", "", null),
+                new DebaoPopClient.SysGoods(5L, "D4", "黄焖羊排-快手菜", "黄焖羊排", "", null),
+                new DebaoPopClient.SysGoods(6L, "D5", "清炖羊肉-快手菜", "清炖", "", null),
+                new DebaoPopClient.SysGoods(7L, "D6", "爆炒熏羊肉-220g", "爆炒", "", null),
+                new DebaoPopClient.SysGoods(8L, "D7", "椒麻羊肉", "椒麻", "", null),
+                new DebaoPopClient.SysGoods(9L, "D8", "椒麻羊肉汤原料", "椒麻汤", "", null),
+                new DebaoPopClient.SysGoods(10L, "LAMB", "冰碴驹俐全羊", "冰碴全羊", "", null)
+        );
+        OrderShipDraftService asking = new OrderShipDraftService(
+                new OrderTextAiAssist(null, new com.fasterxml.jackson.databind.ObjectMapper()),
+                new OrderTextParser(),
+                new OrderAddressEngine(),
+                new OrderExcelWriter(),
+                new OrderShipCompletedImageRenderer(),
+                new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser()),
+                new CatalogGoods(catalog));
+        String first = """
+                收件人1：李四13900000000
+                地址：浙江省杭州市西湖区文三路100号
+                产品：
+                牛肉 1件
+                羊 1件
+                """;
+        OrderShipDraftService.Result asked = asking.accept(new OrderShipDraftService.Draft(), first, null, false);
+        String ask = OrderShipDraftService.askText(asked.missing());
+        assertTrue(ask.contains("羊具体是哪种商品"), ask);
+        assertFalse(ask.contains("牛肉具体是哪种商品"), ask);
+
+        OrderShipDraftService.Result done = asking.accept(asked.draft(),
+                "发货人 张三 13800138000 积分到 张三 13800138000 冰碴驹俐全羊 1件 营业员 小雪",
+                null, true);
+        String again = OrderShipDraftService.askText(done.missing());
+        assertFalse(again.contains("羊具体是哪种商品"), again);
+        assertEquals("牛肉", done.draft().getBatch().getLines().get(0).getProductName());
+        assertEquals("冰碴驹俐全羊", done.draft().getBatch().getLines().get(1).getProductName());
+        assertEquals("张三", done.draft().getBatch().getMemberName());
+        assertEquals("小雪", done.draft().getBatch().getSalesperson());
+        assertTrue(done.ready(), again);
+    }
+
+    @Test
     void exampleReplyFillsProductSittingBetweenMemberAndSales() throws Exception {
         OrderLine line = new OrderLine();
         line.setReceiverName("李四");
@@ -373,5 +421,58 @@ class OrderShipDraftTest {
             }
         }
         return sb.toString();
+    }
+
+    /** 按企得宝命中规则回填：全称对上就收，过短且多种候选就追问。 */
+    private static final class CatalogGoods extends OrderGoodsCodeService {
+        private final List<DebaoPopClient.SysGoods> catalog;
+
+        private CatalogGoods(List<DebaoPopClient.SysGoods> catalog) {
+            super(null, null);
+            this.catalog = catalog;
+        }
+
+        @Override
+        public void enrichForShipCopy(OrderBatch batch) {
+            if (batch == null || batch.getLines() == null) {
+                return;
+            }
+            for (OrderLine line : batch.getLines()) {
+                String name = line.getProductName() == null ? "" : line.getProductName().trim();
+                List<DebaoPopClient.SysGoods> hits = OrderGoodsCodeService.searchHits(name, catalog);
+                DebaoPopClient.SysGoods exact = null;
+                boolean exactClash = false;
+                String needle = OrderGoodsCodeService.normalize(name);
+                for (DebaoPopClient.SysGoods goods : hits) {
+                    if (goods == null) {
+                        continue;
+                    }
+                    boolean same = needle.equals(OrderGoodsCodeService.normalize(goods.goodsName()))
+                            || needle.equals(OrderGoodsCodeService.normalize(goods.shortGoodsName()));
+                    if (!same) {
+                        continue;
+                    }
+                    if (exact != null && !exact.goodsCode().equals(goods.goodsCode())) {
+                        exactClash = true;
+                        break;
+                    }
+                    exact = goods;
+                }
+                if (!exactClash && exact != null) {
+                    line.setGoodsCode(exact.goodsCode());
+                    line.setProductName(exact.goodsName());
+                    line.setGoodsMatchNote("已匹配：" + exact.goodsName());
+                    continue;
+                }
+                if (hits.size() == 1) {
+                    line.setGoodsCode(hits.get(0).goodsCode());
+                    line.setProductName(hits.get(0).goodsName());
+                    line.setGoodsMatchNote("已匹配：" + hits.get(0).goodsName());
+                    continue;
+                }
+                line.setGoodsCode("");
+                line.setGoodsMatchNote(OrderGoodsCodeService.confirmNote(name, hits));
+            }
+        }
     }
 }

@@ -1001,6 +1001,15 @@ public class OrderShipDraftService {
         if (!confirming.isEmpty()) {
             return confirming;
         }
+        List<OrderLine> vague = new ArrayList<>();
+        for (OrderLine line : lines) {
+            if (OrderGoodsCodeService.normalize(line.getProductName()).length() <= 2) {
+                vague.add(line);
+            }
+        }
+        if (!vague.isEmpty()) {
+            return vague;
+        }
         java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
         for (OrderLine line : lines) {
             if (StringUtils.hasText(line.getProductName())) {
@@ -1118,6 +1127,7 @@ public class OrderShipDraftService {
         line.setRemark(src.getRemark());
         line.setSalesperson(src.getSalesperson());
         line.setGoodsCode(src.getGoodsCode());
+        line.setGoodsMatchNote(src.getGoodsMatchNote());
         line.setAddressStatus(src.getAddressStatus());
         line.setAddressNote(src.getAddressNote());
         return line;
