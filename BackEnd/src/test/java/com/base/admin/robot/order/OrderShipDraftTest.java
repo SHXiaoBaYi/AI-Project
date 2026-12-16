@@ -86,13 +86,15 @@ class OrderShipDraftTest {
                 积分到：王五13700000000
                 营业员：小雪
                 """;
-        OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        assertFalse(asked.ready());
+        String ask = OrderShipDraftService.askText(asked.missing());
+        assertTrue(ask.contains("区/县"), ask);
+        OrderShipDraftService.Result done = service.accept(asked.draft(), "西湖区", null, true);
         assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
-        assertFalse(OrderShipDraftService.askText(done.missing()).contains("区/县"));
         OrderLine line = done.draft().getBatch().getLines().get(0);
-        assertTrue(line.getFullAddress().contains("杭州"), line.getFullAddress());
-        assertTrue(line.getDisplayInfoRemark().contains("区/县"), line.getDisplayInfoRemark());
-        assertFalse(workbookText(done.excel()).contains("信息备注"));
+        assertTrue(line.getFullAddress().contains("杭州市西湖区"), line.getFullAddress());
+        assertTrue(line.getFullAddress().contains("文三路100号"), line.getFullAddress());
     }
 
     @Test
@@ -541,6 +543,28 @@ class OrderShipDraftTest {
     }
 
     @Test
+    void rosterScreenshotIsBigCustomerNotRetailCopy() throws Exception {
+        String shot = """
+                文件名：screenshot.png
+                张雯	18875138108	重庆市九龙坡区长大路一号10栋	乳羔羊全羊	1
+                王老师	13618263960	重庆市九龙坡区滩子口广厦城蜜宫9栋	乳羔羊全羊	1
+                汪女士	18623562890	重庆市渝中区上清寺鑫隆达大厦B座22-1	乳羔羊全羊	1
+                张学秋	17830010732	重庆市渝北区人和街道和睦北路2号加新沁园	乳羔羊精品	1
+                """;
+        OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), shot, null, false);
+        assertFalse(asked.ready());
+        assertFalse(service.readyRetailOrder(asked.draft(), shot, null, false));
+        String ask = OrderShipDraftService.askText(asked.missing());
+        assertTrue(ask.contains("发货人"), ask);
+        assertFalse(ask.contains("产品和地址已齐"), ask);
+        assertEquals(4, asked.draft().getBatch().getLines().size());
+        assertEquals("张雯", asked.draft().getBatch().getLines().get(0).getReceiverName());
+        assertEquals("乳羔羊全羊", asked.draft().getBatch().getLines().get(0).getProductName());
+        assertEquals("乳羔羊精品", asked.draft().getBatch().getLines().get(3).getProductName());
+        assertTrue(asked.draft().getBatch().getLines().get(2).getRawAddress().contains("上清寺"));
+    }
+
+    @Test
     void senderPhoneFromReplyIsWrittenInsteadOfDefaultHotline() throws Exception {
         String list = """
                 文件名：订羊.docx
@@ -736,6 +760,7 @@ class OrderShipDraftTest {
         assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
         assertTrue(asking.readyRetailOrder(done.draft(), "营业员 颖儿", null, true));
         assertTrue(done.copyText().contains("乳羔羊全羊 2件"), done.copyText());
+        assertTrue(done.copyText().contains("浙江省杭州市西湖区星洲花园圣陶沙韵33号"), done.copyText());
         assertTrue(done.copyText().contains("俞老师"), done.copyText());
         assertTrue(done.copyText().contains("16:40:11"), done.copyText());
         assertTrue(done.copyText().contains("颖儿"), done.copyText());

@@ -503,7 +503,7 @@ public class OrderAddressEngine {
         }
         String before = raw.substring(0, index);
         String rest = raw.substring(index + cityKey.length());
-        if (cityKey.endsWith("市") || cityKey.endsWith("州") || cityKey.endsWith("地区") || cityKey.endsWith("盟")) {
+        if (cityKey.endsWith("市") || cityKey.endsWith("自治州") || cityKey.endsWith("地区") || cityKey.endsWith("盟")) {
             parsed.city = cityKey;
         } else if (rest.startsWith("市")) {
             parsed.city = cityKey + "市";
@@ -589,6 +589,7 @@ public class OrderAddressEngine {
     private static Map<String, String> buildLandmarkToDistrict() {
         Map<String, String> m = new LinkedHashMap<>();
         m.put("南昌市|紫金城", "东湖区");
+        m.put("杭州市|星洲花园", "西湖区");
         m.put("上海市|拱极路", "浦东新区");
         m.put("襄阳市|东津世纪城", "东津新区");
         m.put("襄阳市|东津新区", "东津新区");

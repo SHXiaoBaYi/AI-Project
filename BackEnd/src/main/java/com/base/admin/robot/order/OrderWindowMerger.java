@@ -49,10 +49,47 @@ public final class OrderWindowMerger {
         if (!verb) {
             return false;
         }
-        return t.contains("地址") || t.contains("电话") || t.contains("手机") || t.contains("产品")
-                || t.contains("商品") || t.contains("数量") || t.contains("收件人") || t.contains("备注")
-                || t.contains("之前") || t.contains("刚才") || t.contains("引用")
+        boolean named = t.contains("改单") || t.contains("改一下") || t.contains("改这一") || t.contains("改那");
+        return named
+                || t.contains("地址") || t.contains("电话") || t.contains("手机") || t.contains("产品")
+                || t.contains("商品") || t.contains("数量") || t.contains("收件人") || t.contains("收货人")
+                || t.contains("备注") || t.contains("之前") || t.contains("刚才") || t.contains("引用")
+                || t.contains("这一单") || t.contains("这笔") || t.contains("那一单") || t.contains("件")
                 || MOBILE.matcher(t).find();
+    }
+
+    /** 下单群 @ 后说明要取消哪一笔。单独一个「取消」是发货单草稿作废，不是取消已收录订单。 */
+    public static boolean isCancelMessage(String text) {
+        if (!StringUtils.hasText(text) || !hasCancelCommand(text)) {
+            return false;
+        }
+        String body = text.trim();
+        if (isCompleteOrder(body)) {
+            return hasCancelCommand(body);
+        }
+        return true;
+    }
+
+    private static boolean isCompleteOrder(String body) {
+        return body.contains("发件人") && (body.contains("收件人") || body.contains("收货人")) && body.contains("地址")
+                && (body.contains("产品") || body.contains("件"));
+    }
+
+    private static boolean hasCancelCommand(String text) {
+        String t = text == null ? "" : text.trim();
+        if (t.contains("取消订单") || t.contains("作废订单") || t.contains("订单作废")
+                || t.contains("取消这一单") || t.contains("取消这笔") || t.contains("取消该单")
+                || t.contains("取消此单") || t.contains("这单取消") || t.contains("这笔取消")
+                || t.contains("这单不要") || t.contains("这笔不要") || t.contains("不要这一单")
+                || t.contains("不要这笔") || t.contains("那单取消") || t.contains("那一单取消")
+                || t.contains("那笔取消")) {
+            return true;
+        }
+        return t.matches("(?s).*取消[^\\n]{0,30}(订单|这一单|这笔|那一单|那笔|这单|该单|此单).*")
+                || t.matches("(?s).*(订单|这一单|这笔|那一单|这单|该单)[^\\n]{0,8}取消.*")
+                || t.matches("(?s).*作废[^\\n]{0,16}(订单|这一单|这笔).*")
+                || t.matches("(?s).*取消[^\\n]{0,16}(收件人|收货人).*")
+                || t.matches("(?s).*(收件人|收货人)[^\\n]{0,40}取消.*");
     }
 
     public static boolean isCorrectionMessage(String text) {
@@ -69,8 +106,9 @@ public final class OrderWindowMerger {
     }
 
     private static boolean containsQuotedOrder(String text) {
-        return text.contains("收件人") && text.contains("地址")
-                && (text.contains("改成") || text.contains("改为") || text.contains("换成") || text.contains("修改"));
+        return (text.contains("收件人") || text.contains("收货人")) && text.contains("地址")
+                && (text.contains("改成") || text.contains("改为") || text.contains("换成")
+                || text.contains("修改") || text.contains("改单") || text.contains("改一下"));
     }
 
     public static OrderBatch merge(List<String> texts, Function<String, OrderBatch> parser) {
@@ -87,6 +125,10 @@ public final class OrderWindowMerger {
             String body = text.trim();
             if (body.startsWith(OrderCorrectionAiAssist.MARK)) {
                 applyInstruction(current, body.substring(OrderCorrectionAiAssist.MARK.length()), lastOrderIds);
+                continue;
+            }
+            if (isCancelMessage(body)) {
+                applyCancel(current, body, lastOrderIds);
                 continue;
             }
             if (isCorrectionMessage(body)) {
@@ -406,6 +448,33 @@ public final class OrderWindowMerger {
             }
         }
         return ids;
+    }
+
+    private static List<String> applyCancel(List<OrderLine> current, String text, List<String> lastOrderIds) {
+        List<String> changed = new ArrayList<>();
+        if (current == null || current.isEmpty()) {
+            return changed;
+        }
+        List<OrderLine> targets = new ArrayList<>(findTargets(current, text, lastOrderIds));
+        List<OrderLine> named = new ArrayList<>();
+        for (OrderLine line : targets) {
+            if (StringUtils.hasText(line.getProductName()) && text.contains(line.getProductName())) {
+                named.add(line);
+            }
+        }
+        if (!named.isEmpty()) {
+            targets = named;
+        }
+        if (targets.isEmpty()) {
+            return changed;
+        }
+        current.removeAll(targets);
+        for (OrderLine line : targets) {
+            String who = StringUtils.hasText(line.getReceiverName()) ? line.getReceiverName().trim() : "该收件人";
+            String product = StringUtils.hasText(line.getProductName()) ? line.getProductName().trim() : "";
+            changed.add("已取消" + who + (product.isEmpty() ? "" : "的" + product));
+        }
+        return changed;
     }
 
     private static List<String> applyCorrection(List<OrderLine> current, String text, List<String> lastOrderIds) {

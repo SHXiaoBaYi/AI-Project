@@ -110,6 +110,7 @@ public class OrderShipDraftService {
                 mergeFill(next, incoming);
                 applyLoose(next, text);
                 supplementReceiverAddress(next, text);
+                applyDistrictReply(next, text);
             }
             if (followUp) {
                 addNotes(draft.getManualNotes(), diffNotes(before, next));
@@ -120,6 +121,7 @@ public class OrderShipDraftService {
         }
         String corpus = draft.getCorpus() == null ? "" : draft.getCorpus();
         if (!draft.isSpreadsheetBacked() && !draft.isLabeledOrder()
+                && !manyReceivers(next)
                 && (textParser.looksLikeOrderText(text) || textParser.looksLikeOrderText(corpus))) {
             draft.setLabeledOrder(true);
         }
@@ -130,6 +132,9 @@ public class OrderShipDraftService {
         if (missing.isEmpty()) {
             finish(next, draft.getManualNotes(), true);
             missing = missingFor(draft, next, spreadsheet);
+            if (missing.isEmpty() && draft.isLabeledOrder() && !draft.isSpreadsheetBacked()) {
+                missing.addAll(unfinishedAddress(next));
+            }
         }
         if (!missing.isEmpty()) {
             return new Result(draft, missing, null, null, OrderImportService.formatCopyText(next));
@@ -225,6 +230,9 @@ public class OrderShipDraftService {
         if (item.endsWith("的电话")) {
             return "收货人电话";
         }
+        if (item.contains("还没补到区")) {
+            return "收货地址的区/县";
+        }
         if (item.endsWith("的地址")) {
             return "收货人地址";
         }
@@ -246,7 +254,9 @@ public class OrderShipDraftService {
         if (receiver) {
             parts.add("收货人 李四 13900000000");
         }
-        if (missing.stream().anyMatch(item -> item.contains("地址"))) {
+        if (missing.stream().anyMatch(item -> item.contains("还没补到区"))) {
+            parts.add("西湖区");
+        } else if (missing.stream().anyMatch(item -> item.contains("地址"))) {
             parts.add("地址 浙江省杭州市西湖区文三路100号");
         }
         if (missing.stream().anyMatch(item -> item.contains("具体是哪种商品") || item.contains("请发具体商品名称"))) {
@@ -289,7 +299,31 @@ public class OrderShipDraftService {
         return body + "\n\n产品和地址已齐，可直接复制以上内容到下单群。并@小灵通";
     }
 
+    /** 同一张名单里已经有多名收货人，是大客户批量，不是散客。 */
+    private static boolean manyReceivers(OrderBatch batch) {
+        if (batch == null || batch.getLines() == null) {
+            return false;
+        }
+        java.util.Set<String> mobiles = new java.util.LinkedHashSet<>();
+        for (OrderLine line : batch.getLines()) {
+            if (line != null && StringUtils.hasText(line.getReceiverMobile())) {
+                mobiles.add(line.getReceiverMobile().trim());
+            }
+        }
+        return mobiles.size() >= 3;
+    }
+
     OrderBatch recognize(String raw, byte[] spreadsheet) {
+        if (spreadsheet == null || spreadsheet.length == 0) {
+            OrderBatch roster = OrderRosterParser.parse(raw);
+            if (roster.getLines().size() >= 2) {
+                if (!mentionsMember(raw)) {
+                    roster.setMemberName("");
+                    roster.setMemberMobile("");
+                }
+                return roster;
+            }
+        }
         if (textParser.looksLikeOrderText(raw) && (spreadsheet == null || spreadsheet.length == 0)) {
             OrderBatch labeled = textParser.parse(raw);
             if (!labeled.getLines().isEmpty()) {
@@ -768,6 +802,69 @@ public class OrderShipDraftService {
         for (String line : unlabeled) {
             applyUnlabeled(batch, line);
         }
+    }
+
+    /** 散客正文省、市、区有一项还空着时，不能回「地址已齐」。 */
+    private static List<String> unfinishedAddress(OrderBatch batch) {
+        List<String> holes = new ArrayList<>();
+        if (batch == null || batch.getLines() == null) {
+            return holes;
+        }
+        for (OrderLine line : batch.getLines()) {
+            if (line == null) {
+                continue;
+            }
+            if (StringUtils.hasText(line.getProvince()) && StringUtils.hasText(line.getCity())
+                    && StringUtils.hasText(line.getDistrict())) {
+                continue;
+            }
+            String who = StringUtils.hasText(line.getReceiverName()) ? line.getReceiverName().trim() : "收货人";
+            String item = who + "的地址还没补到区/县";
+            if (!holes.contains(item)) {
+                holes.add(item);
+            }
+        }
+        return holes;
+    }
+
+    /** 追问时只回了区/县名，补进已有地址，不把整段地址换成这两个字。 */
+    private static void applyDistrictReply(OrderBatch batch, String text) {
+        if (batch == null || batch.getLines() == null || !StringUtils.hasText(text)) {
+            return;
+        }
+        String district = text.trim().replaceAll("\\s+", "");
+        if (!district.matches("[\\u4e00-\\u9fa5]{2,8}(?:区|县)")) {
+            return;
+        }
+        for (OrderLine line : batch.getLines()) {
+            if (line == null || StringUtils.hasText(line.getDistrict()) || !StringUtils.hasText(line.getRawAddress())) {
+                continue;
+            }
+            String raw = line.getRawAddress().trim();
+            if (raw.contains(district)) {
+                continue;
+            }
+            line.setRawAddress(insertDistrict(raw, district));
+            line.setFullAddress("");
+            line.setDistrict("");
+            line.setAddressStatus(OrderAddressStatus.OK);
+            line.setAddressNote("");
+        }
+    }
+
+    private static String insertDistrict(String raw, String district) {
+        int city = raw.indexOf("市");
+        if (city <= 0 || city > 15) {
+            city = -1;
+        }
+        if (city >= 0) {
+            return raw.substring(0, city + 1) + district + raw.substring(city + 1);
+        }
+        int stem = raw.indexOf("杭州");
+        if (stem >= 0) {
+            return raw.substring(0, stem + 2) + district + raw.substring(stem + 2);
+        }
+        return district + raw;
     }
 
     /** 追问期间业务补了某位收货人的门牌，写回该行地址。 */

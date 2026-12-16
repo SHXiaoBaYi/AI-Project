@@ -42,7 +42,19 @@ public class OrderFileContentParser {
     }
 
     public List<String> parseRecognizedText(String text) {
-        return normalizeTexts(text);
+        List<String> table = parseTranscribedShipTable(text);
+        if (!table.isEmpty()) {
+            return table;
+        }
+        List<String> labeled = normalizeTexts(text);
+        if (!labeled.isEmpty()) {
+            return labeled;
+        }
+        if (StringUtils.hasText(text) && text.contains("收件人") && text.contains("地址")
+                && (text.contains("产品") || text.contains("件"))) {
+            return List.of(text.trim());
+        }
+        return List.of();
     }
 
     public static boolean looksLikeImage(String fileName, byte[] bytes) {
@@ -361,6 +373,159 @@ public class OrderFileContentParser {
             }
         }
         return sb.toString();
+    }
+
+    /**
+     * 视觉模型把发货单全图转成表格时，按表头把每一行货品收成标准订单。
+     * 报单、审单、生成 ERP 都读这些标准订单。
+     */
+    private List<String> parseTranscribedShipTable(String text) {
+        if (!StringUtils.hasText(text)) {
+            return List.of();
+        }
+        String[] lines = text.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        int headerAt = -1;
+        String[] header = null;
+        for (int i = 0; i < lines.length; i++) {
+            String[] cells = splitTableRow(lines[i]);
+            String joined = String.join("", cells);
+            if (joined.contains("收件人") && joined.contains("地址") && (joined.contains("产品") || joined.contains("商品"))) {
+                headerAt = i;
+                header = cells;
+                break;
+            }
+        }
+        if (headerAt < 0 || header == null) {
+            return List.of();
+        }
+        int sender = -1;
+        int senderMobile = -1;
+        int receiver = -1;
+        int receiverMobile = -1;
+        int address = -1;
+        int product = -1;
+        int quantity = -1;
+        for (int i = 0; i < header.length; i++) {
+            String v = header[i] == null ? "" : header[i].replace(" ", "");
+            if (v.contains("发件人") || v.contains("发货人") || v.contains("寄件人")) {
+                sender = i;
+            } else if (v.contains("收件人") || v.contains("收货人")) {
+                receiver = i;
+            } else if (v.contains("地址")) {
+                address = i;
+            } else if (v.contains("产品") || v.contains("商品") || v.contains("品名")) {
+                product = i;
+            } else if (v.contains("数量")) {
+                quantity = i;
+            } else if (v.contains("电话") || v.contains("手机")) {
+                if (receiver >= 0 && receiverMobile < 0) {
+                    receiverMobile = i;
+                } else if (senderMobile < 0) {
+                    senderMobile = i;
+                }
+            }
+        }
+        OrderBatch batch = new OrderBatch();
+        String salesperson = "";
+        for (int r = headerAt + 1; r < lines.length; r++) {
+            String raw = lines[r] == null ? "" : lines[r].trim();
+            if (!StringUtils.hasText(raw)) {
+                continue;
+            }
+            if (raw.startsWith("营业员") || raw.startsWith("销售员")) {
+                salesperson = raw.replaceFirst("^(营业员|销售员)\\s*[:：]?\\s*", "").trim();
+                continue;
+            }
+            if (raw.startsWith("积分")) {
+                String[] nm = OrderAddressEngine.splitNameMobile(raw.replaceFirst("^积分到?\\s*[:：]?\\s*", ""));
+                if (StringUtils.hasText(nm[0])) {
+                    batch.setMemberName(nm[0]);
+                }
+                if (StringUtils.hasText(nm[1])) {
+                    batch.setMemberMobile(nm[1]);
+                }
+                continue;
+            }
+            if (raw.startsWith("款已付") || raw.startsWith("款扣")) {
+                batch.setPayTime(raw.replaceFirst("^款(已付|扣\\S*)\\s*[:：]?\\s*", "").trim());
+                continue;
+            }
+            if (raw.startsWith("合计") || raw.startsWith("总件") || raw.startsWith("备注") || raw.startsWith("付款")) {
+                continue;
+            }
+            String[] cells = splitTableRow(raw);
+            if (cells.length < 2) {
+                continue;
+            }
+            OrderLine line = new OrderLine();
+            line.setSenderName(tableCell(cells, sender));
+            line.setSenderMobile(tableCell(cells, senderMobile));
+            line.setReceiverName(tableCell(cells, receiver));
+            line.setReceiverMobile(tableCell(cells, receiverMobile));
+            line.setRawAddress(tableCell(cells, address));
+            line.setProductName(tableCell(cells, product));
+            String qtyText = tableCell(cells, quantity);
+            if (!StringUtils.hasText(line.getReceiverMobile())) {
+                String[] nm = OrderAddressEngine.splitNameMobile(line.getReceiverName());
+                if (StringUtils.hasText(nm[1])) {
+                    line.setReceiverName(nm[0]);
+                    line.setReceiverMobile(nm[1]);
+                }
+            }
+            if (!StringUtils.hasText(line.getSenderMobile())) {
+                String[] nm = OrderAddressEngine.splitNameMobile(line.getSenderName());
+                if (StringUtils.hasText(nm[1])) {
+                    line.setSenderName(nm[0]);
+                    line.setSenderMobile(nm[1]);
+                }
+            }
+            if (!StringUtils.hasText(line.getProductName()) || !StringUtils.hasText(line.getRawAddress())) {
+                continue;
+            }
+            line.setQuantity(StringUtils.hasText(qtyText) ? decimal(qtyText) : BigDecimal.ONE);
+            line.setQuantityStated(StringUtils.hasText(qtyText));
+            if (!StringUtils.hasText(line.getSenderName()) && !batch.getLines().isEmpty()) {
+                OrderLine prev = batch.getLines().get(batch.getLines().size() - 1);
+                line.setSenderName(prev.getSenderName());
+                line.setSenderMobile(prev.getSenderMobile());
+            }
+            batch.getLines().add(line);
+        }
+        if (StringUtils.hasText(salesperson)) {
+            batch.setSalesperson(salesperson);
+        }
+        return batch.getLines().isEmpty() ? List.of() : batchToTexts(batch);
+    }
+
+    private static String[] splitTableRow(String line) {
+        if (!StringUtils.hasText(line)) {
+            return new String[0];
+        }
+        String text = line.trim();
+        if (text.contains("\t")) {
+            return text.split("\t", -1);
+        }
+        if (text.contains("|")) {
+            String[] cells = text.split("\\|", -1);
+            List<String> kept = new ArrayList<>();
+            for (String cell : cells) {
+                if (StringUtils.hasText(cell)) {
+                    kept.add(cell.trim());
+                }
+            }
+            return kept.toArray(String[]::new);
+        }
+        if (text.matches(".*\\s{2,}.*")) {
+            return text.split("\\s{2,}", -1);
+        }
+        return new String[]{text};
+    }
+
+    private static String tableCell(String[] cells, int idx) {
+        if (cells == null || idx < 0 || idx >= cells.length || cells[idx] == null) {
+            return "";
+        }
+        return cells[idx].trim();
     }
 
     private List<String> normalizeTexts(String text) {

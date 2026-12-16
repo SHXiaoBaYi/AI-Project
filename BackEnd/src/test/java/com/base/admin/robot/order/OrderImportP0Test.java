@@ -1170,6 +1170,47 @@ class OrderImportP0Test {
     }
 
     @Test
+    void shipSheetScreenshotKeepsEveryRowForReportReviewAndErp() {
+        OrderFileContentParser parser = new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser());
+        String labeled = """
+                发件人：刘闯13289325555
+                收件人：俞老师15355445609
+                地址：浙江省杭州市西湖区星洲花园33号
+                产品：
+                乳羔羊全羊 2件
+
+                发件人：刘闯13289325555
+                收件人：周政15074015576
+                地址：湖南省岳阳市临湘市云湖水岸3栋1502
+                产品：
+                草膘牛精选 1件
+                营业员：颖儿
+                """;
+        List<String> texts = parser.parseRecognizedText(labeled);
+        OrderBatch merged = OrderWindowMerger.merge(texts, new OrderTextParser()::parse);
+        assertTrue(merged.getLines().stream().anyMatch(line ->
+                "俞老师".equals(line.getReceiverName()) && "乳羔羊全羊".equals(line.getProductName())
+                        && new BigDecimal("2").compareTo(line.getQuantity()) == 0));
+        assertTrue(merged.getLines().stream().anyMatch(line ->
+                "周政".equals(line.getReceiverName()) && "草膘牛精选".equals(line.getProductName())));
+
+        String table = """
+                序号\t发件人\t电话\t收件人\t电话\t邮寄地址\t产品名称\t数量
+                1\t刘闯\t13289325555\t俞老师\t15355445609\t浙江省杭州市西湖区星洲花园33号\t乳羔羊全羊\t2
+                2\t刘闯\t13289325555\t周政\t15074015576\t湖南省岳阳市临湘市云湖水岸3栋1502\t新疆胡杨鸽\t3
+                营业员：颖儿
+                """;
+        List<String> fromTable = parser.parseRecognizedText(table);
+        assertTrue(fromTable.stream().anyMatch(text -> text.contains("营业员：颖儿")));
+        OrderBatch fromGrid = OrderWindowMerger.merge(fromTable, new OrderTextParser()::parse);
+        assertTrue(fromGrid.getLines().stream().anyMatch(line ->
+                "乳羔羊全羊".equals(line.getProductName()) && new BigDecimal("2").compareTo(line.getQuantity()) == 0));
+        assertTrue(fromGrid.getLines().stream().anyMatch(line ->
+                "新疆胡杨鸽".equals(line.getProductName()) && new BigDecimal("3").compareTo(line.getQuantity()) == 0));
+        assertEquals("颖儿", fromGrid.getSalesperson());
+    }
+
+    @Test
     void reportUsesCurrentDebaoGoodsName() {
         OrderLine line = new OrderLine();
         line.setProductName("乳羔羊全羊");
