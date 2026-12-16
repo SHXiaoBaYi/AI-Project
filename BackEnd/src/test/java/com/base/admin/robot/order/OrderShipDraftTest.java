@@ -13,6 +13,8 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -403,6 +405,130 @@ class OrderShipDraftTest {
         assertFalse(OrderShipDraftService.askText(done.missing()).contains("具体是哪种商品"));
     }
 
+    @Test
+    void fiveBigCustomerFilesAskOnlySharedFieldsThenFinish() throws Exception {
+        Path dir = Path.of("..", "7db", "发货单测试");
+        if (!Files.isDirectory(dir)) {
+            dir = Path.of("7db", "发货单测试");
+        }
+        OrderFileContentParser parser = new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser());
+        String fill = "发货人 王利 17276734003 积分到 王利 17276734003 营业员 小雪";
+        String memberSales = "积分到 王利冕 17276734003 营业员 小雪";
+
+        assertBigCustomer(parser, dir.resolve("春节订羊.docx"), false, "刘加昌", "13306334244", "羊肉", null, fill);
+        assertBigCustomer(parser, dir.resolve("牛羊肉-2025年春节客户礼品快递清单20260204-V1(1).xlsx"), true,
+                "杨广东", "18698747558", "牛羊肉", null, memberSales);
+        assertBigCustomer(parser, dir.resolve("羊肉邮寄地址20260202.xls"), true,
+                "吴航", "18673355027", "羊肉", 2, fill);
+        assertBigCustomer(parser, dir.resolve("项目(33)(1).xls"), true,
+                "李爱秋", "13973578181", "", null, fill + " 全羊 1件");
+        assertBigCustomer(parser, dir.resolve("项目(33)(1).xls"), true,
+                "王璞", "13886603222", "", null, fill + " 全羊 1件");
+    }
+
+    @Test
+    void photoTableKeepsEachProductAndQuantity() throws Exception {
+        String table = """
+                湖北省襄阳市襄州区民发世界城三期学院派潘雪梅13871661923 羊肉 鸽子 单独
+                湖北省襄阳市樊城区民发天地15号楼秦清松13406270059 鸽子2盒 送 2
+                新疆乌鲁木齐市天山区红十月西二区1单元戴江宁13387210856 鸽子1盒 送 1
+                陕西省汉中市城固县世家景城赵13969917862 羊肉 单独
+                """;
+        OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), table, null, false);
+        List<OrderLine> lines = asked.draft().getBatch().getLines();
+        OrderLine lamb = lines.stream().filter(line -> "潘雪梅".equals(line.getReceiverName()) && "羊肉".equals(line.getProductName())).findFirst().orElseThrow();
+        OrderLine pigeon = lines.stream().filter(line -> "潘雪梅".equals(line.getReceiverName()) && "鸽子".equals(line.getProductName())).findFirst().orElseThrow();
+        assertEquals(0, lamb.getQuantity().compareTo(java.math.BigDecimal.ONE));
+        assertEquals(0, pigeon.getQuantity().compareTo(java.math.BigDecimal.ONE));
+        OrderLine gift = lines.stream().filter(line -> "秦清松".equals(line.getReceiverName())).findFirst().orElseThrow();
+        assertEquals("鸽子", gift.getProductName());
+        assertEquals(0, gift.getQuantity().compareTo(new java.math.BigDecimal("2")));
+        assertEquals("送", gift.getRemark());
+        OrderLine one = lines.stream().filter(line -> "戴江宁".equals(line.getReceiverName())).findFirst().orElseThrow();
+        assertEquals("鸽子", one.getProductName());
+        assertEquals(0, one.getQuantity().compareTo(java.math.BigDecimal.ONE));
+        OrderLine zhao = lines.stream().filter(line -> "赵".equals(line.getReceiverName())).findFirst().orElseThrow();
+        assertEquals("13969917862", zhao.getReceiverMobile());
+        assertEquals("羊肉", zhao.getProductName());
+        String ask = OrderShipDraftService.askText(asked.missing());
+        assertFalse(ask.contains("收货人"), ask);
+        assertFalse(ask.contains("商品名称"), ask);
+    }
+
+    @Test
+    void sharedLambNameDoesNotBlockBigCustomerWhenCatalogHasManySheep() throws Exception {
+        List<DebaoPopClient.SysGoods> catalog = List.of(
+                new DebaoPopClient.SysGoods(1L, "D1", "熏羊羔羊肉胴体", "熏羊", "", null),
+                new DebaoPopClient.SysGoods(2L, "D2", "葱爆羊肉-快手菜", "葱爆", "", null),
+                new DebaoPopClient.SysGoods(3L, "LAMB", "冰碴驹俐全羊", "冰碴全羊", "", null)
+        );
+        OrderShipDraftService asking = new OrderShipDraftService(
+                new OrderTextAiAssist(null, new ObjectMapper()),
+                new OrderTextParser(),
+                new OrderAddressEngine(),
+                new OrderExcelWriter(),
+                new OrderShipCompletedImageRenderer(),
+                new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser()),
+                new CatalogGoods(catalog));
+        String list = """
+                文件名：订羊.docx
+                1、浙江省宁波市鄞州区钟公庙街道美邸园小区1-2006
+                莫磊13900000001 1只
+                2、浙江省杭州市西湖区文三路100号
+                吴航13900000002 2只
+                """;
+        OrderShipDraftService.Result asked = asking.accept(new OrderShipDraftService.Draft(), list, null, false);
+        String ask = OrderShipDraftService.askText(asked.missing());
+        assertFalse(ask.contains("具体是哪种商品"), ask);
+        assertFalse(ask.contains("收货人"), ask);
+        assertEquals("羊肉", asked.draft().getBatch().getLines().get(0).getProductName());
+        OrderShipDraftService.Result done = asking.accept(asked.draft(),
+                "发货人 王利 17200000000 积分到 王利 17200000000 营业员 小雪", null, true);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        assertEquals("羊肉", done.draft().getBatch().getLines().get(0).getProductName());
+        assertEquals("羊肉", done.draft().getBatch().getLines().get(1).getProductName());
+        assertEquals("小雪", done.draft().getBatch().getSalesperson());
+    }
+
+    private void assertBigCustomer(OrderFileContentParser parser, Path file, boolean sheet,
+                                   String receiver, String phone, String product, Integer qty, String fill) throws Exception {
+        assertTrue(Files.exists(file), file.toString());
+        byte[] bytes = Files.readAllBytes(file);
+        String text = "文件名：" + file.getFileName() + "\n"
+                + (sheet ? "" : parser.extractPlain(file.getFileName().toString(), bytes));
+        OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), text,
+                sheet ? bytes : null, false);
+        String ask = OrderShipDraftService.askText(asked.missing());
+        List<OrderLine> lines = asked.draft().getBatch().getLines();
+        assertFalse(lines.isEmpty(), file.getFileName() + " " + ask);
+        OrderLine hit = lines.stream()
+                .filter(line -> receiver.equals(line.getReceiverName()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError(file.getFileName() + " 没有 " + receiver + " " + ask));
+        assertEquals(phone, hit.getReceiverMobile(), file.getFileName().toString());
+        if (!product.isEmpty()) {
+            assertEquals(product, hit.getProductName(), file.getFileName().toString());
+        }
+        if (qty != null) {
+            assertEquals(0, hit.getQuantity().compareTo(new java.math.BigDecimal(qty)), file.getFileName().toString());
+        }
+        assertFalse(ask.contains("具体是哪种商品"), ask);
+        assertFalse(ask.contains("收货人"), ask);
+        String senderName = lines.get(0).getSenderName() == null ? "" : lines.get(0).getSenderName();
+        String senderPhone = lines.get(0).getSenderMobile() == null ? "" : lines.get(0).getSenderMobile();
+        boolean senderPresent = !senderName.isBlank() && senderPhone.length() >= 7;
+        if (!senderPresent) {
+            assertTrue(ask.contains("发货人"), ask);
+        }
+        assertTrue(ask.contains("会员积分到哪里"), ask);
+        assertTrue(ask.contains("营业员"), ask);
+        OrderShipDraftService.Result done = service.accept(asked.draft(), fill, null, true);
+        assertTrue(done.ready(), file.getFileName() + " " + OrderShipDraftService.askText(done.missing()));
+        String expectedSender = fill.contains("发货人") ? "王利" : senderName;
+        assertEquals(expectedSender, done.draft().getBatch().getLines().get(0).getSenderName());
+        assertEquals("小雪", done.draft().getBatch().getSalesperson());
+    }
+
     private static String workbookText(byte[] excel) throws Exception {
         DataFormatter fmt = new DataFormatter();
         StringBuilder sb = new StringBuilder();
@@ -471,7 +597,13 @@ class OrderShipDraftTest {
                     continue;
                 }
                 line.setGoodsCode("");
-                line.setGoodsMatchNote(OrderGoodsCodeService.confirmNote(name, hits));
+                if (needle.length() <= 1 && hits.size() > 1) {
+                    line.setGoodsMatchNote(OrderGoodsCodeService.confirmNote(name, hits));
+                } else if (hits.size() > 1) {
+                    line.setGoodsMatchNote("简称保留");
+                } else {
+                    line.setGoodsMatchNote(OrderGoodsCodeService.confirmNote(name, hits));
+                }
             }
         }
     }

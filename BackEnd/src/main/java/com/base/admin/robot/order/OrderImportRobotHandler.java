@@ -533,8 +533,7 @@ public class OrderImportRobotHandler {
         boolean trigger = isTriggerOnly(said);
         RobotSessionService.Session peeked = sessionService.peek("1", conversationId, staffId);
         boolean waiting = peeked != null
-                && RobotProductRules.STATE_WAIT_SHIP_DRAFT.equals(peeked.state())
-                && (peeked.expireAt() == null || peeked.expireAt().isAfter(LocalDateTime.now()));
+                && RobotProductRules.STATE_WAIT_SHIP_DRAFT.equals(peeked.state());
         boolean fileBacked = StringUtils.hasText(raw) || (spreadsheet != null && spreadsheet.length > 0);
         if (help) {
             return Optional.empty();
@@ -549,14 +548,20 @@ public class OrderImportRobotHandler {
         if (!waiting && trigger && !fileBacked) {
             return Optional.empty();
         }
+        if (!waiting && !fileBacked && !StringUtils.hasText(said) && StringUtils.hasText(fileError)) {
+            return Optional.of(fileError);
+        }
         if (!waiting && !fileBacked && (!StringUtils.hasText(said) || chitChat(said))) {
             return Optional.empty();
         }
         if (!waiting && !fileBacked && slotFillOnly(said)
                 && !shipDraftService.opensNewDraft(said, null)) {
-            return Optional.of("");
+            return Optional.of("上一张发货单不在了，请把订单再发一次。");
         }
-        RobotSessionService.Session session = sessionService.getOrCreate("1", conversationId, staffId);
+        RobotSessionService.Session session = waiting ? peeked : sessionService.getOrCreate("1", conversationId, staffId);
+        if (waiting) {
+            sessionService.touch(session.sessionKey());
+        }
         waiting = RobotProductRules.STATE_WAIT_SHIP_DRAFT.equals(session.state());
         OrderShipDraftService.Draft draft = waiting ? loadDraft(session) : new OrderShipDraftService.Draft();
         String incoming = combineShipRaw(raw, trigger ? "" : said);

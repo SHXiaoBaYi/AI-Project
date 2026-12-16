@@ -174,9 +174,9 @@ public class AiChatService {
      * 识别截图中的订单文字，按原文逐行返回，不补充图里没有的内容。
      */
     public String transcribeOrderImage(byte[] image, String mimeType) {
-        String prompt = "这是订单截图。请只输出图中看得见的文字，按原有分行和顺序照实列出。"
-                + "保留发件人、收件人、电话、地址、产品、数量、款已付、积分到、营业员等原文。"
-                + "不要解释，不要补充图中没有的姓名、电话、地址或商品。没有文字就输出空。";
+        String prompt = "这是订单截图。请只输出图中看得见的文字，不要解释，不要补充图中没有的内容。没有文字就输出空。"
+                + "如果是表格，一行一个收货人，写成：地址 姓名电话 商品 单独或送 数量。"
+                + "同一格里的多种商品写在同一行，用空格分开。不要把一列拆成多行。";
         return describeImage(image, mimeType, "tongyi", prompt, 8_000_000);
     }
 

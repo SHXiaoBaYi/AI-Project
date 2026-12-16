@@ -51,6 +51,8 @@ public class OrderAddressEngine {
     /** 少量高频地标快路径；主补全区县能力走 AI */
     private final Map<String, String> landmarkToDistrict = buildLandmarkToDistrict();
     private final OrderAddressAiAssist aiAssist;
+    /** 本轮是否允许问地址模型。追问阶段关掉，避免整表把回复卡住。 */
+    private boolean allowAddressAi = true;
 
     public OrderAddressEngine(ObjectProvider<OrderAddressAiAssist> aiAssistProvider) {
         this.aiAssist = aiAssistProvider == null ? null : aiAssistProvider.getIfAvailable();
@@ -220,10 +222,28 @@ public class OrderAddressEngine {
     }
 
     public void enrichAll(OrderBatch batch) {
+        enrichAll(batch, true);
+    }
+
+    /**
+     * @param allowAi 发货单还在追问发货人、会员、营业员时先用规则，避免整表地址把回复卡住。
+     *                 字段已经齐、准备出发货单时再批量问 AI。
+     */
+    public void enrichAll(OrderBatch batch, boolean allowAi) {
         if (batch == null || batch.getLines() == null) {
             return;
         }
-        if (aiAssist != null && aiAssist.available()) {
+        boolean previous = this.allowAddressAi;
+        this.allowAddressAi = allowAi;
+        try {
+            enrichAllNow(batch, allowAi);
+        } finally {
+            this.allowAddressAi = previous;
+        }
+    }
+
+    private void enrichAllNow(OrderBatch batch, boolean allowAi) {
+        if (allowAi && aiAssist != null && aiAssist.available()) {
             List<OrderAddressAiAssist.AdminRequest> requests = new ArrayList<>();
             for (OrderLine line : batch.getLines()) {
                 String raw = normalize(line.getRawAddress());
@@ -256,7 +276,7 @@ public class OrderAddressEngine {
 
     /** 缺省市区，或把县级市当成了地级市时，先问 AI。规则只补 AI 没给出的空位。 */
     private boolean applyAiAdmin(Parsed parsed, String raw, StringBuilder fixedNote) {
-        if (aiAssist == null || !aiAssist.available() || !needsAdminAi(parsed)) {
+        if (!allowAddressAi || aiAssist == null || !aiAssist.available() || !needsAdminAi(parsed)) {
             return false;
         }
         String detail = parsed.detail == null ? "" : parsed.detail.trim();

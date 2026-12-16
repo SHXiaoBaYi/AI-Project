@@ -112,9 +112,13 @@ public class OrderShipDraftService {
             }
         }
         shareBigCustomer(next, draft.getCorpus());
-        finish(next, draft.getManualNotes());
+        finish(next, draft.getManualNotes(), false);
         draft.setBatch(next);
         List<String> missing = missingOf(next);
+        if (missing.isEmpty()) {
+            finish(next, draft.getManualNotes(), true);
+            missing = missingOf(next);
+        }
         if (!missing.isEmpty()) {
             return new Result(draft, missing, null, null, OrderImportService.formatCopyText(next));
         }
@@ -262,11 +266,36 @@ public class OrderShipDraftService {
                 batch = loose;
             }
         }
+        if (StringUtils.hasText(raw) && looksLikePhotoTable(raw)) {
+            OrderBatch photo = OrderPhotoTableParser.parse(raw);
+            if (!photo.getLines().isEmpty()
+                    && (batch.getLines().isEmpty() || productCount(photo) > productCount(batch))) {
+                batch = photo;
+            }
+        }
         if (!mentionsMember(raw)) {
             batch.setMemberName("");
             batch.setMemberMobile("");
         }
         return batch;
+    }
+
+    /** 无表头截图表格才走这里，避免把「订羊」这类清单改成商品名「1只」。 */
+    private static boolean looksLikePhotoTable(String raw) {
+        return raw.contains("单独") || raw.contains("盒");
+    }
+
+    private static int productCount(OrderBatch batch) {
+        if (batch == null || batch.getLines() == null) {
+            return 0;
+        }
+        int n = 0;
+        for (OrderLine line : batch.getLines()) {
+            if (line != null && StringUtils.hasText(line.getProductName())) {
+                n++;
+            }
+        }
+        return n;
     }
 
     static List<String> missingOf(OrderBatch batch) {
@@ -342,7 +371,7 @@ public class OrderShipDraftService {
         return item != null && (item.contains("具体是哪种商品") || item.contains("请发具体商品名称"));
     }
 
-    private void finish(OrderBatch batch, List<String> manualNotes) {
+    private void finish(OrderBatch batch, List<String> manualNotes, boolean allowAddressAi) {
         if (batch.getLines() == null) {
             return;
         }
@@ -353,7 +382,7 @@ public class OrderShipDraftService {
             }
             priceBefore.put(line, line.getUnitPrice());
         }
-        addressEngine.enrichAll(batch);
+        addressEngine.enrichAll(batch, allowAddressAi);
         completeProductShorthand(batch);
         stampSalesperson(batch);
         List<String> sheetNotes = new ArrayList<>();
@@ -1003,7 +1032,7 @@ public class OrderShipDraftService {
         }
         List<OrderLine> vague = new ArrayList<>();
         for (OrderLine line : lines) {
-            if (OrderGoodsCodeService.normalize(line.getProductName()).length() <= 2) {
+            if (OrderGoodsCodeService.normalize(line.getProductName()).length() <= 1) {
                 vague.add(line);
             }
         }

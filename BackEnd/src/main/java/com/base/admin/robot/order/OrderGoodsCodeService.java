@@ -48,13 +48,17 @@ public class OrderGoodsCodeService {
     }
 
     /**
-     * 发货单单聊回复制文本时调用：匹配到唯一标准品名后，用主数据全称替换原文品名。
+     * 发货单单聊：全称对上就用主数据名称。对不上不叫 AI，直接把候选列出来追问，避免回复卡住。
      */
     public void enrichForShipCopy(OrderBatch batch) {
-        enrich(batch, true);
+        enrich(batch, true, false);
     }
 
     private void enrich(OrderBatch batch, boolean rewriteProductName) {
+        enrich(batch, rewriteProductName, true);
+    }
+
+    private void enrich(OrderBatch batch, boolean rewriteProductName, boolean allowAi) {
         if (batch == null || batch.getLines().isEmpty()) {
             return;
         }
@@ -109,6 +113,16 @@ public class OrderGoodsCodeService {
             }
             if (hits.size() == 1) {
                 pending.put(line, matchedGoods(hits.get(0), "已匹配"));
+                continue;
+            }
+            if (!allowAi) {
+                // 发货单不在这里等商品 AI。一个字的「羊」「牛」才追问；羊肉、牛羊肉是大客户整单共用的品名，先收下。
+                if (normalize(name).length() <= 1) {
+                    line.setGoodsMatchNote(confirmNote(name.trim(), hits));
+                    missing++;
+                } else {
+                    line.setGoodsMatchNote("简称保留");
+                }
                 continue;
             }
             if (normalize(name).length() <= 2) {
