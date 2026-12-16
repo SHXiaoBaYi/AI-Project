@@ -27,10 +27,10 @@ public class OrderAddressEngine {
             "^([\u4e00-\u9fa5]{2,12}?(?:市|自治州|地区|盟))");
     /** 非贪婪，并优先长后缀。小区、社区的「区」不是行政区。 */
     private static final Pattern DISTRICT = Pattern.compile(
-            "^([\\u4e00-\\u9fa5]{2,12}?(?:自治县|林区|新区|(?<![小社])区|县|市|旗))");
+            "^([\\u4e00-\\u9fa5]{2,12}?(?:自治县|林区|新区|(?<![小社校园])区|县|市|旗))");
     /** 详细地址需含可派送粒度 */
     private static final Pattern DETAIL_OK = Pattern.compile(
-            "[0-9０-９]+\\s*号|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|大厦|广场|花园|院|巷|道\\d|路\\d|镇[\u4e00-\u9fa5]{2,}");
+            "[0-9０-９]+\\s*号|[0-9０-９]+\\s*[-－]\\s*[0-9０-９]+|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|校区|山庄|园|大厦|广场|花园|院|巷|道\\d|路\\d|镇[\u4e00-\u9fa5]{2,}");
     private static final java.util.Set<String> PROVINCE_STEMS = java.util.Set.of(
             "北京", "天津", "上海", "重庆", "内蒙古", "黑龙江", "新疆", "广西", "宁夏", "西藏",
             "河北", "山西", "辽宁", "吉林", "江苏", "浙江", "安徽", "福建", "江西", "山东",
@@ -159,6 +159,18 @@ public class OrderAddressEngine {
             }
         }
         if (!StringUtils.hasText(p.district) && StringUtils.hasText(p.city) && StringUtils.hasText(detail)) {
+            Matcher shortDistrict = Pattern.compile("^([\\u4e00-\\u9fa5]{1,2})区").matcher(detail);
+            if (shortDistrict.find()) {
+                String expanded = OrderCountyCities.uniqueByShort(p.province, p.city, shortDistrict.group(1));
+                if (StringUtils.hasText(expanded)) {
+                    p.district = expanded;
+                    detail = detail.substring(shortDistrict.end());
+                    fixed = true;
+                    fixedNote.append("已按区县简称补全区/县「").append(expanded).append("」；");
+                }
+            }
+        }
+        if (!StringUtils.hasText(p.district) && StringUtils.hasText(p.city) && StringUtils.hasText(detail)) {
             String district = resolveDistrictByLandmark(p.city, detail);
             if (StringUtils.hasText(district)) {
                 p.district = district;
@@ -255,31 +267,50 @@ public class OrderAddressEngine {
         }
         OrderAddressAiAssist.AdminFill filled = fill.get();
         boolean changed = false;
+        boolean districtMissing = !StringUtils.hasText(parsed.district);
         boolean cityWrong = StringUtils.hasText(parsed.city) && !isKnownPrefecture(parsed.city);
         if (StringUtils.hasText(filled.province()) && !StringUtils.hasText(parsed.province)) {
             parsed.province = filled.province();
             changed = true;
             fixedNote.append("已补省份「").append(filled.province()).append("」；");
         }
-        if (StringUtils.hasText(filled.city())
-                && (!StringUtils.hasText(parsed.city) || cityWrong)
-                && !filled.city().equals(parsed.city)) {
-            if (cityWrong && !StringUtils.hasText(parsed.district)) {
-                parsed.district = parsed.city;
-            }
+        boolean takeCity = StringUtils.hasText(filled.city())
+                && !filled.city().equals(parsed.city)
+                && (!StringUtils.hasText(parsed.city) || cityWrong || districtMissing);
+        if (takeCity) {
             parsed.city = filled.city();
             changed = true;
             fixedNote.append("已补城市「").append(filled.city()).append("」；");
         }
         if (StringUtils.hasText(filled.district())
-                && (!StringUtils.hasText(parsed.district) || !filled.district().equals(parsed.district))) {
-            if (!StringUtils.hasText(parsed.district) || cityWrong) {
-                parsed.district = filled.district();
-                changed = true;
-                fixedNote.append("已补区/县「").append(filled.district()).append("」；");
-            }
+                && (districtMissing || cityWrong || !filled.district().equals(parsed.district))) {
+            parsed.district = filled.district();
+            changed = true;
+            fixedNote.append("已补区/县「").append(filled.district()).append("」；");
+        }
+        if (changed) {
+            parsed.detail = stripReplacedAdmin(parsed.detail, parsed.district);
         }
         return changed;
+    }
+
+    /** 去掉详细地址开头已被 AI 换成正式区县名的简称，例如「沙区」换成「沙依巴克区」后不再重复。 */
+    static String stripReplacedAdmin(String detail, String district) {
+        if (!StringUtils.hasText(detail) || !StringUtils.hasText(district)) {
+            return detail == null ? "" : detail;
+        }
+        String rest = detail.trim();
+        if (rest.startsWith(district)) {
+            return rest.substring(district.length());
+        }
+        if (district.endsWith("区") && rest.length() >= 2) {
+            int zone = rest.indexOf('区');
+            if (zone >= 1 && zone <= 2 && district.startsWith(rest.substring(0, zone))
+                    && district.length() > zone + 1) {
+                return rest.substring(zone + 1);
+            }
+        }
+        return rest;
     }
 
     static String normalize(String address) {
@@ -534,7 +565,8 @@ public class OrderAddressEngine {
     private static Map<String, String> buildCityToProvince() {
         Map<String, String> m = new LinkedHashMap<>();
         put(m, "新疆维吾尔自治区", "乌鲁木齐", "克拉玛依", "吐鲁番", "哈密", "昌吉", "博尔塔拉", "巴音郭楞",
-                "阿克苏", "克孜勒苏", "喀什", "和田", "伊犁", "塔城", "阿勒泰", "石河子");
+                "阿克苏", "克孜勒苏", "和田", "伊犁", "塔城", "阿勒泰", "石河子");
+        m.put("喀什地区", "新疆维吾尔自治区");
         put(m, "浙江省", "杭州", "宁波", "温州", "嘉兴", "湖州", "绍兴", "金华", "衢州", "舟山", "台州", "丽水");
         put(m, "江西省", "南昌", "景德镇", "萍乡", "九江", "新余", "鹰潭", "赣州", "吉安", "宜春", "抚州", "上饶");
         put(m, "山东省", "济南", "青岛", "淄博", "枣庄", "东营", "烟台", "潍坊", "济宁", "泰安", "威海",

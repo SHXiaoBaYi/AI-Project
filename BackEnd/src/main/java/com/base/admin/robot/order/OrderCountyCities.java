@@ -17,6 +17,8 @@ final class OrderCountyCities {
     static {
         fujian();
         zhejiang();
+        anhui();
+        jiangsu();
         xinjiang();
         hunan();
         hubei();
@@ -99,6 +101,14 @@ final class OrderCountyCities {
         put("浙江省", "丽水市", "莲都区", "青田县", "缙云县", "遂昌县", "松阳县", "云和县", "庆元县", "景宁畲族自治县", "龙泉市");
     }
 
+    private static void anhui() {
+        put("安徽省", "滁州市", "琅琊区", "南谯区", "来安县", "全椒县", "定远县", "凤阳县", "天长市", "明光市");
+    }
+
+    private static void jiangsu() {
+        put("江苏省", "扬州市", "广陵区", "邗江区", "江都区", "宝应县", "仪征市", "高邮市");
+    }
+
     private static void xinjiang() {
         put("新疆维吾尔自治区", "乌鲁木齐市", "天山区", "沙依巴克区", "新市区", "水磨沟区", "头屯河区", "达坂城区", "米东区", "乌鲁木齐县");
         put("新疆维吾尔自治区", "克拉玛依市", "独山子区", "克拉玛依区", "白碱滩区", "乌尔禾区");
@@ -109,7 +119,7 @@ final class OrderCountyCities {
         put("新疆维吾尔自治区", "巴音郭楞市", "库尔勒市", "轮台县", "尉犁县", "若羌县", "且末县", "焉耆回族自治县", "和静县", "和硕县", "博湖县");
         put("新疆维吾尔自治区", "阿克苏市", "阿克苏市", "温宿县", "库车市", "沙雅县", "新和县", "拜城县", "乌什县", "阿瓦提县", "柯坪县");
         put("新疆维吾尔自治区", "克孜勒苏市", "阿图什市", "阿克陶县", "阿合奇县", "乌恰县");
-        put("新疆维吾尔自治区", "喀什市", "喀什市", "疏附县", "疏勒县", "英吉沙县", "泽普县", "莎车县", "叶城县", "麦盖提县", "岳普湖县", "伽师县", "巴楚县", "塔什库尔干塔吉克自治县");
+        put("新疆维吾尔自治区", "喀什地区", "喀什市", "疏附县", "疏勒县", "英吉沙县", "泽普县", "莎车县", "叶城县", "麦盖提县", "岳普湖县", "伽师县", "巴楚县", "塔什库尔干塔吉克自治县");
         put("新疆维吾尔自治区", "和田市", "和田市", "和田县", "墨玉县", "皮山县", "洛浦县", "策勒县", "于田县", "民丰县");
         put("新疆维吾尔自治区", "伊犁市", "伊宁市", "奎屯市", "霍尔果斯市", "伊宁县", "察布查尔锡伯自治县", "霍城县", "巩留县", "新源县", "昭苏县", "特克斯县", "尼勒克县");
         put("新疆维吾尔自治区", "塔城市", "塔城市", "乌苏市", "额敏县", "沙湾市", "托里县", "裕民县", "和布克赛尔蒙古自治县");
@@ -218,6 +228,34 @@ final class OrderCountyCities {
             }
         }
         return bestCounty;
+    }
+
+    /** 区县简称在该地级市里只能对上一个正式区县时才返回，例如乌鲁木齐的「沙」只对上沙依巴克区。 */
+    static String uniqueByShort(String province, String city, String stem) {
+        if (!StringUtils.hasText(stem) || stem.length() > 2) {
+            return "";
+        }
+        String cityKey = normalize(city);
+        String only = "";
+        for (Map.Entry<String, String> e : BY_PROVINCE_COUNTY.entrySet()) {
+            int bar = e.getKey().indexOf('|');
+            String prov = e.getKey().substring(0, bar);
+            String county = e.getKey().substring(bar + 1);
+            if (StringUtils.hasText(province) && !prov.equals(province.trim())) {
+                continue;
+            }
+            if (StringUtils.hasText(cityKey) && !normalize(e.getValue()).equals(cityKey)) {
+                continue;
+            }
+            if (!county.startsWith(stem) || county.equals(stem)) {
+                continue;
+            }
+            if (StringUtils.hasText(only) && !only.equals(county)) {
+                return "";
+            }
+            only = county;
+        }
+        return only;
     }
 
     private static String stemOf(String county) {

@@ -142,6 +142,9 @@ public class OrderShipDraftService {
         if (item.contains("营业员") || item.contains("销售")) {
             return "营业员";
         }
+        if (item.contains("具体是哪种商品") || item.contains("请发具体商品名称")) {
+            return item;
+        }
         if (item.endsWith("的数量")) {
             return item;
         }
@@ -175,7 +178,9 @@ public class OrderShipDraftService {
         if (missing.stream().anyMatch(item -> item.contains("地址"))) {
             parts.add("地址 浙江省杭州市西湖区文三路100号");
         }
-        if (missing.stream().anyMatch(item -> item.contains("商品") || item.contains("数量"))) {
+        if (missing.stream().anyMatch(item -> item.contains("具体是哪种商品") || item.contains("请发具体商品名称"))) {
+            parts.add("冰碴驹俐全羊 1件");
+        } else if (missing.stream().anyMatch(item -> item.contains("商品") || item.contains("数量"))) {
             parts.add("全羊 1件");
         }
         if (missing.stream().anyMatch(item -> item.contains("营业员") || item.contains("销售"))) {
@@ -302,6 +307,8 @@ public class OrderShipDraftService {
                 }
                 if (!StringUtils.hasText(line.getProductName())) {
                     missing.add("商品名称");
+                } else if (needsProductConfirm(line)) {
+                    missing.add(productConfirmAsk(line));
                 } else if (!line.isQuantityStated()) {
                     missing.add(line.getProductName().trim() + "的数量");
                 } else if (line.getQuantity() == null || line.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
@@ -316,6 +323,20 @@ public class OrderShipDraftService {
             missing.add("营业员");
         }
         return new ArrayList<>(missing);
+    }
+
+    private static boolean needsProductConfirm(OrderLine line) {
+        String note = line.getGoodsMatchNote();
+        return note != null && note.startsWith("待确认：");
+    }
+
+    private static String productConfirmAsk(OrderLine line) {
+        String note = line.getGoodsMatchNote();
+        return note.substring("待确认：".length()).trim();
+    }
+
+    private static boolean isProductConfirm(String item) {
+        return item != null && (item.contains("具体是哪种商品") || item.contains("请发具体商品名称"));
     }
 
     private void finish(OrderBatch batch, List<String> manualNotes) {
@@ -757,6 +778,14 @@ public class OrderShipDraftService {
             setProduct(batch, text);
             return;
         }
+        boolean productAsk = gaps.stream().anyMatch(OrderShipDraftService::isProductConfirm);
+        if (productAsk && gaps.stream().allMatch(item -> isProductConfirm(item) || item.contains("数量"))
+                && !PHONE.matcher(text).find()
+                && !text.contains("省") && !text.contains("市") && !text.contains("区") && !text.contains("县")
+                && text.length() <= 40) {
+            setProduct(batch, text);
+            return;
+        }
         if (!PHONE.matcher(text).find() && text.length() <= 16
                 && !text.contains("省") && !text.contains("市") && !text.contains("区") && !text.contains("县")) {
             setProduct(batch, text);
@@ -789,7 +818,7 @@ public class OrderShipDraftService {
                 batch.setMemberName(nm[0]);
             } else if (only.contains("积分到") && (phone || phoneOk(firstPhone(text)))) {
                 batch.setMemberMobile(phone ? nm[1] : firstPhone(text));
-            } else if (only.equals("商品名称")) {
+            } else if (only.equals("商品名称") || isProductConfirm(only)) {
                 setProduct(batch, text);
             }
             return;

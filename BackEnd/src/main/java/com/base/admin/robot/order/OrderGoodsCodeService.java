@@ -98,12 +98,22 @@ public class OrderGoodsCodeService {
             }
             List<DebaoPopClient.SysGoods> hits = searchHits(name, catalog);
             if (hits.isEmpty()) {
-                line.setGoodsMatchNote("企得宝未找到：" + name.trim());
+                line.setGoodsMatchNote("待确认：" + name.trim() + "在商品库里没有，请发具体商品名称");
                 missing++;
                 continue;
             }
-            if (hits.size() == 1 && exactName(name, hits.get(0))) {
+            DebaoPopClient.SysGoods exact = singleExact(name, hits);
+            if (exact != null) {
+                pending.put(line, matchedGoods(exact, "已匹配"));
+                continue;
+            }
+            if (hits.size() == 1) {
                 pending.put(line, matchedGoods(hits.get(0), "已匹配"));
+                continue;
+            }
+            if (normalize(name).length() <= 2) {
+                line.setGoodsMatchNote(confirmNote(name.trim(), hits));
+                missing++;
                 continue;
             }
             pending.put(line, new MatchResult(null, "", false, 0));
@@ -123,7 +133,7 @@ public class OrderGoodsCodeService {
                 } else if (hits.size() == 1) {
                     mr = matchedGoods(hits.get(0), "已匹配");
                 } else {
-                    line.setGoodsMatchNote("企得宝有多条，未选定：" + name);
+                    line.setGoodsMatchNote(confirmNote(name, hits));
                     missing++;
                     continue;
                 }
@@ -310,6 +320,43 @@ public class OrderGoodsCodeService {
             }
         }
         return null;
+    }
+
+    private static DebaoPopClient.SysGoods singleExact(String name, List<DebaoPopClient.SysGoods> hits) {
+        DebaoPopClient.SysGoods found = null;
+        for (DebaoPopClient.SysGoods goods : hits) {
+            if (!exactName(name, goods)) {
+                continue;
+            }
+            if (found != null && !found.goodsCode().equals(goods.goodsCode())) {
+                return null;
+            }
+            found = goods;
+        }
+        return found;
+    }
+
+    /** 查到多种商品、又不能唯一对应时，留给发货单追问。名称都来自企得宝，不由 AI 现编。 */
+    static String confirmNote(String name, List<DebaoPopClient.SysGoods> hits) {
+        StringBuilder options = new StringBuilder();
+        int count = 0;
+        for (DebaoPopClient.SysGoods goods : hits) {
+            if (goods == null || !StringUtils.hasText(goods.goodsName())) {
+                continue;
+            }
+            if (count >= 8) {
+                break;
+            }
+            if (count > 0) {
+                options.append('、');
+            }
+            options.append(goods.goodsName().trim());
+            count++;
+        }
+        if (options.isEmpty()) {
+            return "待确认：" + name + "具体是哪种商品";
+        }
+        return "待确认：" + name + "具体是哪种商品（" + options + "）";
     }
 
     private static MatchResult matchedGoods(DebaoPopClient.SysGoods goods, String prefix) {

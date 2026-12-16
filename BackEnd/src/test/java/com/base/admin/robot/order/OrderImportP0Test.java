@@ -216,6 +216,73 @@ class OrderImportP0Test {
     }
 
     @Test
+    void unfilledAddressesFromBothScreenshotsComplete() {
+        OrderAddressEngine engine = new OrderAddressEngine();
+        String[][] rows = {
+                {"山东省日照市东港区日照街道望海路利华小区1号楼", "山东省", "日照市", "东港区"},
+                {"江苏省徐州市云龙区绿地商务城翠庭107楼2单元1801室", "江苏省", "徐州市", "云龙区"},
+                {"甘肃省武威市凉州区盘旋路平安小区7号楼1单元101", "甘肃省", "武威市", "凉州区"},
+                {"江苏省徐州市云龙区和平壹号6号楼", "江苏省", "徐州市", "云龙区"},
+                {"安徽省天长市万寿南路丰乐园1号楼一单元901", "安徽省", "滁州市", "天长市"},
+                {"安徽省天长市凤凰山庄东4-5", "安徽省", "滁州市", "天长市"},
+                {"安徽省滁州市天长市千秋街道福泽苑3号楼", "安徽省", "滁州市", "天长市"},
+                {"安徽省天长市永福路香樟园", "安徽省", "滁州市", "天长市"},
+                {"江苏省宝应县泾河镇张坝组", "江苏省", "扬州市", "宝应县"},
+                {"新疆维吾尔自治区喀什市学府大道师范小区", "新疆维吾尔自治区", "喀什地区", "喀什市"},
+                {"新疆维吾尔自治区喀什市学院路喀什大学高台校区", "新疆维吾尔自治区", "喀什地区", "喀什市"},
+                {"安徽省天长市上城风景小区西门", "安徽省", "滁州市", "天长市"},
+                {"新疆维吾尔自治区乌鲁木齐市沙区红庙子路376号胜佳小区", "新疆维吾尔自治区", "乌鲁木齐市", "沙依巴克区"},
+                {"北京市大兴区旧宫镇德贤路11号院1号楼1单元101", "北京市", "北京市", "大兴区"},
+                {"辽宁省鞍山市铁东区湖南街道胜利路18号", "辽宁省", "鞍山市", "铁东区"},
+                {"辽宁省沈阳市铁西区兴华街道南十中路20号", "辽宁省", "沈阳市", "铁西区"},
+                {"河北省石家庄市长安区中山东路188号", "河北省", "石家庄市", "长安区"},
+                {"黑龙江省哈尔滨市南岗区西大直街92号", "黑龙江省", "哈尔滨市", "南岗区"}
+        };
+        for (String[] row : rows) {
+            OrderLine line = new OrderLine();
+            line.setRawAddress(row[0]);
+            engine.enrich(line);
+            assertEquals(row[1], line.getProvince(), row[0] + " => " + line.getFullAddress() + " / " + line.getAddressNote());
+            assertEquals(row[2], line.getCity(), line.getFullAddress());
+            assertEquals(row[3], line.getDistrict(), line.getFullAddress());
+            assertTrue(line.getAddressStatus() != OrderAddressStatus.BLOCK,
+                    row[0] + " => " + line.getAddressStatus() + " / " + line.getAddressNote());
+        }
+        OrderLine shaqv = new OrderLine();
+        shaqv.setRawAddress("新疆维吾尔自治区乌鲁木齐市沙区红庙子路376号胜佳小区");
+        engine.enrich(shaqv);
+        assertFalse(shaqv.getDetailAddress().startsWith("沙区"), shaqv.getFullAddress());
+    }
+
+    @Test
+    void vagueSheepProductAsksInsteadOfGuessing() {
+        List<DebaoPopClient.SysGoods> hits = List.of(
+                new DebaoPopClient.SysGoods(1L, "G001", "冰碴驹俐全羊", "全羊", "", null),
+                new DebaoPopClient.SysGoods(2L, "G002", "乳羔羊全羊", "羔羊", "", null)
+        );
+        String note = OrderGoodsCodeService.confirmNote("羊", hits);
+        OrderLine line = new OrderLine();
+        line.setSenderName("张三");
+        line.setSenderMobile("13800138000");
+        line.setReceiverName("刘加昌");
+        line.setReceiverMobile("13306334244");
+        line.setRawAddress("山东省日照市东港区望海路1号");
+        line.setProductName("羊");
+        line.setQuantity(BigDecimal.ONE);
+        line.setQuantityStated(true);
+        line.setGoodsMatchNote(note);
+        OrderBatch batch = new OrderBatch();
+        batch.setMemberMobile("13800138000");
+        batch.setSalesperson("小雪");
+        batch.setLines(List.of(line));
+        List<String> missing = OrderShipDraftService.missingOf(batch);
+        assertTrue(missing.stream().anyMatch(item -> item.contains("羊具体是哪种商品")), missing.toString());
+        String ask = OrderShipDraftService.askText(missing);
+        assertTrue(ask.contains("冰碴驹俐全羊"), ask);
+        assertTrue(ask.contains("乳羔羊全羊"), ask);
+    }
+
+    @Test
     void goodsSearchUsesDebaoNamesBeforeAi() {
         List<DebaoPopClient.SysGoods> catalog = List.of(
                 new DebaoPopClient.SysGoods(1L, "G001", "冰碴驹俐全羊", "全羊", "", null),
