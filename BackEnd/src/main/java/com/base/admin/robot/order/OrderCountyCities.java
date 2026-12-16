@@ -2,7 +2,9 @@ package com.base.admin.robot.order;
 
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -25,6 +27,7 @@ final class OrderCountyCities {
         henan();
         shandong();
         jiangxi();
+        municipalDistricts();
         UNIQUE_COUNTY.clear();
         for (Map.Entry<String, String> e : BY_PROVINCE_COUNTY.entrySet()) {
             String county = e.getKey().substring(e.getKey().indexOf('|') + 1);
@@ -162,7 +165,7 @@ final class OrderCountyCities {
         put("河南省", "许昌市", "禹州市", "长葛市", "鄢陵县", "襄城县");
         put("河南省", "三门峡市", "义马市", "灵宝市", "渑池县", "卢氏县");
         put("河南省", "南阳市", "邓州市", "南召县", "方城县", "西峡县", "镇平县", "内乡县", "淅川县", "社旗县", "唐河县", "新野县", "桐柏县");
-        put("河南省", "商丘市", "永城市", "民权县", "睢县", "宁陵县", "柘城县", "虞城县", "夏邑县");
+        put("河南省", "商丘市", "梁园区", "睢阳区", "永城市", "民权县", "睢县", "宁陵县", "柘城县", "虞城县", "夏邑县");
         put("河南省", "周口市", "项城市", "扶沟县", "西华县", "商水县", "沈丘县", "郸城县", "太康县", "鹿邑县");
         put("河南省", "信阳市", "罗山县", "光山县", "新县", "商城县", "固始县", "潢川县", "淮滨县", "息县");
         put("河南省", "驻马店市", "西平县", "上蔡县", "平舆县", "正阳县", "确山县", "泌阳县", "汝南县", "遂平县", "新蔡县");
@@ -180,7 +183,7 @@ final class OrderCountyCities {
         put("山东省", "潍坊市", "青州市", "诸城市", "寿光市", "安丘市", "高密市", "昌邑市");
         put("山东省", "济宁市", "曲阜市", "邹城市", "汶上县", "兖州区", "微山县", "鱼台县", "金乡县", "嘉祥县", "泗水县", "梁山县");
         put("山东省", "泰安市", "新泰市", "肥城市", "宁阳县", "东平县");
-        put("山东省", "威海市", "荣成市", "乳山市");
+        put("山东省", "威海市", "环翠区", "文登区", "经济技术开发区", "荣成市", "乳山市");
         put("山东省", "德州市", "乐陵市", "禹城市");
         put("山东省", "聊城市", "临清市");
         put("山东省", "滨州市", "邹平市");
@@ -188,7 +191,7 @@ final class OrderCountyCities {
     }
 
     private static void jiangxi() {
-        put("江西省", "南昌市", "南昌县", "新建区", "安义县", "进贤县");
+        put("江西省", "南昌市", "东湖区", "西湖区", "青云谱区", "青山湖区", "红谷滩区", "南昌县", "新建区", "安义县", "进贤县");
         put("江西省", "九江市", "瑞昌市", "共青城市", "庐山市", "武宁县", "修水县", "永修县", "德安县", "都昌县", "湖口县", "彭泽县");
         put("江西省", "赣州市", "瑞金市", "龙南市", "南康区", "赣县区", "信丰县", "大余县", "上犹县", "崇义县", "安远县", "定南县", "全南县", "宁都县", "于都县", "兴国县", "会昌县", "寻乌县", "石城县");
         put("江西省", "宜春市", "丰城市", "樟树市", "高安市", "奉新县", "万载县", "上高县", "宜丰县", "靖安县", "铜鼓县");
@@ -197,6 +200,36 @@ final class OrderCountyCities {
         put("江西省", "抚州市", "东乡区", "南城县", "黎川县", "南丰县", "崇仁县", "乐安县", "宜黄县", "金溪县", "资溪县", "广昌县");
         put("江西省", "景德镇市", "乐平市", "浮梁县");
         put("江西省", "鹰潭市", "贵溪市", "余江区");
+    }
+
+    /** 市辖区。县和县级市原先已有，缺的是「路名、小区」要落到的市区。 */
+    private static void municipalDistricts() {
+        put("四川省", "成都市", "锦江区", "青羊区", "金牛区", "武侯区", "成华区", "龙泉驿区", "青白江区", "新都区",
+                "温江区", "双流区", "郫都区", "新津区", "都江堰市", "彭州市", "邛崃市", "崇州市", "简阳市", "金堂县", "大邑县", "蒲江县");
+        put("上海市", "上海市", "黄浦区", "徐汇区", "长宁区", "静安区", "普陀区", "虹口区", "杨浦区", "闵行区", "宝山区",
+                "嘉定区", "浦东新区", "金山区", "松江区", "青浦区", "奉贤区", "崇明区");
+        put("辽宁省", "朝阳市", "双塔区", "龙城区", "北票市", "凌源市", "朝阳县", "建平县", "喀喇沁左翼蒙古族自治县");
+    }
+
+    /** 该地级市已登记的区县，供模型在缺区县时从正式名称里选。 */
+    static List<String> districtsOf(String province, String city) {
+        List<String> out = new ArrayList<>();
+        if (!StringUtils.hasText(city)) {
+            return out;
+        }
+        String cityKey = normalize(city);
+        for (Map.Entry<String, String> e : BY_PROVINCE_COUNTY.entrySet()) {
+            int bar = e.getKey().indexOf('|');
+            String prov = e.getKey().substring(0, bar);
+            String county = e.getKey().substring(bar + 1);
+            if (StringUtils.hasText(province) && !prov.equals(province.trim())) {
+                continue;
+            }
+            if (normalize(e.getValue()).equals(cityKey)) {
+                out.add(county);
+            }
+        }
+        return out;
     }
 
     /** 在详细地址里找属于当前地级市的区县名。 */
@@ -222,7 +255,12 @@ final class OrderCountyCities {
             if (stem.length() < 2) {
                 continue;
             }
-            if ((text.contains(county) || text.contains(stem)) && stem.length() > bestLen) {
+            String cityStem = stemOf(cityKey);
+            boolean named = text.contains(county);
+            if (!named && stem.equals(cityStem)) {
+                continue;
+            }
+            if ((named || text.contains(stem)) && stem.length() > bestLen) {
                 bestCounty = county;
                 bestLen = stem.length();
             }

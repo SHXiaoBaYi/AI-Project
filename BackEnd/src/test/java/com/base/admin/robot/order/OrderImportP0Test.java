@@ -255,6 +255,82 @@ class OrderImportP0Test {
     }
 
     @Test
+    void roadAddressesFollowTheSameCompletionPattern() {
+        OrderAddressEngine rules = new OrderAddressEngine();
+
+        OrderLine jing = new OrderLine();
+        jing.setRawAddress("山东省威海市经区蓝星万象城15栋1单元");
+        rules.enrich(jing);
+        assertEquals("山东省", jing.getProvince());
+        assertEquals("威海市", jing.getCity());
+        assertEquals("经济技术开发区", jing.getDistrict());
+        assertEquals("蓝星万象城15栋1单元", jing.getDetailAddress());
+        assertTrue(jing.getAddressStatus() != OrderAddressStatus.BLOCK, jing.getAddressNote());
+
+        OrderLine urban = new OrderLine();
+        urban.setRawAddress("辽宁省朝阳市区林泉街8号院，7-3-101");
+        rules.enrich(urban);
+        assertEquals("辽宁省", urban.getProvince());
+        assertEquals("朝阳市", urban.getCity());
+        assertEquals("", urban.getDistrict());
+        assertTrue(urban.getDetailAddress().startsWith("林泉街"), urban.getDetailAddress());
+        assertEquals("区/县未唯一确定", urban.getAddressNote());
+
+        OrderLine china = new OrderLine();
+        china.setRawAddress("中国江西省南昌市广州路69号");
+        rules.enrich(china);
+        assertEquals("江西省", china.getProvince());
+        assertEquals("南昌市", china.getCity());
+        assertEquals("", china.getDistrict());
+        assertEquals("广州路69号", china.getDetailAddress());
+
+        class PlaceAssist extends OrderAddressAiAssist {
+            PlaceAssist() {
+                super(null, new com.fasterxml.jackson.databind.ObjectMapper());
+            }
+
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            Optional<AdminFill> callModel(String raw, String province, String city, String district, String detail) {
+                String picked = switch (raw) {
+                    case "四川省成都市金粮路599号西江月1栋1601" -> "郫都区";
+                    case "上海市河间路827弄36号2304室" -> "杨浦区";
+                    case "江西省南昌市广州路69号" -> "西湖区";
+                    case "辽宁省朝阳市区林泉街8号院，7-3-101" -> "双塔区";
+                    case "河南省商丘市神火大道南段和谐景苑小区" -> "睢阳区";
+                    default -> "";
+                };
+                if (picked.isEmpty()) {
+                    return Optional.empty();
+                }
+                return Optional.of(new AdminFill(province, city, picked, "路名或小区"));
+            }
+        }
+        OrderAddressEngine engine = new OrderAddressEngine(new PlaceAssist());
+        String[][] rows = {
+                {"四川省成都市金粮路599号西江月1栋1601", "四川省", "成都市", "郫都区", "金粮路599号西江月1栋1601"},
+                {"上海市河间路827弄36号2304室", "上海市", "上海市", "杨浦区", "河间路827弄36号2304室"},
+                {"中国江西省南昌市广州路69号", "江西省", "南昌市", "西湖区", "广州路69号"},
+                {"辽宁省朝阳市区林泉街8号院，7-3-101", "辽宁省", "朝阳市", "双塔区", "林泉街8号院，73101"},
+                {"河南省商丘市神火大道南段和谐景苑小区", "河南省", "商丘市", "睢阳区", "神火大道南段和谐景苑小区"}
+        };
+        for (String[] row : rows) {
+            OrderLine line = new OrderLine();
+            line.setRawAddress(row[0]);
+            engine.enrich(line);
+            assertEquals(row[1], line.getProvince(), line.getFullAddress());
+            assertEquals(row[2], line.getCity(), line.getFullAddress());
+            assertEquals(row[3], line.getDistrict(), line.getAddressNote());
+            assertEquals(row[4], line.getDetailAddress(), line.getFullAddress());
+            assertTrue(line.getAddressStatus() != OrderAddressStatus.BLOCK, line.getAddressNote());
+        }
+    }
+
+    @Test
     void vagueSheepProductAsksInsteadOfGuessing() {
         List<DebaoPopClient.SysGoods> hits = List.of(
                 new DebaoPopClient.SysGoods(1L, "G001", "冰碴驹俐全羊", "全羊", "", null),

@@ -494,9 +494,29 @@ class OrderShipDraftTest {
         assertEquals("吴航", recognized.getLines().get(1).getReceiverName());
         assertEquals("羊肉", recognized.getLines().get(0).getProductName());
         assertEquals("王利", recognized.getLines().get(0).getSenderName());
+        assertEquals("17200000000", recognized.getLines().get(0).getSenderMobile());
         assertTrue(OrderImportRobotHandler.stopCollecting("终止收集"));
         assertTrue(OrderImportRobotHandler.stopCollecting("取消"));
         assertFalse(OrderImportRobotHandler.stopCollecting("营业员 小雪"));
+    }
+
+    @Test
+    void senderPhoneFromReplyIsWrittenInsteadOfDefaultHotline() throws Exception {
+        String list = """
+                文件名：订羊.docx
+                1、浙江省宁波市鄞州区钟公庙街道美邸园小区1-2006
+                莫磊13900000001 1只
+                """;
+        OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), list, null, false);
+        OrderShipDraftService.Result done = service.accept(asked.draft(),
+                "发货人 李四 13800178945 积分到 李四 13800178945 营业员 小雪", null, true);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        String sheet = workbookText(done.excel());
+        assertTrue(sheet.contains("13800178945"), sheet);
+        assertFalse(sheet.contains("4000005181"), sheet);
+        OrderBatch recognized = new OrderShipSheetParser().parse(done.excel());
+        assertEquals("李四", recognized.getLines().get(0).getSenderName());
+        assertEquals("13800178945", recognized.getLines().get(0).getSenderMobile());
     }
 
     @Test

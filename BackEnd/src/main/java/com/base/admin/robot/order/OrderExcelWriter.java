@@ -73,7 +73,7 @@ public class OrderExcelWriter {
                 int groupStart = r;
                 OrderLine head = group.get(0);
                 String senderName = personName(stripGluedMobile(head.getSenderName()));
-                String senderMobile = firstNonBlank(stripGluedMobile(head.getSenderMobile()),
+                String senderMobile = firstNonBlank(mobileIn(head.getSenderMobile()),
                         mobileIn(head.getSenderName()), DEFAULT_SENDER_MOBILE);
                 String receiverName = head.getReceiverName();
                 String receiverMobile = head.getReceiverMobile();

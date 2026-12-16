@@ -337,11 +337,15 @@ public class OrderAddressEngine {
         if (address == null) {
             return "";
         }
-        return address.replace('－', '-')
+        String s = address.replace('－', '-')
                 .replace('—', '-')
                 .replace('–', '-')
                 .replaceAll("\\s+", "")
                 .trim();
+        if (s.startsWith("中国")) {
+            s = s.substring(2);
+        }
+        return s;
     }
 
     private Parsed parse(String raw) {
@@ -382,6 +386,9 @@ public class OrderAddressEngine {
         if (dm.find()) {
             p.district = dm.group(1);
             rest = rest.substring(dm.end());
+        } else if (rest.startsWith("区") && urbanAreaTail(rest.substring(1))) {
+            // 「朝阳市区林泉街」里的区是「市区」，不是区县名。
+            rest = rest.substring(1);
         }
         p.detail = rest;
         return p;
@@ -520,6 +527,12 @@ public class OrderAddressEngine {
         parsed.detail = (before + rest).trim();
         fixedNote.append("已按地名补全市「").append(parsed.city).append("」；");
         return true;
+    }
+
+    /** 「市区」后面直接是路、街、弄、号院，这个区字不代表某个区县。 */
+    private static boolean urbanAreaTail(String tail) {
+        return tail.matches("^[\\u4e00-\\u9fa5]{1,12}(?:路|街|巷|弄|大道|胡同).*")
+                || tail.startsWith("号院");
     }
 
     private static String stripLeadingProvince(String text) {

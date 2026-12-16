@@ -44,8 +44,9 @@ public class OrderAddressAiAssist {
             2. 县级市要补出所属地级市。区县简称（例如「沙区」）要补成正式区县名。路名、街道、小区、楼盘、校区能确定区县时必须补上。区县必须带区、县、市或旗后缀。
             3. 禁止编造、改写门牌号、弄号、楼栋、室号、路名。不要输出 detail。
             4. 直辖市：province 与 city 都填「上海市」这类全称。
-            5. 只有该条完全没有可判断的地名时才 ok=false。能判断就必须 ok=true，并填满省、市、区县。
-            6. 只输出一个 JSON 对象，不要 markdown。items 与输入的 i 一一对应，每条都要返回：
+            5. 「中国」开头忽略。「某某市区」后面如果直接是路、街、弄、号院，那个「区」不是区县名。「经区」这类一两个字的简称，要还原成该市正式区县名。
+            6. 原文已经有路、街、巷、弄、大道、号院或小区时，必须选出区县，禁止 ok=false。只有完全没有地名时才 ok=false。
+            7. 只输出一个 JSON 对象，不要 markdown。items 与输入的 i 一一对应，每条都要返回：
             {"items":[{"i":0,"ok":true,"province":"辽宁省","city":"鞍山市","district":"铁东区","reason":"湖南街道位于铁东区"}]}
             """;
 
@@ -79,7 +80,17 @@ public class OrderAddressAiAssist {
             return Optional.empty();
         }
         String key = normalizeKey(rawAddress, province, city, district, detail);
-        return cache.computeIfAbsent(key, k -> callModel(rawAddress, province, city, district, detail));
+        Optional<AdminFill> first = cache.computeIfAbsent(key, k -> callModel(rawAddress, province, city, district, detail));
+        if (first.isPresent() || !placeLike(detail)) {
+            return first;
+        }
+        String retryKey = key + "|place";
+        if (cache.containsKey(retryKey)) {
+            return cache.get(retryKey);
+        }
+        Optional<AdminFill> second = callModelPlace(rawAddress, province, city, district, detail);
+        cache.put(retryKey, second);
+        return second;
     }
 
     /**
@@ -114,8 +125,20 @@ public class OrderAddressAiAssist {
             try {
                 String content = aiChatService.chat(BATCH_SYSTEM, batchUser(chunk), null, 0.1);
                 Map<Integer, Optional<AdminFill>> parsed = parseBatchResponse(content, chunk);
+                List<AdminRequest> again = new ArrayList<>();
                 for (int i = 0; i < chunk.size(); i++) {
-                    remember(chunk.get(i), parsed.getOrDefault(i, Optional.empty()));
+                    Optional<AdminFill> fill = parsed.getOrDefault(i, Optional.empty());
+                    remember(chunk.get(i), fill);
+                    if (fill.isEmpty() && placeLike(chunk.get(i).detail())) {
+                        again.add(chunk.get(i));
+                    }
+                }
+                if (!again.isEmpty()) {
+                    String second = aiChatService.chat(BATCH_SYSTEM, batchPlaceUser(again), null, 0.1);
+                    Map<Integer, Optional<AdminFill>> retried = parseBatchResponse(second, again);
+                    for (int i = 0; i < again.size(); i++) {
+                        cache.put(keyOf(again.get(i)) + "|place", retried.getOrDefault(i, Optional.empty()));
+                    }
                 }
                 log.info("address AI batch done, size={}", chunk.size());
             } catch (Exception ex) {
@@ -142,6 +165,22 @@ public class OrderAddressAiAssist {
                     .append("；city=").append(nullToEmpty(req.city()))
                     .append("；district=").append(nullToEmpty(req.district()))
                     .append("；detail=").append(nullToEmpty(req.detail()))
+                    .append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static String batchPlaceUser(List<AdminRequest> chunk) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("这些地址已经有路、街、弄、号院或小区，上一次没有给出区县。必须逐条选出正式区县，禁止 ok=false。\n");
+        for (int i = 0; i < chunk.size(); i++) {
+            AdminRequest req = chunk.get(i);
+            String candidates = String.join("、", OrderCountyCities.districtsOf(req.province(), req.city()));
+            sb.append(i).append(". 原始地址：").append(nullToEmpty(req.raw()))
+                    .append("\n   规则初拆：province=").append(nullToEmpty(req.province()))
+                    .append("；city=").append(nullToEmpty(req.city()))
+                    .append("；detail=").append(nullToEmpty(req.detail()))
+                    .append("\n   该市正式区县：").append(candidates.isEmpty() ? "未列出，仍要填写" : candidates)
                     .append('\n');
         }
         return sb.toString();
@@ -178,7 +217,43 @@ public class OrderAddressAiAssist {
         return out;
     }
 
-    private Optional<AdminFill> callModel(String raw, String province, String city,
+    /** 路、街、弄、号院、小区能确定区县，第一次没给出时再问一次，并带上该市正式区县。 */
+    private Optional<AdminFill> callModelPlace(String raw, String province, String city,
+                                               String district, String detail) {
+        String candidates = String.join("、", OrderCountyCities.districtsOf(province, city));
+        String user = """
+                原始地址：%s
+                规则初拆：province=%s；city=%s；district=%s；detail=%s
+                该市正式区县：%s
+                这条地址里已经有路名、街道、弄堂、号院或小区。「市区」里单独的区、以及「经区」这类简称，都不是放弃的理由。
+                必须从正式区县里选出一个，ok=true。不要编造门牌。只输出 JSON。
+                """.formatted(
+                nullToEmpty(raw),
+                nullToEmpty(province),
+                nullToEmpty(city),
+                nullToEmpty(district),
+                candidates.isEmpty() ? "（未列出，仍要按行政区划填写）" : candidates);
+        try {
+            String content = aiChatService.chat(SYSTEM, user, null, 0.1);
+            return parseResponse(content, province, city, district, detail);
+        } catch (Exception ex) {
+            log.warn("address AI place retry failed: {}", ex.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    static boolean placeLike(String detail) {
+        if (!StringUtils.hasText(detail)) {
+            return false;
+        }
+        return detail.contains("路") || detail.contains("街") || detail.contains("巷")
+                || detail.contains("弄") || detail.contains("大道") || detail.contains("号院")
+                || detail.contains("小区") || detail.contains("苑") || detail.contains("园")
+                || detail.contains("校区") || detail.contains("山庄") || detail.contains("大厦")
+                || detail.contains("广场") || detail.contains("社区");
+    }
+
+    Optional<AdminFill> callModel(String raw, String province, String city,
                                           String district, String detail) {
         String user = """
                 原始地址：%s
