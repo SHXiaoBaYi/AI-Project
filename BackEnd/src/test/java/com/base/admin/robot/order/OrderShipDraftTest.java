@@ -327,6 +327,34 @@ class OrderShipDraftTest {
         assertTrue(line.getDetailAddress().contains("88号"), line.getDetailAddress());
     }
 
+    @Test
+    void exampleReplyFillsProductSittingBetweenMemberAndSales() throws Exception {
+        OrderLine line = new OrderLine();
+        line.setReceiverName("李四");
+        line.setReceiverMobile("13900000000");
+        line.setRawAddress("浙江省杭州市西湖区文三路100号");
+        line.setProductName("羊");
+        line.setQuantity(java.math.BigDecimal.ONE);
+        line.setQuantityStated(true);
+        line.setGoodsMatchNote("待确认：羊具体是哪种商品（熏羊羔羊肉胴体、葱爆羊肉-快手菜、冰碴驹俐全羊）");
+        OrderBatch batch = new OrderBatch();
+        batch.setLines(java.util.List.of(line));
+        OrderShipDraftService.Draft draft = new OrderShipDraftService.Draft();
+        draft.setBatch(batch);
+
+        OrderShipDraftService.Result done = service.accept(draft,
+                "发货人 张三 13800138000 积分到 张三 13800138000 冰碴驹俐全羊 1件 营业员 小雪",
+                null, true);
+
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        OrderLine filled = done.draft().getBatch().getLines().get(0);
+        assertEquals("冰碴驹俐全羊", filled.getProductName());
+        assertEquals("张三", filled.getSenderName());
+        assertEquals("张三", done.draft().getBatch().getMemberName());
+        assertEquals("小雪", done.draft().getBatch().getSalesperson());
+        assertFalse(OrderShipDraftService.askText(done.missing()).contains("具体是哪种商品"));
+    }
+
     private static String workbookText(byte[] excel) throws Exception {
         DataFormatter fmt = new DataFormatter();
         StringBuilder sb = new StringBuilder();

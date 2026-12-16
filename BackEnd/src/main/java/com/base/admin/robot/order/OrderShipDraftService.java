@@ -26,6 +26,9 @@ import java.util.regex.Pattern;
 public class OrderShipDraftService {
 
     private static final Pattern QTY_LINE = Pattern.compile("^(.+?)\\s*(\\d+(?:\\.\\d+)?)\\s*件\\s*$");
+    /** 追问示例常把「冰碴驹俐全羊 1件」夹在积分到和营业员中间，不能算进上一个标签的内容。 */
+    private static final Pattern EMBEDDED_PRODUCT = Pattern.compile(
+            "([\\u4e00-\\u9fa5][\\u4e00-\\u9fa5A-Za-z0-9（）()·\\-]{0,40}?)\\s*(\\d+(?:\\.\\d+)?)\\s*件");
     private static final Pattern QTY_ONLY = Pattern.compile("^(\\d+(?:\\.\\d+)?)\\s*件?\\s*$");
     private static final Pattern PHONE = Pattern.compile("(?<!\\d)(1\\d{10}|400\\d{7})(?!\\d)");
     private static final Pattern LABEL = Pattern.compile(
@@ -613,6 +616,17 @@ public class OrderShipDraftService {
         return text.substring(0, cut).replaceAll("\\s+", " ").trim();
     }
 
+    private static String stripEmbeddedProducts(String line, List<String> products) {
+        Matcher matcher = EMBEDDED_PRODUCT.matcher(line);
+        StringBuilder stripped = new StringBuilder();
+        while (matcher.find()) {
+            products.add(matcher.group(1).trim() + " " + matcher.group(2) + "件");
+            matcher.appendReplacement(stripped, " ");
+        }
+        matcher.appendTail(stripped);
+        return stripped.toString();
+    }
+
     private static List<String[]> splitInlineLabels(String line) {
         Matcher matcher = INLINE_LABEL.matcher(line);
         List<int[]> spans = new ArrayList<>();
@@ -644,12 +658,17 @@ public class OrderShipDraftService {
                 continue;
             }
             captureSales(batch, line);
-            List<String[]> labeled = splitInlineLabels(line);
+            List<String> embeddedProducts = new ArrayList<>();
+            String labeledLine = stripEmbeddedProducts(line, embeddedProducts);
+            List<String[]> labeled = splitInlineLabels(labeledLine);
             if (labeled.isEmpty()) {
                 unlabeled.add(line);
             } else {
                 for (String[] piece : labeled) {
                     applyLabel(batch, piece[0], piece[1]);
+                }
+                for (String product : embeddedProducts) {
+                    setProduct(batch, product);
                 }
             }
         }
@@ -970,9 +989,18 @@ public class OrderShipDraftService {
         }
     }
 
-    /** 整单只有一个商品时，补写的简称作用到每一行；某行单独标了别的商品则不动。 */
+    /** 整单只有一个商品时，补写的简称作用到每一行；正在追问「具体是哪种商品」的行优先换掉。 */
     private static List<OrderLine> productTargets(OrderBatch batch) {
         List<OrderLine> lines = ensureLines(batch);
+        List<OrderLine> confirming = new ArrayList<>();
+        for (OrderLine line : lines) {
+            if (needsProductConfirm(line)) {
+                confirming.add(line);
+            }
+        }
+        if (!confirming.isEmpty()) {
+            return confirming;
+        }
         java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
         for (OrderLine line : lines) {
             if (StringUtils.hasText(line.getProductName())) {
