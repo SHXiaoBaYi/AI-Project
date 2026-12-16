@@ -42,10 +42,16 @@ public class OrderShipCompletedImageRenderer {
         Font titleFont = OrderPortraitFonts.chinese(Font.BOLD, 20);
         int[] rowHeights = new int[shown];
         int body = 0;
+        String collected = collectedOf(batch);
+        int collectedH = 0;
         BufferedImage measure = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
         Graphics2D mg = measure.createGraphics();
         try {
             mg.setFont(cellFont);
+            if (!collected.isEmpty()) {
+                int linesN = Math.max(1, wrap(mg, collected.replace("\n", "　"), WIDTH - 24).size());
+                collectedH = linesN * LINE_H + 16;
+            }
             for (int i = 0; i < shown; i++) {
                 OrderLine line = lines.get(i);
                 int linesN = Math.max(1, Math.max(
@@ -60,7 +66,7 @@ public class OrderShipCompletedImageRenderer {
             mg.dispose();
         }
         int foot = lines.size() > shown ? 36 : 0;
-        int height = TITLE_H + META_H + HEADER_H + body + foot + 2;
+        int height = collectedH + TITLE_H + META_H + HEADER_H + body + foot + 2;
         BufferedImage image = new BufferedImage(WIDTH, Math.max(height, TITLE_H + HEADER_H + 44), BufferedImage.TYPE_INT_RGB);
         Graphics2D g = image.createGraphics();
         try {
@@ -70,6 +76,22 @@ public class OrderShipCompletedImageRenderer {
             g.fillRect(0, 0, WIDTH, image.getHeight());
 
             int y = 0;
+            if (!collected.isEmpty()) {
+                g.setFont(cellFont);
+                List<String> collectedLines = wrap(g, collected.replace("\n", "　"), WIDTH - 24);
+                collectedH = Math.max(collectedH, Math.max(1, collectedLines.size()) * LINE_H + 16);
+                g.setColor(FILLED_BG);
+                g.fillRect(0, y, WIDTH, collectedH);
+                g.setColor(Color.BLACK);
+                FontMetrics fm = g.getFontMetrics();
+                int ty = y + 8 + fm.getAscent();
+                for (String line : collectedLines) {
+                    g.drawString(line, 12, ty);
+                    ty += fm.getHeight();
+                }
+                stroke(g, y, collectedH);
+                y += collectedH;
+            }
             g.setColor(TITLE_BG);
             g.fillRect(0, y, WIDTH, TITLE_H);
             g.setColor(WHITE);
@@ -124,6 +146,13 @@ public class OrderShipCompletedImageRenderer {
             ImageIO.write(image, "png", out);
             return out.toByteArray();
         }
+    }
+
+    private static String collectedOf(OrderBatch batch) {
+        if (batch == null || batch.getDisplayCollected() == null) {
+            return "";
+        }
+        return batch.getDisplayCollected().replace("手动收集", "").trim();
     }
 
     private static String shownRemark(OrderLine line) {

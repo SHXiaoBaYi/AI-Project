@@ -26,6 +26,7 @@ import org.springframework.util.StringUtils;
 
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -60,6 +61,26 @@ public class RobotIngressService {
         t.setDaemon(true);
         return t;
     });
+    private final ConcurrentHashMap<String, Long> seenMessageIds = new ConcurrentHashMap<>();
+
+    private boolean duplicateMessage(String msgId) {
+        if (!StringUtils.hasText(msgId)) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        Long first = seenMessageIds.putIfAbsent(msgId.trim(), now);
+        if (seenMessageIds.size() > 500) {
+            seenMessageIds.entrySet().removeIf(e -> now - e.getValue() > 10 * 60_000L);
+        }
+        if (first == null) {
+            return false;
+        }
+        if (now - first < 10 * 60_000L) {
+            return true;
+        }
+        seenMessageIds.put(msgId.trim(), now);
+        return false;
+    }
 
     public void handle(ChatbotMessage message) {
         handle(message, "");
@@ -82,6 +103,10 @@ public class RobotIngressService {
     }
 
     private void handleMessage(ChatbotMessage message, String streamRobotCode) {
+        if (duplicateMessage(message.getMsgId())) {
+            log.info("robot skip duplicate message msgId={}", message.getMsgId());
+            return;
+        }
         String conversationType = blank(message.getConversationType());
         if (!"1".equals(conversationType) && !"2".equals(conversationType)) {
             conversationType = "1";
@@ -258,9 +283,11 @@ public class RobotIngressService {
             var intake = orderImportRobotHandler.tryShipIntake(conversationId, staffId, text,
                     String.join("\n", shipRawPieces), shipSpreadsheet, fileError);
             if (intake.isPresent()) {
-                assistant.replyPlain(webhook, intake.get());
-                messageLogService.logOut(staffId, conversationId, conversationType, "",
-                        intake.get(), true, "");
+                if (StringUtils.hasText(intake.get())) {
+                    assistant.replyPlain(webhook, intake.get());
+                    messageLogService.logOut(staffId, conversationId, conversationType, "",
+                            intake.get(), true, "");
+                }
                 return;
             }
         }

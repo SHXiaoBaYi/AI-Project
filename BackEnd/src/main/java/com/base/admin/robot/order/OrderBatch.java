@@ -17,6 +17,8 @@ public class OrderBatch {
     private String sheetTitle = "";
     /** 企得宝商品主数据回填说明（整批） */
     private String goodsLookupNote = "";
+    /** 确认图最上方的整单补录，不进 Excel，也不进每一行信息备注。 */
+    private String displayCollected = "";
     private final List<OrderLine> lines = new ArrayList<>();
 
     public String getPayTime() {
@@ -73,6 +75,14 @@ public class OrderBatch {
 
     public void setGoodsLookupNote(String goodsLookupNote) {
         this.goodsLookupNote = goodsLookupNote == null ? "" : goodsLookupNote;
+    }
+
+    public String getDisplayCollected() {
+        return displayCollected;
+    }
+
+    public void setDisplayCollected(String displayCollected) {
+        this.displayCollected = displayCollected == null ? "" : displayCollected;
     }
 
     public List<OrderLine> getLines() {

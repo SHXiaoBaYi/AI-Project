@@ -72,7 +72,7 @@ public class OrderExcelWriter {
             for (List<OrderLine> group : groups) {
                 int groupStart = r;
                 OrderLine head = group.get(0);
-                String senderName = stripGluedMobile(head.getSenderName());
+                String senderName = personName(stripGluedMobile(head.getSenderName()));
                 String senderMobile = firstNonBlank(stripGluedMobile(head.getSenderMobile()),
                         mobileIn(head.getSenderName()), DEFAULT_SENDER_MOBILE);
                 String receiverName = head.getReceiverName();
@@ -167,9 +167,11 @@ public class OrderExcelWriter {
             }
             StringBuilder foot = new StringBuilder();
             foot.append("付款时间：").append(nullToEmpty(batch.getPayTime()));
-            foot.append("\n积分：")
-                    .append(nullToEmpty(batch.getMemberName()))
-                    .append(nullToEmpty(batch.getMemberMobile()));
+            foot.append("\n积分：").append(nullToEmpty(batch.getMemberName()));
+            if (StringUtils.hasText(batch.getMemberName()) && StringUtils.hasText(batch.getMemberMobile())) {
+                foot.append(' ');
+            }
+            foot.append(nullToEmpty(batch.getMemberMobile()));
             if (StringUtils.hasText(batch.getSalesperson())) {
                 foot.append("\n营业员：").append(batch.getSalesperson());
             }
@@ -390,6 +392,21 @@ public class OrderExcelWriter {
                 + nullToEmpty(line.getReceiverName()).trim() + "|"
                 + digits(line.getReceiverMobile()) + "|"
                 + OrderAddressEngine.normalize(address);
+    }
+
+    private static String personName(String name) {
+        if (!StringUtils.hasText(name)) {
+            return "";
+        }
+        String text = name.trim();
+        int cut = text.length();
+        for (String mark : new String[]{"积分到", "会员", "发货人", "发件人", "寄件人", "收货人", "收件人"}) {
+            int index = text.indexOf(mark);
+            if (index >= 0 && index < cut) {
+                cut = index;
+            }
+        }
+        return text.substring(0, cut).replaceAll("\\s+", " ").trim();
     }
 
     private static String stripGluedMobile(String text) {

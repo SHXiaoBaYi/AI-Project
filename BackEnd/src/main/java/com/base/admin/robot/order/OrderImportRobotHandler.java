@@ -552,6 +552,10 @@ public class OrderImportRobotHandler {
         if (!waiting && !fileBacked && (!StringUtils.hasText(said) || chitChat(said))) {
             return Optional.empty();
         }
+        if (!waiting && !fileBacked && slotFillOnly(said)
+                && !shipDraftService.opensNewDraft(said, null)) {
+            return Optional.of("");
+        }
         RobotSessionService.Session session = sessionService.getOrCreate("1", conversationId, staffId);
         waiting = RobotProductRules.STATE_WAIT_SHIP_DRAFT.equals(session.state());
         OrderShipDraftService.Draft draft = waiting ? loadDraft(session) : new OrderShipDraftService.Draft();
@@ -582,13 +586,24 @@ public class OrderImportRobotHandler {
                         conversationId, staffId, "", "TEXT", "", result.copyText(), true);
             }
             sessionService.clear(session.sessionKey());
-            String done = "发货单已生成。Excel 是标准发货单，不含信息备注列。截图里的信息备注写了自动补全和追问收集到的内容。";
+            boolean retail = shipDraftService.readyRetailOrder(incoming, spreadsheet, waiting && hasInput);
+            String done = retail
+                    ? OrderShipDraftService.retailReply(result.copyText())
+                    : "发货单已生成。Excel 是标准发货单，不含信息备注列。截图里的信息备注写了自动补全和追问收集到的内容。";
             rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, done);
             return Optional.of(done);
         } catch (Exception ex) {
             log.warn("ship draft intake failed: {}", ex.getMessage());
             return Optional.of("这张发货单没生成：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
         }
+    }
+
+    private static boolean slotFillOnly(String said) {
+        if (!StringUtils.hasText(said)) {
+            return false;
+        }
+        return said.contains("发货人") || said.contains("发件人") || said.contains("寄件人")
+                || said.contains("积分到") || said.contains("会员");
     }
 
     private static boolean chitChat(String said) {

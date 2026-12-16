@@ -30,6 +30,9 @@ public class OrderShipDraftService {
     private static final Pattern PHONE = Pattern.compile("(?<!\\d)(1\\d{10}|400\\d{7})(?!\\d)");
     private static final Pattern LABEL = Pattern.compile(
             "^(发货人电话|发件人电话|寄件人电话|发货人|发件人|寄件人|收货人电话|收件人电话|收货人|收件人|收货地址|邮寄地址|地址|积分到|会员|商品数量|数量|商品名称|商品|产品|品名)\\s*[:：]?\\s*(.*)$");
+    /** 同一句里可以连着写「发货人 … 积分到 …」，后面的标签不能算进发货人姓名。 */
+    private static final Pattern INLINE_LABEL = Pattern.compile(
+            "(发货人电话|发件人电话|寄件人电话|发货人|发件人|寄件人|收货人电话|收件人电话|收货人|收件人|收货地址|邮寄地址|地址|积分到|会员|商品数量|数量|商品名称|商品|产品|品名)\\s*[:：]?");
 
     private final OrderTextAiAssist textAiAssist;
     private final OrderTextParser textParser;
@@ -175,7 +178,46 @@ public class OrderShipDraftService {
         return String.join(" ", parts);
     }
 
+    /** 没有进行中的草稿时，只有新的订单正文、清单或表格才开单。补发货人、积分到这类句子不再另开一张缺项单。 */
+    public boolean opensNewDraft(String text, byte[] spreadsheet) {
+        if (spreadsheet != null && spreadsheet.length > 0) {
+            return true;
+        }
+        if (!StringUtils.hasText(text)) {
+            return false;
+        }
+        if (textParser.looksLikeOrderText(text)) {
+            return true;
+        }
+        return !OrderLooseListParser.parse(text).getLines().isEmpty();
+    }
+
+    /** 第一句就是标准散客订单、不用再追问时，把补齐后的正文直接回给业务复制。 */
+    public boolean readyRetailOrder(String text, byte[] spreadsheet, boolean followUp) {
+        return !followUp
+                && (spreadsheet == null || spreadsheet.length == 0)
+                && textParser.looksLikeOrderText(text);
+    }
+
+    public static String retailReply(String copyText) {
+        String body = copyText == null ? "" : copyText.trim();
+        if (!StringUtils.hasText(body)) {
+            return "产品和地址已齐，可直接复制以上内容到下单群。";
+        }
+        return body + "\n\n产品和地址已齐，可直接复制以上内容到下单群。";
+    }
+
     OrderBatch recognize(String raw, byte[] spreadsheet) {
+        if (textParser.looksLikeOrderText(raw) && (spreadsheet == null || spreadsheet.length == 0)) {
+            OrderBatch labeled = textParser.parse(raw);
+            if (!labeled.getLines().isEmpty()) {
+                if (!mentionsMember(raw)) {
+                    labeled.setMemberName("");
+                    labeled.setMemberMobile("");
+                }
+                return labeled;
+            }
+        }
         OrderBatch batch = new OrderBatch();
         if (StringUtils.hasText(raw) && textAiAssist != null) {
             Optional<OrderBatch> ai = textAiAssist.parse(raw);
@@ -279,7 +321,11 @@ public class OrderShipDraftService {
         }
         addressEngine.enrichAll(batch);
         completeProductShorthand(batch);
-        String shared = String.join("；", manualNotes == null ? List.of() : manualNotes);
+        List<String> sheetNotes = new ArrayList<>();
+        List<String> rowNotes = new ArrayList<>();
+        splitCollected(manualNotes, sheetNotes, rowNotes);
+        batch.setDisplayCollected(String.join("\n", sheetNotes));
+        String rowShared = String.join("；", rowNotes);
         String lastKey = null;
         for (OrderLine line : batch.getLines()) {
             StringBuilder sb = new StringBuilder();
@@ -293,10 +339,43 @@ public class OrderShipDraftService {
             }
             String key = receiverKey(line);
             if (!key.equals(lastKey)) {
-                append(sb, shared);
+                append(sb, rowShared);
                 lastKey = key;
             }
-            line.setDisplayInfoRemark(sb.toString());
+            line.setDisplayInfoRemark(sb.toString().replace("手动收集", ""));
+        }
+    }
+
+    /** 发货人、会员、积分到整单只有一份，放到确认图最上面；其余仍留在行内信息备注。 */
+    private static void splitCollected(List<String> notes, List<String> sheetNotes, List<String> rowNotes) {
+        String sender = "";
+        String senderPhone = "";
+        String member = "";
+        String points = "";
+        if (notes != null) {
+            for (String note : notes) {
+                String text = note == null ? "" : note.replace("手动收集：", "").replace("手动收集:", "").trim();
+                if (!StringUtils.hasText(text)) {
+                    continue;
+                }
+                if (text.startsWith("发货人电话")) {
+                    senderPhone = text.substring("发货人电话".length()).trim();
+                } else if (text.startsWith("发货人")) {
+                    sender = text.substring("发货人".length()).trim();
+                } else if (text.startsWith("会员")) {
+                    member = text.substring("会员".length()).trim();
+                } else if (text.startsWith("积分到")) {
+                    points = text.substring("积分到".length()).trim();
+                } else {
+                    rowNotes.add(text);
+                }
+            }
+        }
+        if (StringUtils.hasText(sender) || StringUtils.hasText(senderPhone)) {
+            sheetNotes.add(("发货人 " + sender + " " + senderPhone).replaceAll("\\s+", " ").trim());
+        }
+        if (StringUtils.hasText(member) || StringUtils.hasText(points)) {
+            sheetNotes.add(("积分到 " + member + " " + points).replaceAll("\\s+", " ").trim());
         }
     }
 
@@ -466,6 +545,40 @@ public class OrderShipDraftService {
         }
     }
 
+    static String personName(String name) {
+        if (!StringUtils.hasText(name)) {
+            return "";
+        }
+        String text = name.trim();
+        int cut = text.length();
+        for (String mark : new String[]{"积分到", "会员", "发货人", "发件人", "寄件人", "收货人", "收件人", "地址"}) {
+            int index = text.indexOf(mark);
+            if (index > 0 && index < cut) {
+                cut = index;
+            }
+        }
+        return text.substring(0, cut).replaceAll("\\s+", " ").trim();
+    }
+
+    private static List<String[]> splitInlineLabels(String line) {
+        Matcher matcher = INLINE_LABEL.matcher(line);
+        List<int[]> spans = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        while (matcher.find()) {
+            spans.add(new int[]{matcher.start(1), matcher.end()});
+            labels.add(matcher.group(1));
+        }
+        if (spans.isEmpty()) {
+            return List.of();
+        }
+        List<String[]> pieces = new ArrayList<>();
+        for (int i = 0; i < spans.size(); i++) {
+            int valueEnd = i + 1 < spans.size() ? spans.get(i + 1)[0] : line.length();
+            pieces.add(new String[]{labels.get(i), line.substring(spans.get(i)[1], valueEnd).trim()});
+        }
+        return pieces;
+    }
+
     private void applyLoose(OrderBatch batch, String raw) {
         if (!StringUtils.hasText(raw) || batch == null) {
             return;
@@ -477,11 +590,13 @@ public class OrderShipDraftService {
             if (!StringUtils.hasText(line)) {
                 continue;
             }
-            Matcher matcher = LABEL.matcher(line);
-            if (matcher.matches()) {
-                applyLabel(batch, matcher.group(1), matcher.group(2) == null ? "" : matcher.group(2).trim());
-            } else {
+            List<String[]> labeled = splitInlineLabels(line);
+            if (labeled.isEmpty()) {
                 unlabeled.add(line);
+            } else {
+                for (String[] piece : labeled) {
+                    applyLabel(batch, piece[0], piece[1]);
+                }
             }
         }
         for (String line : unlabeled) {
@@ -527,8 +642,9 @@ public class OrderShipDraftService {
         switch (label) {
             case "发货人", "发件人", "寄件人" -> {
                 String[] nm = OrderAddressEngine.splitNameMobile(value);
-                if (StringUtils.hasText(nm[0])) {
-                    setSenderName(batch, nm[0]);
+                String name = personName(nm[0]);
+                if (StringUtils.hasText(name)) {
+                    setSenderName(batch, name);
                 }
                 if (phoneOk(nm[1])) {
                     setSenderMobile(batch, nm[1]);
@@ -567,8 +683,9 @@ public class OrderShipDraftService {
             }
             case "积分到", "会员" -> {
                 String[] nm = OrderAddressEngine.splitNameMobile(value);
-                if (StringUtils.hasText(nm[0])) {
-                    batch.setMemberName(nm[0]);
+                String name = personName(nm[0]);
+                if (StringUtils.hasText(name)) {
+                    batch.setMemberName(name);
                 }
                 if (phoneOk(nm[1])) {
                     batch.setMemberMobile(nm[1]);

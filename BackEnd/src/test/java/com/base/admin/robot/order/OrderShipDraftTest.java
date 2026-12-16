@@ -52,7 +52,11 @@ class OrderShipDraftTest {
         assertTrue(done.png().length > 32);
         String remark = done.draft().getBatch().getLines().get(0).getDisplayInfoRemark();
         assertTrue(remark.contains("三明市"), remark);
-        assertTrue(remark.contains("手动收集"), remark);
+        assertFalse(remark.contains("手动收集"), remark);
+        assertFalse(remark.contains("王五"), remark);
+        String head = done.draft().getBatch().getDisplayCollected();
+        assertTrue(head.contains("积分到 王五 13700000000"), head);
+        assertFalse(head.contains("手动收集"), head);
         assertFalse(workbookText(done.excel()).contains("信息备注"));
         assertFalse(workbookText(done.excel()).contains("手动收集"));
     }
@@ -194,6 +198,61 @@ class OrderShipDraftTest {
         assertEquals("全羊", filled.draft().getBatch().getLines().get(1).getProductName());
         assertTrue(filled.draft().getBatch().getLines().get(0).isAutoQuantity());
         assertTrue(filled.draft().getBatch().getLines().get(0).getDisplayInfoRemark().contains("数量按1"));
+    }
+
+    @Test
+    void sameLineSenderAndMemberDoNotGlueIntoSenderName() throws Exception {
+        String partial = """
+                收件人1：李四13900000000
+                地址：浙江省杭州市西湖区文三路100号
+                产品：
+                全羊 1件
+                """;
+        OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), partial, null, false);
+        assertFalse(asked.ready());
+        OrderShipDraftService.Result done = service.accept(asked.draft(),
+                "发货人 张三 13800138000 积分到 张三 13800138000", null, true);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        OrderLine line = done.draft().getBatch().getLines().get(0);
+        assertEquals("张三", line.getSenderName());
+        assertEquals("13800138000", line.getSenderMobile());
+        assertEquals("张三", done.draft().getBatch().getMemberName());
+        assertEquals("13800138000", done.draft().getBatch().getMemberMobile());
+        String sheet = workbookText(done.excel());
+        assertFalse(sheet.contains("积分到"), sheet);
+        assertTrue(sheet.contains("张三"), sheet);
+    }
+
+    @Test
+    void completeRetailOrderReturnsPasteableText() throws Exception {
+        String text = """
+                发件人：杨继军13970080919
+                收件人2：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                产品：
+                冰碴全羊 1件
+
+                款已付：16:18/16：19
+                积分到：13970080919
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        String copy = done.copyText();
+        assertTrue(copy.contains("发件人：杨继军13970080919"), copy);
+        assertTrue(copy.contains("收件人1：里斯17770089897"), copy);
+        assertTrue(copy.contains("东湖区"), copy);
+        assertTrue(copy.contains("冰碴全羊 1件"), copy);
+        assertTrue(copy.contains("款已付：16:18/16：19"), copy);
+        assertTrue(copy.contains("积分到：13970080919"), copy);
+        assertTrue(copy.contains("营业员：小雪"), copy);
+        String reply = OrderShipDraftService.retailReply(copy);
+        assertTrue(reply.startsWith("发件人："));
+        assertTrue(reply.contains("可直接复制以上内容到下单群"));
+        assertTrue(service.readyRetailOrder(text, null, false));
+        assertFalse(service.readyRetailOrder(text, null, true));
+        assertFalse(service.opensNewDraft("发货人 张三 13800138000 积分到 张三 13800138000", null));
+        assertTrue(service.opensNewDraft(text, null));
     }
 
     private static String workbookText(byte[] excel) throws Exception {
