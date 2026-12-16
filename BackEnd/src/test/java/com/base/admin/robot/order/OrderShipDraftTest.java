@@ -288,6 +288,43 @@ class OrderShipDraftTest {
     }
 
     @Test
+    void hotlineSenderEntersRetailCopyWithoutAskingPhone() throws Exception {
+        String text = """
+                发件人：小巴依4000005181
+                收件人：周政15074015576
+                地址：湖南省-岳阳市-临湘市云湖水岸3栋1502
+                产品：
+                草膘牛精选 1件
+                新疆胡杨鸽  1件
+                备注：一起到货
+
+                款扣肉票：23100127  差价已补13:07
+                营业员：颖儿
+                """;
+        OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        assertTrue(service.readyRetailOrder(text, null, false));
+        OrderLine line = done.draft().getBatch().getLines().get(0);
+        assertEquals("小巴依", line.getSenderName());
+        assertEquals("4000005181", line.getSenderMobile());
+        assertEquals("周政", line.getReceiverName());
+        assertEquals("15074015576", line.getReceiverMobile());
+        assertEquals("颖儿", done.draft().getBatch().getSalesperson());
+        assertTrue(line.getFullAddress().contains("岳阳市"), line.getFullAddress());
+        assertTrue(line.getFullAddress().contains("临湘市"), line.getFullAddress());
+        String reply = OrderShipDraftService.retailReply(done.copyText());
+        assertTrue(reply.contains("发件人：小巴依4000005181"), reply);
+        assertTrue(reply.contains("收件人1：周政15074015576"), reply);
+        assertTrue(reply.contains("草膘牛精选 1件"), reply);
+        assertTrue(reply.contains("新疆胡杨鸽 1件"), reply);
+        assertTrue(reply.contains("一起到货"), reply);
+        assertTrue(reply.contains("款扣肉票：23100127"), reply);
+        assertTrue(reply.contains("营业员：颖儿"), reply);
+        assertTrue(reply.contains("可直接复制以上内容到下单群"), reply);
+        assertFalse(reply.contains("该笔订单缺少"), reply);
+    }
+
+    @Test
     void countyLevelCityAndLandmarkFillDistrict() {
         OrderAddressEngine engine = new OrderAddressEngine();
         OrderLine shaodong = new OrderLine();

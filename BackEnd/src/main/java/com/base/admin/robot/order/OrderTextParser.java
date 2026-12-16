@@ -27,6 +27,8 @@ public class OrderTextParser {
             "^(.+?)\\s*(\\d+(?:\\.\\d+)?)\\s*件\\s*$");
     private static final Pattern PAY = Pattern.compile(
             "款已付\\s*[:：]?\\s*(.+)");
+    private static final Pattern MEAT_TICKET = Pattern.compile(
+            "^款扣\\S*\\s*[:：]\\s*(.+)$");
     private static final Pattern MEMBER = Pattern.compile(
             "积分到\\s*[:：]?\\s*(.+)");
     private static final Pattern SALES = Pattern.compile(
@@ -68,6 +70,14 @@ public class OrderTextParser {
                 draft = null;
                 inProducts = false;
                 batch.setPayTime(pay.group(1).trim());
+                continue;
+            }
+            Matcher meat = MEAT_TICKET.matcher(line);
+            if (meat.find()) {
+                flush(drafts, draft);
+                draft = null;
+                inProducts = false;
+                batch.setPayTime("款扣肉票：" + meat.group(1).trim());
                 continue;
             }
             Matcher member = MEMBER.matcher(line);

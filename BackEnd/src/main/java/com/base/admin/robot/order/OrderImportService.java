@@ -202,7 +202,12 @@ public class OrderImportService {
             sb.append("备注：").append(batch.getFooterRemark().trim()).append('\n');
         }
         if (StringUtils.hasText(batch.getPayTime())) {
-            sb.append("款已付：").append(batch.getPayTime()).append('\n');
+            String pay = batch.getPayTime().trim();
+            if (pay.startsWith("款")) {
+                sb.append(pay).append('\n');
+            } else {
+                sb.append("款已付：").append(pay).append('\n');
+            }
         }
         if (StringUtils.hasText(batch.getMemberMobile()) || StringUtils.hasText(batch.getMemberName())) {
             sb.append("积分到：").append(nullToEmpty(batch.getMemberName()))

@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 @Component
 public class OrderAddressEngine {
 
-    private static final Pattern MOBILE = Pattern.compile("1\\d{10}");
+    private static final Pattern MOBILE = Pattern.compile("(?:1\\d{10}|400\\d{7})");
     private static final Pattern PROVINCE = Pattern.compile(
             "^((?:北京|天津|上海|重庆)市?|[\u4e00-\u9fa5]{2,12}(?:省|自治区|特别行政区))");
     /** 非贪婪：先匹配第一个「市」，避免「湘潭市湘乡市」被收成一个市名。湘乡市是县级市，应落到区县。 */

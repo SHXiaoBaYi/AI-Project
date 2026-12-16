@@ -114,10 +114,10 @@ public class OrderShipDraftService {
         shareBigCustomer(next, draft.getCorpus());
         finish(next, draft.getManualNotes(), false);
         draft.setBatch(next);
-        List<String> missing = missingOf(next);
+        List<String> missing = missingFor(next, text, spreadsheet);
         if (missing.isEmpty()) {
             finish(next, draft.getManualNotes(), true);
-            missing = missingOf(next);
+            missing = missingFor(next, text, spreadsheet);
         }
         if (!missing.isEmpty()) {
             return new Result(draft, missing, null, null, OrderImportService.formatCopyText(next));
@@ -128,9 +128,21 @@ public class OrderShipDraftService {
     }
 
     /**
+     * 散客正文没写积分到时不追问会员，避免整段可复制订单被拦成大客户追问。
      * 大客户一次只问当前最缺的一项，避免一条消息把发货人、会员、营业员、商品全堆上被截断。
      * 发货人和发货人电话算同一问。业务一次回复里写了多项，仍然全部收下。
      */
+    private List<String> missingFor(OrderBatch batch, String text, byte[] spreadsheet) {
+        List<String> missing = new ArrayList<>(missingOf(batch));
+        boolean retail = (spreadsheet == null || spreadsheet.length == 0)
+                && textParser.looksLikeOrderText(text)
+                && !mentionsMember(text);
+        if (retail) {
+            missing.removeIf(item -> item.contains("会员") || item.contains("积分"));
+        }
+        return missing;
+    }
+
     public static String askText(List<String> missing) {
         List<String> one = firstQuestion(missing);
         LinkedHashSet<String> labels = new LinkedHashSet<>();
