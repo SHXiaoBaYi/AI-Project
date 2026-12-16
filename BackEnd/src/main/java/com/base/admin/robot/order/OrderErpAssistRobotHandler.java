@@ -832,7 +832,7 @@ public class OrderErpAssistRobotHandler {
                     false, error);
             return info;
         }
-        String orderFacts = collectedBasic(hit, parsed);
+        String orderFacts = orderFacts(hit, parsed);
         String traceFacts = formatRoutes(hit);
         String script = wantReply ? customerScript(scene, hit, parsed) : "";
         String intent = scene == null ? "" : scene.intent();
@@ -893,28 +893,42 @@ public class OrderErpAssistRobotHandler {
             }
             return isErpCallFailure(error) ? "ERP查询失败：" + error : "ERP查无此订单";
         }
-        String orderFacts = collectedBasic(hit, parsed);
+        String orderFacts = orderFacts(hit, parsed);
         String traceFacts = formatRoutes(hit);
         return "### 订单基本信息\n" + orderFacts
                 + "\n\n### 物流轨迹\n" + (StringUtils.hasText(traceFacts) ? traceFacts : "暂无物流轨迹");
     }
 
     /**
-     * 订单号只用来确认企得宝里有这笔单。基本信息按下单群近 90 天、收件人手机号取收集到的营业员、购买人、会员。
+     * 下单群近 90 天收集到了购买人、会员、营业员时，基本信息用收集结果。
+     * 两个机器人都没收集到时，改展示企得宝接口已经返回的订单信息，不把这笔单说成超出一个季度。
+     */
+    private String orderFacts(OnlineKfDebaoTraceVO.OrderTrace hit, OrderLogisticsUtteranceParser.Parsed parsed) {
+        String collected = collectedBasic(hit, parsed);
+        if (StringUtils.hasText(collected)) {
+            return collected;
+        }
+        String erp = erpFacts(hit, parsed);
+        return StringUtils.hasText(erp) ? erp : "ERP已查到该订单，接口没有返回可展示的基本信息";
+    }
+
+    /**
+     * 订单号只用来确认企得宝里有这笔单。收集到的基本信息按下单群近 90 天、收件人手机号取营业员、购买人、会员。
      * 购买人是发件人。会员只取积分到。发件人和收件人是同一人时另标自买。没有营业员就留空。
+     * 没有收集记录时返回空，由调用方改展示企得宝字段。同一收货人手机号有多笔收录时，每笔都展示。
      */
     private String collectedBasic(OnlineKfDebaoTraceVO.OrderTrace hit, OrderLogisticsUtteranceParser.Parsed parsed) {
         String mobile = digits(firstNonBlank(
                 hit == null ? "" : hit.getReceiverMobile(),
                 parsed == null ? "" : parsed.mobile()));
         if (mobile.length() < 11) {
-            return QUARTER_LIMIT;
+            return "";
         }
         List<Map<String, Object>> rows;
         try {
             rows = jdbc.queryForList("""
                     SELECT source_msg_id, sender_name, sender_mobile, receiver_name, receiver_mobile,
-                           salesperson, normalized_text, create_time
+                           salesperson, product_name, normalized_text, create_time
                       FROM robot_order_line
                      WHERE is_active = 1
                        AND create_time >= ?
@@ -925,63 +939,121 @@ public class OrderErpAssistRobotHandler {
                     "%" + mobile + "%");
         } catch (Exception ex) {
             log.warn("load collected orders failed mobile={}: {}", mobile, ex.getMessage());
-            return QUARTER_LIMIT;
+            return "";
         }
-        java.util.LinkedHashMap<String, Map<String, Object>> distinct = new java.util.LinkedHashMap<>();
-        for (Map<String, Object> row : rows) {
-            String key = str(row.get("source_msg_id"));
-            if (!StringUtils.hasText(key)) {
-                key = str(row.get("normalized_text"));
-            }
-            if (!StringUtils.hasText(key)) {
-                key = str(row.get("create_time"));
-            }
-            distinct.putIfAbsent(key, row);
-        }
-        StringBuilder sb = new StringBuilder();
-        for (Map<String, Object> row : distinct.values()) {
-            String block = formatCollected(row, mobile);
-            if (!StringUtils.hasText(block)) {
-                continue;
-            }
-            if (!sb.isEmpty()) {
-                sb.append("\n\n");
-            }
-            sb.append(block);
-        }
-        return sb.isEmpty() ? QUARTER_LIMIT : sb.toString();
+        return String.join("\n\n", collectedBlocks(rows, mobile, textParser));
     }
 
-    private String formatCollected(Map<String, Object> row, String receiverMobile) {
+    /** 企得宝订单头里有值的项才写出来。会员、积分到仍只来自下单群收集，这里不拿下单人顶替。 */
+    static String erpFacts(OnlineKfDebaoTraceVO.OrderTrace hit, OrderLogisticsUtteranceParser.Parsed parsed) {
+        if (hit == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        line(sb, pair("订单号", firstNonBlank(hit.getOrderNo(), parsed == null ? "" : parsed.orderNo())));
+        line(sb, pair("店铺", firstNonBlank(hit.getShopName(), parsed == null ? "" : parsed.shopOrChannel())));
+        line(sb, pair("下单时间", hit.getOrderTime()));
+        line(sb, pair("状态", orderStatusText(hit.getOrderStatus())));
+        line(sb, pair("收件人", joinNamePhone(
+                firstNonBlank(hit.getReceiverName(), parsed == null ? "" : parsed.receiverName()),
+                firstNonBlank(hit.getReceiverMobile(), parsed == null ? "" : parsed.mobile()))));
+        String address = joinNamePhone(hit.getReceiverRegion(), hit.getReceiverAddress());
+        line(sb, pair("地址", address));
+        line(sb, pair("商品", hit.getGoodsSummary()));
+        line(sb, pair("发货人", hit.getSenderName()));
+        line(sb, pair("下单人", joinNamePhone(hit.getBuyerName(), hit.getBuyerContact())));
+        line(sb, pair("营业员", hit.getSalesperson()));
+        line(sb, pair("卖家备注", hit.getSellerMessage()));
+        line(sb, pair("买家留言", hit.getBuyerMessage()));
+        line(sb, pair("系统备注", hit.getSystemRemark()));
+        return sb.toString().trim();
+    }
+
+    private static String orderStatusText(String code) {
+        String value = code == null ? "" : code.trim();
+        return switch (value) {
+            case "0" -> "未审核";
+            case "1" -> "已审核";
+            case "2" -> "待财审";
+            case "9" -> "作废";
+            default -> value;
+        };
+    }
+
+    /**
+     * 同一手机号命中的每一笔收录都留下。同一次收录里的多行只解析一遍。
+     * 不同时间、不同购买人、会员、营业员或商品的收录各自成段。
+     */
+    static List<String> collectedBlocks(List<Map<String, Object>> rows, String receiverMobile, OrderTextParser parser) {
+        java.util.LinkedHashSet<String> seenPaste = new java.util.LinkedHashSet<>();
+        java.util.LinkedHashSet<String> blocks = new java.util.LinkedHashSet<>();
+        if (rows == null) {
+            return List.of();
+        }
+        for (Map<String, Object> row : rows) {
+            if (row == null) {
+                continue;
+            }
+            String text = str(row.get("normalized_text"));
+            if (StringUtils.hasText(text) && !seenPaste.add(text + "\n@" + str(row.get("create_time")))) {
+                continue;
+            }
+            for (String block : blocksOf(row, receiverMobile, parser)) {
+                if (StringUtils.hasText(block)) {
+                    blocks.add(block);
+                }
+            }
+        }
+        return new ArrayList<>(blocks);
+    }
+
+    private static List<String> blocksOf(Map<String, Object> row, String receiverMobile, OrderTextParser parser) {
         String text = str(row.get("normalized_text"));
-        OrderBatch batch = StringUtils.hasText(text) && textParser != null ? textParser.parse(text) : new OrderBatch();
-        OrderLine matched = null;
+        OrderBatch batch = StringUtils.hasText(text) && parser != null ? parser.parse(text) : new OrderBatch();
+        List<OrderLine> hits = new ArrayList<>();
         if (batch.getLines() != null) {
             for (OrderLine line : batch.getLines()) {
                 if (line != null && digits(line.getReceiverMobile()).contains(receiverMobile)) {
-                    matched = line;
-                    break;
+                    hits.add(line);
                 }
             }
-            if (matched == null && !batch.getLines().isEmpty()) {
-                matched = batch.getLines().get(0);
+        }
+        if (hits.isEmpty()) {
+            String block = identityOf(row, null, batch, text);
+            return StringUtils.hasText(block) ? List.of(block) : List.of();
+        }
+        java.util.LinkedHashSet<String> blocks = new java.util.LinkedHashSet<>();
+        for (OrderLine line : hits) {
+            String block = identityOf(row, line, batch, text);
+            if (StringUtils.hasText(block)) {
+                blocks.add(block);
             }
         }
+        return new ArrayList<>(blocks);
+    }
+
+    private static String identityOf(Map<String, Object> row, OrderLine matched, OrderBatch batch, String text) {
         String senderName = firstNonBlank(matched == null ? "" : matched.getSenderName(), str(row.get("sender_name")));
         String senderMobile = firstNonBlank(matched == null ? "" : matched.getSenderMobile(), str(row.get("sender_mobile")));
         String recvName = firstNonBlank(matched == null ? "" : matched.getReceiverName(), str(row.get("receiver_name")));
         String recvMobile = firstNonBlank(matched == null ? "" : matched.getReceiverMobile(), str(row.get("receiver_mobile")));
-        String salesperson = firstNonBlank(batch.getSalesperson(), str(row.get("salesperson")));
+        String salesperson = firstNonBlank(batch == null ? "" : batch.getSalesperson(), str(row.get("salesperson")));
         boolean wrotePoints = text.contains("积分到");
-        String member = wrotePoints ? joinNamePhone(batch.getMemberName(), batch.getMemberMobile()) : "";
+        String member = wrotePoints && batch != null ? joinNamePhone(batch.getMemberName(), batch.getMemberMobile()) : "";
         boolean self = sameParty(senderName, senderMobile, recvName, recvMobile);
         String buyer = joinNamePhone(senderName, senderMobile);
+        String product = firstNonBlank(matched == null ? "" : matched.getProductName(), str(row.get("product_name")));
         Object at = row.get("create_time");
-        return formatCollectedIdentity(at == null ? "" : String.valueOf(at), buyer, member, salesperson, self);
+        return formatCollectedIdentity(at == null ? "" : String.valueOf(at), buyer, member, salesperson, self, product);
     }
 
-    /** 会员只展示积分到。自买单独成行，不写进会员。 */
+    /** 会员只展示积分到。自买单独成行，不写进会员。商品用来区分同一手机号的多笔收录。 */
     static String formatCollectedIdentity(String when, String buyer, String member, String salesperson, boolean selfBuy) {
+        return formatCollectedIdentity(when, buyer, member, salesperson, selfBuy, "");
+    }
+
+    static String formatCollectedIdentity(String when, String buyer, String member, String salesperson,
+                                          boolean selfBuy, String product) {
         StringBuilder sb = new StringBuilder();
         if (StringUtils.hasText(when)) {
             sb.append(when.trim());
@@ -989,6 +1061,7 @@ public class OrderErpAssistRobotHandler {
         line(sb, pair("购买人", buyer));
         line(sb, pair("会员", member));
         line(sb, pair("营业员", salesperson));
+        line(sb, pair("商品", product));
         if (selfBuy) {
             line(sb, "自买");
         }
@@ -1022,8 +1095,6 @@ public class OrderErpAssistRobotHandler {
         }
         return sb.toString();
     }
-
-    private static final String QUARTER_LIMIT = "小工具仅支持查一个季度的订单信息";
 
     private String customerScript(OrderTraceReplyAiAssist.Scene scene,
                                   OnlineKfDebaoTraceVO.OrderTrace hit,
