@@ -171,19 +171,16 @@ public class OrderImportRobotHandler {
     /** 发货单机器人：功能说明与建议用法。 */
     public static RobotReply shipCapabilityReply() {
         return RobotReply.text("""
-                我是发货单机器人，只在单聊使用。
+                我是发货单机器人，只在单聊使用。三种用法：
 
-                【能做什么】
-                1）收单 — 文字、图片、Excel、Word 都会先识别成发货单
-                2）追问 — 缺发货人、发货人电话、收货人、收货人电话、收货人地址、会员、积分到、营业员、商品名称、商品数量时继续问，齐了才出单
-                3）出单 — 发标准发货单 Excel（不含信息备注列），并回一张带信息备注的完整截图。备注里是自动补上的和追问收集到的内容
-                4）时段汇总 — 发「生成发货单」汇总当前时段；当前没有则用上一段。B（14:00–20:00）、A（20:00–次日14:00）到点后也会推上一段
+                一、散客
+                把带营业员、收件人、货品、地址、发件人的文字发过来。我补全产品和地址，回一段可以直接复制到下单群的文字。
 
-                【建议怎么用】
-                · 直接把订单文字、截图、表格或文档发过来
-                · 缺什么我问什么，补完就出发货单
-                · 正在补一张单时，回复「生成发货单」会按已收集的内容出这一张
-                · 群里仍由小灵通收录，A/B 时段再出 ERP 导入表
+                二、大客户批量
+                发清单、表格或文档。地址和商品按整批补。缺发货人、营业员、商品时一次只问一项。回复「终止收集」则这张单作废。齐了回确认图，并回一份标准发货单，可以发到下单群，ERP 订单助手也能识别。
+
+                三、生成发货单
+                发「生成发货单」，把这个时段里已经收下的订单合成一个发货单文件。当前时段没有，就用上一段。
 
                 也可直接发：帮助 / 你会什么 / 怎么用""");
     }
@@ -528,7 +525,7 @@ public class OrderImportRobotHandler {
             return Optional.empty();
         }
         String said = caption == null ? "" : caption.trim();
-        boolean cancel = "取消".equals(said) || "算了".equals(said) || "不用了".equals(said);
+        boolean cancel = stopCollecting(said);
         boolean help = OrderErpAssistRobotHandler.isCapabilityQuestion(said);
         boolean trigger = isTriggerOnly(said);
         RobotSessionService.Session peeked = sessionService.peek("1", conversationId, staffId);
@@ -543,7 +540,7 @@ public class OrderImportRobotHandler {
                 return Optional.empty();
             }
             sessionService.clear(peeked.sessionKey());
-            return Optional.of("已退出这张发货单。要重新做，直接把订单再发一次。");
+            return Optional.of("这张单已作废。要重新做，直接把订单再发一次。");
         }
         if (!waiting && trigger && !fileBacked) {
             return Optional.empty();
@@ -578,6 +575,18 @@ public class OrderImportRobotHandler {
                 rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, ask);
                 return Optional.of(ask);
             }
+            boolean retail = shipDraftService.readyRetailOrder(incoming, spreadsheet, waiting && hasInput);
+            if (retail) {
+                if (StringUtils.hasText(result.copyText())) {
+                    orderInboxService.collect(conversationId, staffId, result.copyText());
+                    structuredStoreService.saveRawAndLines("SHIP", "ship_dm", "1",
+                            conversationId, staffId, "", "TEXT", "", result.copyText(), true);
+                }
+                sessionService.clear(session.sessionKey());
+                String copy = OrderShipDraftService.retailReply(result.copyText());
+                rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, copy);
+                return Optional.of(copy);
+            }
             String failure = sendShipFileAndImage(staffId, result.excel(), result.png());
             if (StringUtils.hasText(failure)) {
                 saveDraft(session, result.draft());
@@ -591,16 +600,18 @@ public class OrderImportRobotHandler {
                         conversationId, staffId, "", "TEXT", "", result.copyText(), true);
             }
             sessionService.clear(session.sessionKey());
-            boolean retail = shipDraftService.readyRetailOrder(incoming, spreadsheet, waiting && hasInput);
-            String done = retail
-                    ? OrderShipDraftService.retailReply(result.copyText())
-                    : "发货单已生成。Excel 是标准发货单，不含信息备注列。截图里的信息备注写了自动补全和追问收集到的内容。";
+            String done = "发货单已生成。确认图可以直接看。Excel 是标准发货单，可以发到下单群，ERP 订单助手也能识别。";
             rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, done);
             return Optional.of(done);
         } catch (Exception ex) {
             log.warn("ship draft intake failed: {}", ex.getMessage());
             return Optional.of("这张发货单没生成：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
         }
+    }
+
+    static boolean stopCollecting(String said) {
+        String s = said == null ? "" : said.replaceAll("\\s+", "");
+        return "终止收集".equals(s) || "取消".equals(s) || "算了".equals(s) || "不用了".equals(s);
     }
 
     private static boolean slotFillOnly(String said) {

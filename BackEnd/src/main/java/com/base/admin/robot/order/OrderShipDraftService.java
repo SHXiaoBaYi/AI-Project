@@ -127,19 +127,41 @@ public class OrderShipDraftService {
         return new Result(draft, List.of(), excel, png, OrderImportService.formatCopyText(next));
     }
 
+    /**
+     * 大客户一次只问当前最缺的一项，避免一条消息把发货人、会员、营业员、商品全堆上被截断。
+     * 发货人和发货人电话算同一问。业务一次回复里写了多项，仍然全部收下。
+     */
     public static String askText(List<String> missing) {
+        List<String> one = firstQuestion(missing);
         LinkedHashSet<String> labels = new LinkedHashSet<>();
-        List<String> raw = new ArrayList<>();
+        for (String item : one) {
+            labels.add(askLabel(item));
+        }
+        if (labels.isEmpty()) {
+            return "";
+        }
+        return "该笔订单缺少 " + String.join("，", labels) + "？\n例如：" + exampleOf(one)
+                + "\n回复「终止收集」则这张单作废。";
+    }
+
+    static List<String> firstQuestion(List<String> missing) {
+        List<String> pending = new ArrayList<>();
         if (missing != null) {
             for (String item : missing) {
-                if (!StringUtils.hasText(item)) {
-                    continue;
+                if (StringUtils.hasText(item)) {
+                    pending.add(item.trim());
                 }
-                raw.add(item.trim());
-                labels.add(askLabel(item.trim()));
             }
         }
-        return "该笔订单缺少 " + String.join("，", labels) + "？\n例如：" + exampleOf(raw);
+        if (pending.isEmpty()) {
+            return List.of();
+        }
+        List<String> one = new ArrayList<>();
+        one.add(pending.get(0));
+        if ("发货人".equals(pending.get(0)) && pending.size() > 1 && "发货人电话".equals(pending.get(1))) {
+            one.add(pending.get(1));
+        }
+        return one;
     }
 
     private static String askLabel(String item) {

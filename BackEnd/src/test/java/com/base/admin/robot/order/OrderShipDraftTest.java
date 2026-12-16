@@ -44,10 +44,9 @@ class OrderShipDraftTest {
         OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), partial, null, false);
         assertFalse(asked.ready());
         String ask = OrderShipDraftService.askText(asked.missing());
-        assertTrue(ask.contains("会员"));
-        assertTrue(ask.contains("积分到"));
-        assertTrue(ask.contains("营业员"));
-        assertTrue(ask.contains("数量"));
+        assertTrue(ask.contains("数量"), ask);
+        assertFalse(ask.contains("营业员"), ask);
+        assertTrue(ask.contains("终止收集"), ask);
 
         OrderShipDraftService.Result done = service.accept(asked.draft(), """
                 会员 王五 13700000000
@@ -141,9 +140,10 @@ class OrderShipDraftTest {
         OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), list, null, false);
         assertFalse(asked.ready());
         String ask = OrderShipDraftService.askText(asked.missing());
-        assertTrue(ask.contains("发货人"));
-        assertTrue(ask.contains("会员积分到哪里"));
-        assertTrue(ask.contains("营业员"));
+        assertTrue(ask.contains("发货人"), ask);
+        assertFalse(ask.contains("会员积分到哪里"), ask);
+        assertFalse(ask.contains("营业员"), ask);
+        assertTrue(ask.contains("终止收集"), ask);
         assertTrue(ask.startsWith("该笔订单缺少"));
         assertFalse(ask.contains("还不完整"));
         assertFalse(ask.contains("AI"));
@@ -269,6 +269,7 @@ class OrderShipDraftTest {
         String copy = done.copyText();
         assertTrue(copy.contains("发件人：杨继军13970080919"), copy);
         assertTrue(copy.contains("收件人1：里斯17770089897"), copy);
+        assertTrue(copy.contains("江西省南昌市东湖区"), copy);
         assertTrue(copy.contains("东湖区"), copy);
         assertTrue(copy.contains("冰碴全羊 1件"), copy);
         assertTrue(copy.contains("款已付：16:18/16：19"), copy);
@@ -354,20 +355,22 @@ class OrderShipDraftTest {
                 new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser()),
                 new CatalogGoods(catalog));
         String first = """
+                发件人：张三13800138000
                 收件人1：李四13900000000
                 地址：浙江省杭州市西湖区文三路100号
                 产品：
                 牛肉 1件
                 羊 1件
+                积分到：张三13800138000
+                营业员：小雪
                 """;
         OrderShipDraftService.Result asked = asking.accept(new OrderShipDraftService.Draft(), first, null, false);
         String ask = OrderShipDraftService.askText(asked.missing());
         assertTrue(ask.contains("羊具体是哪种商品"), ask);
         assertFalse(ask.contains("牛肉具体是哪种商品"), ask);
+        assertFalse(ask.contains("发货人"), ask);
 
-        OrderShipDraftService.Result done = asking.accept(asked.draft(),
-                "发货人 张三 13800138000 积分到 张三 13800138000 冰碴驹俐全羊 1件 营业员 小雪",
-                null, true);
+        OrderShipDraftService.Result done = asking.accept(asked.draft(), "冰碴驹俐全羊 1件", null, true);
         String again = OrderShipDraftService.askText(done.missing());
         assertFalse(again.contains("羊具体是哪种商品"), again);
         assertEquals("牛肉", done.draft().getBatch().getLines().get(0).getProductName());
@@ -456,6 +459,81 @@ class OrderShipDraftTest {
     }
 
     @Test
+    void bigCustomerCollectsOneFieldAtATimeThenReturnsSheetErpCanRead() throws Exception {
+        String list = """
+                文件名：订羊.docx
+                1、浙江省宁波市鄞州区钟公庙街道美邸园小区1-2006
+                莫磊13900000001 1只
+                2、浙江省杭州市西湖区文三路100号
+                吴航13900000002 2只
+                """;
+        OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), list, null, false);
+        String askSender = OrderShipDraftService.askText(asked.missing());
+        assertTrue(askSender.contains("发货人"), askSender);
+        assertFalse(askSender.contains("会员"), askSender);
+        assertEquals(2, OrderShipDraftService.firstQuestion(asked.missing()).size());
+
+        OrderShipDraftService.Result afterSender = service.accept(asked.draft(),
+                "发货人 王利 17200000000", null, true);
+        String askMember = OrderShipDraftService.askText(afterSender.missing());
+        assertTrue(askMember.contains("会员积分到哪里"), askMember);
+        assertFalse(askMember.contains("营业员"), askMember);
+
+        OrderShipDraftService.Result afterMember = service.accept(afterSender.draft(),
+                "积分到 王利 17200000000", null, true);
+        String askSales = OrderShipDraftService.askText(afterMember.missing());
+        assertTrue(askSales.contains("营业员"), askSales);
+        assertFalse(askSales.contains("发货人"), askSales);
+
+        OrderShipDraftService.Result done = service.accept(afterMember.draft(), "营业员 小雪", null, true);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        assertTrue(done.png().length > 32);
+        OrderBatch recognized = new OrderShipSheetParser().parse(done.excel());
+        assertEquals(2, recognized.getLines().size());
+        assertEquals("莫磊", recognized.getLines().get(0).getReceiverName());
+        assertEquals("吴航", recognized.getLines().get(1).getReceiverName());
+        assertEquals("羊肉", recognized.getLines().get(0).getProductName());
+        assertEquals("王利", recognized.getLines().get(0).getSenderName());
+        assertTrue(OrderImportRobotHandler.stopCollecting("终止收集"));
+        assertTrue(OrderImportRobotHandler.stopCollecting("取消"));
+        assertFalse(OrderImportRobotHandler.stopCollecting("营业员 小雪"));
+    }
+
+    @Test
+    void periodShipFileKeepsEveryCollectedOrder() throws Exception {
+        String first = """
+                发件人：张三13800138000
+                收件人1：李四13900000001
+                地址：浙江省杭州市西湖区文三路100号
+                产品：
+                冰碴全羊 1件
+                积分到：张三13800138000
+                营业员：小雪
+                """;
+        String second = """
+                发件人：张三13800138000
+                收件人1：王五13900000002
+                地址：浙江省宁波市鄞州区钟公庙街道美邸园1-2006
+                产品：
+                牛肉 2件
+                积分到：张三13800138000
+                营业员：小雪
+                """;
+        OrderTextParser parser = new OrderTextParser();
+        OrderBatch merged = OrderWindowMerger.merge(List.of(first, second), parser::parse);
+        new OrderAddressEngine().enrichAll(merged, false);
+        byte[] excel = new OrderExcelWriter().writeShipSheet(merged);
+        OrderBatch back = new OrderShipSheetParser().parse(excel);
+        assertEquals(2, back.getLines().size(), workbookText(excel));
+        assertEquals("李四", back.getLines().get(0).getReceiverName());
+        assertEquals("王五", back.getLines().get(1).getReceiverName());
+        assertEquals("冰碴全羊", back.getLines().get(0).getProductName());
+        assertEquals("牛肉", back.getLines().get(1).getProductName());
+        assertTrue(back.getLines().get(0).getRawAddress().contains("西湖区"));
+        assertTrue(back.getLines().get(1).getRawAddress().contains("鄞州区"));
+    }
+
+    @Test
     void sharedLambNameDoesNotBlockBigCustomerWhenCatalogHasManySheep() throws Exception {
         List<DebaoPopClient.SysGoods> catalog = List.of(
                 new DebaoPopClient.SysGoods(1L, "D1", "熏羊羔羊肉胴体", "熏羊", "", null),
@@ -517,11 +595,14 @@ class OrderShipDraftTest {
         String senderName = lines.get(0).getSenderName() == null ? "" : lines.get(0).getSenderName();
         String senderPhone = lines.get(0).getSenderMobile() == null ? "" : lines.get(0).getSenderMobile();
         boolean senderPresent = !senderName.isBlank() && senderPhone.length() >= 7;
+        assertTrue(ask.contains("终止收集"), ask);
         if (!senderPresent) {
             assertTrue(ask.contains("发货人"), ask);
+            assertFalse(ask.contains("营业员"), ask);
+        } else {
+            assertTrue(ask.contains("会员积分到哪里"), ask);
+            assertFalse(ask.contains("营业员"), ask);
         }
-        assertTrue(ask.contains("会员积分到哪里"), ask);
-        assertTrue(ask.contains("营业员"), ask);
         OrderShipDraftService.Result done = service.accept(asked.draft(), fill, null, true);
         assertTrue(done.ready(), file.getFileName() + " " + OrderShipDraftService.askText(done.missing()));
         String expectedSender = fill.contains("发货人") ? "王利" : senderName;
