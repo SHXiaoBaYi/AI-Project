@@ -21,8 +21,9 @@ import java.util.List;
 public class OrderShipCompletedImageRenderer {
 
     private static final int WIDTH = 750;
-    private static final int[] COL_W = {110, 250, 160, 230};
-    private static final int TITLE_H = 52;
+    private static final int[] COL_W = {140, 230, 150, 230};
+    private static final int TITLE_H = 48;
+    private static final int META_H = 58;
     private static final int HEADER_H = 40;
     private static final int LINE_H = 22;
     private static final int MAX_ROWS = 40;
@@ -51,7 +52,7 @@ public class OrderShipCompletedImageRenderer {
                         wrap(mg, receiver(line), COL_W[0] - 12).size(),
                         Math.max(wrap(mg, address(line), COL_W[1] - 12).size(),
                                 Math.max(wrap(mg, product(line), COL_W[2] - 12).size(),
-                                        wrap(mg, OrderShipExcelReply.remarkOf(line), COL_W[3] - 12).size()))));
+                                        wrap(mg, shownRemark(line), COL_W[3] - 12).size()))));
                 rowHeights[i] = Math.max(44, linesN * LINE_H + 12);
                 body += rowHeights[i];
             }
@@ -59,7 +60,7 @@ public class OrderShipCompletedImageRenderer {
             mg.dispose();
         }
         int foot = lines.size() > shown ? 36 : 0;
-        int height = TITLE_H + HEADER_H + body + foot + 2;
+        int height = TITLE_H + META_H + HEADER_H + body + foot + 2;
         BufferedImage image = new BufferedImage(WIDTH, Math.max(height, TITLE_H + HEADER_H + 44), BufferedImage.TYPE_INT_RGB);
         Graphics2D g = image.createGraphics();
         try {
@@ -73,22 +74,30 @@ public class OrderShipCompletedImageRenderer {
             g.fillRect(0, y, WIDTH, TITLE_H);
             g.setColor(WHITE);
             g.setFont(titleFont);
-            drawCentered(g, "补全发货单", 0, y, WIDTH, TITLE_H);
+            drawCentered(g, "发货单", 0, y, WIDTH, TITLE_H);
             stroke(g, y, TITLE_H);
             y += TITLE_H;
+
+            g.setColor(new Color(0xF7, 0xF9, 0xFC));
+            g.fillRect(0, y, WIDTH, META_H);
+            g.setColor(Color.BLACK);
+            g.setFont(cellFont);
+            drawMeta(g, batch, y);
+            stroke(g, y, META_H);
+            y += META_H;
 
             g.setColor(HEADER_BG);
             g.fillRect(0, y, WIDTH, HEADER_H);
             g.setColor(Color.BLACK);
             g.setFont(headerFont);
-            drawRow(g, new String[]{"收件人", "地址", "产品", "信息备注"}, y, HEADER_H, true);
+            drawRow(g, new String[]{"收货人", "地址", "商品及数量", "信息备注"}, y, HEADER_H, true);
             stroke(g, y, HEADER_H);
             y += HEADER_H;
 
             g.setFont(cellFont);
             for (int i = 0; i < shown; i++) {
                 OrderLine line = lines.get(i);
-                String remark = OrderShipExcelReply.remarkOf(line);
+                String remark = shownRemark(line);
                 boolean blocked = line.getAddressStatus() == OrderAddressStatus.BLOCK;
                 g.setColor(!remark.isEmpty() ? (blocked ? BLOCK_BG : FILLED_BG) : WHITE);
                 if (remark.isEmpty()) {
@@ -115,6 +124,31 @@ public class OrderShipCompletedImageRenderer {
             ImageIO.write(image, "png", out);
             return out.toByteArray();
         }
+    }
+
+    private static String shownRemark(OrderLine line) {
+        String display = line.getDisplayInfoRemark();
+        if (display != null && !display.isBlank()) {
+            return display;
+        }
+        return OrderShipExcelReply.remarkOf(line);
+    }
+
+    private static void drawMeta(Graphics2D g, OrderBatch batch, int y) {
+        OrderLine head = batch.getLines().isEmpty() ? new OrderLine() : batch.getLines().get(0);
+        String sender = join(head.getSenderName(), head.getSenderMobile());
+        String member = join(batch.getMemberName(), batch.getMemberMobile());
+        FontMetrics fm = g.getFontMetrics();
+        int base = y + 8 + fm.getAscent();
+        g.drawString("发货人  " + sender, 12, base);
+        g.drawString("会员（积分到）  " + member, 12, base + fm.getHeight() + 4);
+    }
+
+    private static String join(String a, String b) {
+        String left = a == null ? "" : a.trim();
+        String right = b == null ? "" : b.trim();
+        String text = (left + " " + right).trim();
+        return text.isEmpty() ? "—" : text;
     }
 
     private static String receiver(OrderLine line) {

@@ -147,10 +147,10 @@ public class OrderTextParser {
             if (draft != null && (inProducts || QTY.matcher(line).matches())) {
                 Matcher q = QTY.matcher(line);
                 if (q.matches()) {
-                    draft.products.add(new ProductDraft(q.group(1).trim(), new BigDecimal(q.group(2))));
+                    draft.products.add(new ProductDraft(q.group(1).trim(), new BigDecimal(q.group(2)), true));
                     inProducts = true;
                 } else if (inProducts && !line.contains("：") && !line.contains(":")) {
-                    draft.products.add(new ProductDraft(line, BigDecimal.ONE));
+                    draft.products.add(new ProductDraft(line, BigDecimal.ONE, false));
                 }
             }
         }
@@ -175,6 +175,7 @@ public class OrderTextParser {
                 first = false;
                 line.setProductName(p.name);
                 line.setQuantity(p.qty);
+                line.setQuantityStated(p.stated);
                 batch.getLines().add(line);
             }
         }
@@ -213,6 +214,6 @@ public class OrderTextParser {
         List<ProductDraft> products = new ArrayList<>();
     }
 
-    private record ProductDraft(String name, BigDecimal qty) {
+    private record ProductDraft(String name, BigDecimal qty, boolean stated) {
     }
 }

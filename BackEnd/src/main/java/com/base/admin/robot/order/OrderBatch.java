@@ -79,6 +79,13 @@ public class OrderBatch {
         return lines;
     }
 
+    public void setLines(List<OrderLine> incoming) {
+        lines.clear();
+        if (incoming != null) {
+            lines.addAll(incoming);
+        }
+    }
+
     public int importableCount() {
         int n = 0;
         for (OrderLine line : lines) {

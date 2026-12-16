@@ -14,8 +14,6 @@ import org.springframework.util.StringUtils;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -36,7 +34,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.zip.DataFormatException;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.Inflater;
 
 /**
  * 定期汇总时读取群文件空间：群里发出的文件会落到群文件，不依赖机器人回调。
@@ -64,6 +64,21 @@ public class OrderGroupFilePullService {
             .connectTimeout(Duration.ofSeconds(10))
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
+
+    /** 签名下载自己跟跳转，不能用会自动跳转并丢掉 Authorization 的客户端。 */
+    private static final HttpClient SIGNED_HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
+
+    /**
+     * 签名头跟哪一跳走。
+     * 直链有时自己带查询签名，多带的 Authorization 会让 OSS 返回加密原文；
+     * 跨主机 302 之后继续带签名头，也会把下一跳打成另一份内容。
+     */
+    enum SignatureRelay {
+        ALL_HOPS, FIRST_HOST, NONE
+    }
 
     public record FilePull(List<String> orderTexts, String note, boolean ok) {
     }
@@ -745,72 +760,101 @@ public class OrderGroupFilePullService {
             if (!tried.add(absolute)) {
                 continue;
             }
-            SignedFetch fetched;
-            try {
-                fetched = fetchSigned(absolute, headers);
-            } catch (IllegalArgumentException ex) {
-                if (problems.length() > 0) {
-                    problems.append("；");
+            for (SignatureRelay relay : SignatureRelay.values()) {
+                SignedFetch fetched;
+                try {
+                    fetched = fetchSigned(absolute, headers, relay);
+                } catch (IllegalArgumentException ex) {
+                    appendProblem(problems, ex.getMessage() == null ? "下载地址无效" : ex.getMessage());
+                    log.info("group file download url rejected name={} host={} relay={}",
+                            file.name(), urlHost(absolute), relay);
+                    break;
+                } catch (IOException ex) {
+                    appendProblem(problems, urlHost(absolute) + " 连接失败");
+                    log.info("group file download connect failed name={} host={} relay={} msg={}",
+                            file.name(), urlHost(absolute), relay, ex.getMessage());
+                    break;
                 }
-                problems.append(ex.getMessage() == null ? "下载地址无效" : ex.getMessage());
-                log.info("group file download url rejected name={} host={}", file.name(), urlHost(absolute));
-                continue;
-            } catch (IOException ex) {
-                if (problems.length() > 0) {
-                    problems.append("；");
+                byte[] got = unwrapStoredFile(fetched.body());
+                if (acceptableDownload(file.name(), file.size(), got)) {
+                    log.info("group file downloaded name={} listed={} got={} status={} relay={}",
+                            file.name(), file.size(), got.length, fetched.status(), relay);
+                    return got;
                 }
-                problems.append(urlHost(absolute)).append(" 连接失败");
-                log.info("group file download connect failed name={} host={} msg={}",
-                        file.name(), urlHost(absolute), ex.getMessage());
-                continue;
+                appendProblem(problems, "HTTP " + fetched.status() + " " + bodyHint(got));
+                log.info("group file download rejected name={} listed={} status={} relay={} hex={} hint={}",
+                        file.name(), file.size(), fetched.status(), relay, hexPrefix(got), bodyHint(got));
             }
-            byte[] got = ungzipIfNeeded(fetched.body());
-            if (acceptableDownload(file.name(), file.size(), got)) {
-                log.info("group file downloaded name={} listed={} got={} status={}",
-                        file.name(), file.size(), got.length, fetched.status());
-                return got;
-            }
-            if (problems.length() > 0) {
-                problems.append("；");
-            }
-            problems.append("HTTP ").append(fetched.status()).append(" ").append(bodyHint(got));
-            log.info("group file download rejected name={} listed={} status={} hint={}",
-                    file.name(), file.size(), fetched.status(), bodyHint(got));
         }
         throw new IllegalStateException("群文件「" + file.name() + "」下载到的不是表格。" + problems);
     }
 
+    private static void appendProblem(StringBuilder problems, String text) {
+        if (!StringUtils.hasText(text) || problems.indexOf(text) >= 0) {
+            return;
+        }
+        if (problems.length() > 0) {
+            problems.append("；");
+        }
+        problems.append(text);
+    }
+
     /**
-     * 钉钉下载地址会 302 到另一台 OSS。java.net.http 跨主机跳转会丢掉 Authorization，
-     * 后面那一跳拿到的是报错页，Excel 手动下载仍是原文件。这里自己跟跳转，并把签名头带过去。
+     * 钉钉下载地址会 302 到另一台 OSS。自动跳转会丢掉签名头，这里自己跟，并按 relay 决定签名头带到哪一跳。
+     * 用 HttpClient 发送，避免 HttpURLConnection 静默丢掉 Date 一类签名头。
      */
     static SignedFetch fetchSigned(String url, Map<String, String> headers) throws IOException {
+        return fetchSigned(url, headers, SignatureRelay.ALL_HOPS);
+    }
+
+    static SignedFetch fetchSigned(String url, Map<String, String> headers, SignatureRelay relay) throws IOException {
         String current = absoluteHttpUrl(url);
+        String firstHost = urlHost(current);
+        SignatureRelay mode = relay == null ? SignatureRelay.ALL_HOPS : relay;
         for (int hop = 0; hop < 5; hop++) {
             URI uri = httpUri(current);
-            HttpURLConnection conn = (HttpURLConnection) uri.toURL().openConnection();
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(10_000);
-            conn.setReadTimeout(40_000);
-            conn.setRequestMethod("GET");
-            if (headers != null) {
+            boolean sendHeaders = switch (mode) {
+                case NONE -> false;
+                case FIRST_HOST -> firstHost.equalsIgnoreCase(urlHost(current));
+                case ALL_HOPS -> true;
+            };
+            HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
+                    .timeout(Duration.ofSeconds(40))
+                    .GET();
+            try {
+                builder.header("Accept-Encoding", "identity");
+            } catch (IllegalArgumentException ignored) {
+                // 个别 JDK 不允许手写这个头，缺省即可。
+            }
+            if (sendHeaders && headers != null) {
                 for (Map.Entry<String, String> header : headers.entrySet()) {
-                    conn.setRequestProperty(header.getKey(), header.getValue());
+                    try {
+                        builder.header(header.getKey(), header.getValue());
+                    } catch (IllegalArgumentException ignored) {
+                        // 受限头留给客户端自己填。
+                    }
                 }
             }
-            int status = conn.getResponseCode();
+            HttpResponse<byte[]> response;
+            try {
+                response = SIGNED_HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IOException("下载被中断");
+            }
+            int status = response.statusCode();
             if (status >= 300 && status < 400) {
-                String location = conn.getHeaderField("Location");
-                conn.disconnect();
+                String location = response.headers().firstValue("location").orElse("");
                 if (!StringUtils.hasText(location)) {
                     return new SignedFetch(status, new byte[0]);
                 }
                 current = absoluteHttpUrl(uri.resolve(location.trim()).toString());
                 continue;
             }
-            InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            byte[] got = readMax(in);
-            conn.disconnect();
+            byte[] got = response.body() == null ? new byte[0] : response.body();
+            if (got.length > MAX_BYTES) {
+                throw new IllegalStateException("群文件超过 10MB");
+            }
             return new SignedFetch(status, got);
         }
         return new SignedFetch(0, new byte[0]);
@@ -934,6 +978,133 @@ public class OrderGroupFilePullService {
         return node.asText("");
     }
 
+    /**
+     * 群文件空间拿到的正文有时是 gzip、deflate，或前面多了一小段固定头（两次不同文件都是「......Xs」）。
+     * 单聊的 downloadCode 链接会直接给出表格；这里把同一份内容还原成 PK / OLE 再解析。
+     */
+    static byte[] unwrapStoredFile(byte[] body) {
+        if (body == null || body.length < 8) {
+            return body;
+        }
+        if (officeAt(body, 0)) {
+            return body;
+        }
+        int gz = indexOf(body, new byte[]{0x1F, (byte) 0x8B}, 64);
+        if (gz > 0) {
+            byte[] shifted = gunzip(java.util.Arrays.copyOfRange(body, gz, body.length));
+            if (officeAt(shifted, 0)) {
+                return shifted;
+            }
+        }
+        int limit = Math.min(32, body.length - 8);
+        for (int off = 0; off <= limit; off++) {
+            byte[] sliced = off == 0 ? body : java.util.Arrays.copyOfRange(body, off, body.length);
+            byte[] got = inflateOffice(sliced);
+            if (got != null) {
+                return got;
+            }
+        }
+        int pk = indexOf(body, new byte[]{'P', 'K', 3, 4}, body.length);
+        if (pk > 0) {
+            return java.util.Arrays.copyOfRange(body, pk, body.length);
+        }
+        int ole = indexOf(body, new byte[]{(byte) 0xD0, (byte) 0xCF, 0x11, (byte) 0xE0}, body.length);
+        if (ole > 0) {
+            return java.util.Arrays.copyOfRange(body, ole, body.length);
+        }
+        return body;
+    }
+
+    /** gzip、zlib 或 raw deflate 整段解开后恰好是表格时才收下。解到一半的不算。 */
+    private static byte[] inflateOffice(byte[] body) {
+        byte[] gzip = gunzip(body);
+        if (officeAt(gzip, 0)) {
+            return gzip;
+        }
+        byte[] zlib = inflateFull(body, false);
+        if (officeAt(zlib, 0)) {
+            return zlib;
+        }
+        byte[] raw = inflateFull(body, true);
+        if (officeAt(raw, 0)) {
+            return raw;
+        }
+        return null;
+    }
+
+    private static byte[] gunzip(byte[] body) {
+        if (body == null || body.length < 2 || (body[0] & 0xFF) != 0x1F || (body[1] & 0xFF) != 0x8B) {
+            return new byte[0];
+        }
+        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(body))) {
+            return in.readNBytes(MAX_BYTES + 1);
+        } catch (IOException ex) {
+            return new byte[0];
+        }
+    }
+
+    private static byte[] inflateFull(byte[] body, boolean nowrap) {
+        if (body == null || body.length < 2) {
+            return new byte[0];
+        }
+        Inflater inflater = new Inflater(nowrap);
+        try {
+            inflater.setInput(body);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            while (!inflater.finished()) {
+                int n;
+                try {
+                    n = inflater.inflate(buf);
+                } catch (DataFormatException ex) {
+                    return new byte[0];
+                }
+                if (n <= 0) {
+                    return new byte[0];
+                }
+                out.write(buf, 0, n);
+                if (out.size() > MAX_BYTES) {
+                    return new byte[0];
+                }
+            }
+            if (inflater.getRemaining() != 0 || out.size() < 8) {
+                return new byte[0];
+            }
+            return out.toByteArray();
+        } finally {
+            inflater.end();
+        }
+    }
+
+    private static boolean officeAt(byte[] body, int offset) {
+        if (body == null || offset < 0 || body.length < offset + 4) {
+            return false;
+        }
+        return (body[offset] == 'P' && body[offset + 1] == 'K')
+                || ((body[offset] & 0xFF) == 0xD0 && (body[offset + 1] & 0xFF) == 0xCF
+                && (body[offset + 2] & 0xFF) == 0x11 && (body[offset + 3] & 0xFF) == 0xE0);
+    }
+
+    private static int indexOf(byte[] body, byte[] needle, int limit) {
+        if (body == null || needle == null || needle.length == 0) {
+            return -1;
+        }
+        int end = Math.min(body.length, Math.max(0, limit));
+        for (int i = 0; i + needle.length <= end; i++) {
+            boolean match = true;
+            for (int j = 0; j < needle.length; j++) {
+                if (body[i + j] != needle[j]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     static byte[] ungzipIfNeeded(byte[] body) {
         if (body == null || body.length < 2 || (body[0] & 0xFF) != 0x1F || (body[1] & 0xFF) != 0x8B) {
             return body;
@@ -984,24 +1155,16 @@ public class OrderGroupFilePullService {
         return body.length + "字节，开头 " + sb;
     }
 
-    private static byte[] readMax(InputStream in) throws IOException {
-        if (in == null) {
-            return new byte[0];
+    private static String hexPrefix(byte[] body) {
+        if (body == null || body.length == 0) {
+            return "";
         }
-        try (in) {
-            byte[] buf = new byte[8192];
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            int total = 0;
-            int n;
-            while ((n = in.read(buf)) >= 0) {
-                total += n;
-                if (total > MAX_BYTES) {
-                    throw new IllegalStateException("群文件超过 10MB");
-                }
-                out.write(buf, 0, n);
-            }
-            return out.toByteArray();
+        int n = Math.min(body.length, 8);
+        StringBuilder sb = new StringBuilder(n * 2);
+        for (int i = 0; i < n; i++) {
+            sb.append(String.format("%02x", body[i]));
         }
+        return sb.toString();
     }
 
     /**

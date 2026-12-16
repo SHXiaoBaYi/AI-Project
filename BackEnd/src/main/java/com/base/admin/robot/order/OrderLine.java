@@ -58,6 +58,10 @@ public class OrderLine {
     private int productCol = -1;
     /** 补全前的品名，用来对比是否改过。 */
     private String originalProductName = "";
+    /** 原文里写了数量。没写时不能把默认 1 当成已收集。 */
+    private boolean quantityStated;
+    /** 只用于截图的信息备注，不写入发货单文件。 */
+    private String displayInfoRemark = "";
 
     public int getSeq() {
         return seq;
@@ -401,6 +405,22 @@ public class OrderLine {
 
     public void setOriginalProductName(String originalProductName) {
         this.originalProductName = originalProductName == null ? "" : originalProductName;
+    }
+
+    public boolean isQuantityStated() {
+        return quantityStated;
+    }
+
+    public void setQuantityStated(boolean quantityStated) {
+        this.quantityStated = quantityStated;
+    }
+
+    public String getDisplayInfoRemark() {
+        return displayInfoRemark;
+    }
+
+    public void setDisplayInfoRemark(String displayInfoRemark) {
+        this.displayInfoRemark = displayInfoRemark == null ? "" : displayInfoRemark;
     }
 
     public boolean importable() {

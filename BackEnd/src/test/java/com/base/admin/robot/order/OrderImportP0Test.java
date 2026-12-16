@@ -936,14 +936,21 @@ class OrderImportP0Test {
         OrderLine line = new OrderLine();
         line.setProductName("乳羔羊全羊");
         line.setQuantity(new BigDecimal("3"));
-        OrderProductSummarySheet sheet = OrderProductSummarySheet.fromDebaoNames(
-                List.of(line), "2026-12-15", "A",
-                Map.of("乳羔羊全羊", "乳羔羊全羊（新）"),
-                List.of("乳羔羊全羊（新）", "冰碴驹俐全羊"));
-        assertEquals("乳羔羊全羊（新）", sheet.rows().get(0).displayName());
-        assertEquals(0, new BigDecimal("3").compareTo(sheet.rows().get(0).qty().total()));
-        assertEquals("冰碴驹俐全羊", sheet.rows().get(1).displayName());
-        assertTrue(sheet.rows().get(1).qty().blank());
+        OrderLine extra = new OrderLine();
+        extra.setProductName("新出的羊排");
+        extra.setQuantity(new BigDecimal("2"));
+        OrderProductSummarySheet sheet = OrderProductSummarySheet.fromLines(
+                List.of(line, extra), "2026-12-15", "A",
+                Map.of("乳羔羊全羊", "乳羔羊全羊（新）"));
+        assertEquals("金羯羊全羊", sheet.rows().get(0).displayName());
+        assertEquals("追风驹俐全羊", sheet.rows().get(2).displayName());
+        assertTrue(sheet.rows().stream().anyMatch(r -> "乳羔羊全羊".equals(r.displayName())
+                && new BigDecimal("3").compareTo(r.qty().total()) == 0));
+        assertTrue(sheet.rows().stream().anyMatch(r -> "小巴依羊鲜鲜".equals(r.displayName()) && r.qty().blank()));
+        OrderProductSummarySheet.Row added = sheet.rows().get(sheet.rows().size() - 1);
+        assertEquals("新出的羊排", added.displayName());
+        assertEquals(0, new BigDecimal("2").compareTo(added.qty().total()));
+        assertTrue(added.extra());
         assertEquals("download", OrderErpAssistRobotHandler.groupWakeAction("下载ERP"));
         assertEquals("product", OrderErpAssistRobotHandler.groupWakeAction("报单"));
         assertEquals("product", OrderErpAssistRobotHandler.groupWakeAction("时段报单"));

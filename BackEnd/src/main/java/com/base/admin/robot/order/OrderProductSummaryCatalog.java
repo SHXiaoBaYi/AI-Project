@@ -15,6 +15,7 @@ public final class OrderProductSummaryCatalog {
         ORANGE(new Color(0xF8, 0xC9, 0xA0), new Color(0xF4, 0xB1, 0x83)),
         GREEN(new Color(0xC5, 0xE0, 0xB3), new Color(0xA8, 0xD0, 0x8D)),
         RED(new Color(0xF4, 0xB1, 0xB1), new Color(0xEE, 0x8F, 0x8F)),
+        WHITE(Color.WHITE, Color.WHITE),
         TOTAL(new Color(0xF8, 0xCB, 0xAD), new Color(0xF4, 0xB1, 0x83)),
         OTHER(new Color(0xF2, 0xF2, 0xF2), new Color(0xE0, 0xE0, 0xE0));
 
@@ -42,28 +43,35 @@ public final class OrderProductSummaryCatalog {
     public record ProductDef(String displayName, Band band, boolean nanjiangHighlight, String... aliases) {
     }
 
+    /** 报单固定关注的商品，顺序和底色跟客服部样表一致。时段里多出来的品名追加在表尾。 */
     private static final List<ProductDef> ROWS = List.of(
-            def("金羯羊全羊", Band.BLUE, "金羯羊全羊", "金羯羊·全羊"),
-            def("金羯羊精选", Band.BLUE, "金羯羊精选", "金羯羊·精选"),
-            def("冰碴驹俐全羊", Band.BLUE, "冰碴驹俐全羊", "冰碴驹俐·全羊", "冰碴全羊"),
-            def("冰碴驹俐精选", Band.BLUE, "冰碴驹俐精选", "冰碴驹俐·精选"),
-            def("冰碴驹俐精品", Band.BLUE, "冰碴驹俐精品", "冰碴驹俐·精品"),
-            def("小羯羊全羊", Band.BLUE, "小羯羊全羊", "小羯羊·全羊"),
-            def("小羯羊精选", Band.BLUE, "小羯羊精选", "小羯羊·精选"),
-            def("小羯羊精选羊排", Band.BLUE, "小羯羊精选羊排", "小羯羊·精选羊排"),
-            def("小羯羊羊腿纯肉", Band.BLUE, "小羯羊羊腿纯肉", "小羯羊·羊腿纯肉", "羊腿纯肉"),
-            def("乳羔羊全羊", Band.BLUE, "乳羔羊全羊", "乳羔羊·全羊"),
-            def("乳羔羊精品", Band.BLUE, "乳羔羊精品", "乳羔羊·精品"),
-            def("乳羔羊精品羊排", Band.BLUE, "乳羔羊精品羊排", "乳羔羊·精品羊排"),
-            def("乳羔羊精品羊蝎", Band.BLUE, "乳羔羊精品羊蝎", "乳羔羊精品羊蝎子", "乳羔羊·精品羊蝎子", "乳羔羊·精品羊蝎"),
-            nanjiang("乳羔羊全羊 (南疆)", "乳羔羊全羊(南疆)", "乳羔羊南疆", "南疆乳羔羊", "乳羔羊·南疆羊", "南疆羊"),
-            def("草膘牛精选", Band.ORANGE, "草膘牛精选", "草膘牛·精选"),
-            def("草膘牛精品", Band.ORANGE, "草膘牛精品", "草膘牛·精品"),
-            def("马肠", Band.ORANGE, "马肠"),
-            def("新疆胡杨鸽", Band.GREEN, "新疆胡杨鸽", "胡杨鸽"),
-            def("羊小鲜", Band.GREEN, "羊小鲜"),
-            def("冰碴驹俐尝鲜装", Band.RED, "冰碴驹俐尝鲜装", "冰碴尝鲜装", "尝鲜装"),
-            def("玛园窑熏羊肉", Band.RED, "玛园窑熏羊肉", "玛园窑", "熏羊肉")
+            def("金羯羊全羊", Band.BLUE, "金羯羊·全羊"),
+            def("金羯羊精选", Band.BLUE, "金羯羊·精选"),
+            def("追风驹俐全羊", Band.BLUE, "追风驹俐·全羊", "追风全羊"),
+            def("冰碴驹俐全羊", Band.BLUE, "冰碴驹俐·全羊", "冰碴全羊"),
+            def("冰碴驹俐精选", Band.BLUE, "冰碴驹俐·精选"),
+            def("冰碴驹俐精品", Band.BLUE, "冰碴驹俐·精品"),
+            def("小羯羊全羊", Band.BLUE, "小羯羊·全羊"),
+            def("小羯羊精选", Band.BLUE, "小羯羊·精选"),
+            def("小羯羊精品羊腿", Band.BLUE, "小羯羊·精品羊腿"),
+            def("小羯羊精选羊排", Band.BLUE, "小羯羊·精选羊排"),
+            def("小羯羊羊腿纯肉", Band.BLUE, "小羯羊·羊腿纯肉", "羊腿纯肉"),
+            def("乳羔羊全羊", Band.BLUE, "乳羔羊·全羊"),
+            def("乳羔羊精品", Band.BLUE, "乳羔羊·精品"),
+            def("乳羔羊精品羊排", Band.BLUE, "乳羔羊·精品羊排"),
+            def("乳羔羊精品法式羊腱", Band.BLUE, "乳羔羊·精品法式羊腱", "法式羊腱"),
+            nanjiang("乳羔羊全羊（南疆）", "乳羔羊全羊 (南疆)", "乳羔羊全羊(南疆)", "乳羔羊南疆", "南疆乳羔羊", "乳羔羊·南疆羊", "南疆羊"),
+            def("乳羔羊精品羊蝎子", Band.BLUE, "乳羔羊精品羊蝎", "乳羔羊·精品羊蝎子", "乳羔羊·精品羊蝎"),
+            def("草膘牛精品", Band.ORANGE, "草膘牛·精品"),
+            def("草膘牛精选", Band.ORANGE, "草膘牛·精选"),
+            def("草膘牛原切牛腩", Band.ORANGE, "草膘牛·原切牛腩", "原切牛腩"),
+            def("草膘牛精品牛肋排", Band.ORANGE, "草膘牛·精品牛肋排"),
+            def("哪哒尔精品生马肠", Band.WHITE, "马肠", "生马肠", "哪哒尔"),
+            def("新疆胡杨鸽", Band.WHITE, "胡杨鸽"),
+            def("羊小鲜A款", Band.WHITE, "羊小鲜"),
+            def("小巴依羊鲜鲜", Band.WHITE),
+            def("冰碴驹俐尝鲜装", Band.RED, "冰碴尝鲜装", "尝鲜装"),
+            def("玛园窑熏羊肉", Band.RED, "玛园窑", "熏羊肉")
     );
 
     private OrderProductSummaryCatalog() {

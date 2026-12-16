@@ -75,6 +75,15 @@ public class OrderProductSummarySheet {
     }
 
     public static OrderProductSummarySheet fromLines(List<OrderLine> lines, String bizDate, String periodCode) {
+        return fromLines(lines, bizDate, periodCode, Map.of());
+    }
+
+    /**
+     * 固定名单全部列出。订单品名能对上名单就计入该行；对不上的，本时段有数量才追加在后面。
+     * standardNames 是企得宝当前商品名，只用来把写法不统一的品名归到名单或作为新增行的名称。
+     */
+    public static OrderProductSummarySheet fromLines(List<OrderLine> lines, String bizDate, String periodCode,
+                                                    Map<String, String> standardNames) {
         Map<String, Qty> byDisplay = new LinkedHashMap<>();
         for (OrderProductSummaryCatalog.ProductDef def : OrderProductSummaryCatalog.rows()) {
             byDisplay.put(def.displayName(), Qty.zero());
@@ -90,12 +99,20 @@ public class OrderProductSummarySheet {
                     continue;
                 }
                 OrderProductSummaryCatalog.Channel channel = OrderProductSummaryCatalog.detectChannel(line);
-                OrderProductSummaryCatalog.ProductDef def = OrderProductSummaryCatalog.match(line.getProductName());
+                String raw = line.getProductName() == null ? "" : line.getProductName().trim();
+                String standard = standardNames == null ? "" : standardNames.getOrDefault(raw, "");
+                if (standard == null) {
+                    standard = "";
+                }
+                standard = standard.trim();
+                OrderProductSummaryCatalog.ProductDef def = OrderProductSummaryCatalog.match(raw);
+                if (def == null && !standard.isEmpty()) {
+                    def = OrderProductSummaryCatalog.match(standard);
+                }
                 if (def != null) {
                     byDisplay.put(def.displayName(), byDisplay.get(def.displayName()).add(channel, q));
                 } else {
-                    String name = line.getProductName() == null || line.getProductName().isBlank()
-                            ? "未命名商品" : line.getProductName().trim();
+                    String name = !standard.isEmpty() ? standard : (raw.isEmpty() ? "未命名商品" : raw);
                     extras.put(name, extras.getOrDefault(name, Qty.zero()).add(channel, q));
                 }
             }

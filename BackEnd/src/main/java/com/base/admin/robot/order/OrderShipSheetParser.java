@@ -114,7 +114,9 @@ public class OrderShipSheetParser {
             line.setHeaderRow(headerRowIdx);
             line.setAddressCol(columnOf(col, "地址", 5));
             line.setProductCol(columnOf(col, "产品", 6));
-            line.setQuantity(parseDecimal(cell(row, col.getOrDefault("数量", 7)), BigDecimal.ONE));
+            String qtyCell = cell(row, col.getOrDefault("数量", 7));
+            line.setQuantity(parseDecimal(qtyCell, BigDecimal.ONE));
+            line.setQuantityStated(StringUtils.hasText(qtyCell));
             Integer priceCol = col.get("单价");
             Integer amountCol = col.get("金额");
             if (priceCol != null) {

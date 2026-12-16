@@ -38,6 +38,41 @@ class OrderGroupFileDownloadTest {
     }
 
     @Test
+    void wrappedSpreadsheetIsUnwrappedToZip() throws Exception {
+        byte[] xlsx = new byte[]{'P', 'K', 3, 4, 1, 2, 3, 4, 5, 6, 7, 8};
+        byte[] prefixed = new byte[xlsx.length + 16];
+        prefixed[0] = 0x01;
+        prefixed[6] = 'X';
+        System.arraycopy(xlsx, 0, prefixed, 16, xlsx.length);
+        byte[] got = OrderGroupFilePullService.unwrapStoredFile(prefixed);
+        assertEquals('P', got[0]);
+        assertEquals('K', got[1]);
+
+        java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.DeflaterOutputStream deflate = new java.util.zip.DeflaterOutputStream(
+                buf, new java.util.zip.Deflater(java.util.zip.Deflater.DEFAULT_COMPRESSION, true))) {
+            deflate.write(xlsx);
+        }
+        byte[] inflated = OrderGroupFilePullService.unwrapStoredFile(buf.toByteArray());
+        assertEquals('P', inflated[0]);
+        assertEquals('K', inflated[1]);
+
+        java.io.ByteArrayOutputStream framedBuf = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.DeflaterOutputStream deflate = new java.util.zip.DeflaterOutputStream(
+                framedBuf, new java.util.zip.Deflater(java.util.zip.Deflater.DEFAULT_COMPRESSION, true))) {
+            deflate.write(xlsx);
+        }
+        byte[] compressed = framedBuf.toByteArray();
+        byte[] framed = new byte[compressed.length + 8];
+        framed[6] = 'X';
+        framed[7] = 's';
+        System.arraycopy(compressed, 0, framed, 8, compressed.length);
+        byte[] unframed = OrderGroupFilePullService.unwrapStoredFile(framed);
+        assertEquals('P', unframed[0]);
+        assertEquals('K', unframed[1]);
+    }
+
+    @Test
     void gzipBodyIsUnpacked() throws Exception {
         byte[] raw = new byte[]{'P', 'K', 3, 4, 9, 9, 9, 9, 9, 9};
         java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
@@ -96,6 +131,45 @@ class OrderGroupFileDownloadTest {
             assertEquals(200, fetched.status());
             assertEquals('P', fetched.body()[0]);
             assertEquals('K', fetched.body()[1]);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void crossHostRedirectDropsAuthorizationWhenRelayIsFirstHost() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = server.getAddress().getPort();
+        server.createContext("/jump", exchange -> {
+            if (!"OSS test".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                byte[] err = "<?xml noauth".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(403, err.length);
+                exchange.getResponseBody().write(err);
+                exchange.close();
+                return;
+            }
+            exchange.getResponseHeaders().add("Location", "http://localhost:" + port + "/file");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/file", exchange -> {
+            boolean authed = "OSS test".equals(exchange.getRequestHeaders().getFirst("Authorization"));
+            byte[] body = authed
+                    ? new byte[]{0, 0, 0, 0, 0, 0, 'X', 's', 1, 2, 3, 4}
+                    : new byte[]{'P', 'K', 3, 4, 0, 0, 0, 0, 0, 0};
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            OrderGroupFilePullService.SignedFetch stripped = OrderGroupFilePullService.fetchSigned(
+                    "http://127.0.0.1:" + port + "/jump",
+                    Map.of("Authorization", "OSS test"),
+                    OrderGroupFilePullService.SignatureRelay.FIRST_HOST);
+            assertEquals(200, stripped.status());
+            assertEquals('P', stripped.body()[0]);
+            assertEquals('K', stripped.body()[1]);
         } finally {
             server.stop(0);
         }

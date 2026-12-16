@@ -3,6 +3,7 @@ package com.base.admin.robot.order;
 import com.base.admin.robot.RobotProductRules;
 import com.base.admin.robot.RobotReply;
 import com.base.admin.robot.RobotSessionService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.base.admin.service.DingTalkCalendarClient;
 import com.base.admin.service.FileStorageService;
 import lombok.RequiredArgsConstructor;
@@ -16,7 +17,10 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 @Slf4j
 @Component
@@ -37,6 +41,8 @@ public class OrderImportRobotHandler {
     private final OrderShipExcelReply shipExcelReply;
     private final FileStorageService fileStorageService;
     private final OrderImportConfigService orderImportConfigService;
+    private final OrderShipDraftService shipDraftService;
+    private final ObjectMapper objectMapper;
 
     public RobotReply handle(RobotSessionService.Session session, String text, String utteranceType,
                              String conversationType, String conversationId, String staffId,
@@ -168,15 +174,16 @@ public class OrderImportRobotHandler {
                 我是发货单机器人，只在单聊使用。
 
                 【能做什么】
-                1）补全订单 — 发订单文字 / 截图，回可复制正文；发 Excel 则回补全后的 Excel 和可直接查看的竖屏图
-                2）生成发货单 — 默认汇总当前时段已记下的订单；当前没有则用上一段。只出发货单 Excel
-                3）时段自动推送 — B（14:00–20:00）、A（20:00–次日14:00）到点后，把上一段发货单推给你
+                1）收单 — 文字、图片、Excel、Word 都会先识别成发货单
+                2）追问 — 缺发货人、发货人电话、收货人、收货人电话、收货人地址、会员、积分到、商品名称、商品数量时继续问，齐了才出单
+                3）出单 — 发标准发货单 Excel（不含信息备注列），并回一张带信息备注的完整截图。备注里是自动补上的和追问收集到的内容
+                4）时段汇总 — 发「生成发货单」汇总当前时段；当前没有则用上一段。B（14:00–20:00）、A（20:00–次日14:00）到点后也会推上一段
 
                 【建议怎么用】
-                · 先把确认好的订单发过来（可多笔），核对补全后的文字
-                · 需要表格时发「生成发货单」
-                · 改地址/收件人/产品等，直接说改哪一项即可
-                · 补全后的文字可复制到下单群；群里 @小灵通收录，A/B 时段再出 ERP 导入表
+                · 直接把订单文字、截图、表格或文档发过来
+                · 缺什么我问什么，补完就出发货单
+                · 正在补一张单时，回复「生成发货单」会按已收集的内容出这一张
+                · 群里仍由小灵通收录，A/B 时段再出 ERP 导入表
 
                 也可直接发：帮助 / 你会什么 / 怎么用""");
     }
@@ -509,6 +516,177 @@ public class OrderImportRobotHandler {
             // best-effort
         }
         return new Delivery(ok, summary == null ? "" : summary);
+    }
+
+    /**
+     * 发货单单聊：图片、文字、Excel、Word 都先识别。缺必要字段就追问；齐了出发货单文件和带信息备注的截图。
+     * 返回 empty 表示这句话不是在收单（例如帮助、或空闲时的「生成发货单」汇总）。
+     */
+    public Optional<String> tryShipIntake(String conversationId, String staffId, String caption, String raw,
+                                          byte[] spreadsheet, String fileError) {
+        if (!StringUtils.hasText(conversationId)) {
+            return Optional.empty();
+        }
+        String said = caption == null ? "" : caption.trim();
+        boolean cancel = "取消".equals(said) || "算了".equals(said) || "不用了".equals(said);
+        boolean help = OrderErpAssistRobotHandler.isCapabilityQuestion(said);
+        boolean trigger = isTriggerOnly(said);
+        RobotSessionService.Session peeked = sessionService.peek("1", conversationId, staffId);
+        boolean waiting = peeked != null
+                && RobotProductRules.STATE_WAIT_SHIP_DRAFT.equals(peeked.state())
+                && (peeked.expireAt() == null || peeked.expireAt().isAfter(LocalDateTime.now()));
+        boolean fileBacked = StringUtils.hasText(raw) || (spreadsheet != null && spreadsheet.length > 0);
+        if (help) {
+            return Optional.empty();
+        }
+        if (cancel) {
+            if (!waiting) {
+                return Optional.empty();
+            }
+            sessionService.clear(peeked.sessionKey());
+            return Optional.of("已退出这张发货单。要重新做，直接把订单再发一次。");
+        }
+        if (!waiting && trigger && !fileBacked) {
+            return Optional.empty();
+        }
+        if (!waiting && !fileBacked && (!StringUtils.hasText(said) || chitChat(said))) {
+            return Optional.empty();
+        }
+        RobotSessionService.Session session = sessionService.getOrCreate("1", conversationId, staffId);
+        waiting = RobotProductRules.STATE_WAIT_SHIP_DRAFT.equals(session.state());
+        OrderShipDraftService.Draft draft = waiting ? loadDraft(session) : new OrderShipDraftService.Draft();
+        String incoming = combineShipRaw(raw, trigger ? "" : said);
+        boolean hasInput = StringUtils.hasText(incoming) || (spreadsheet != null && spreadsheet.length > 0);
+        try {
+            OrderShipDraftService.Result result = shipDraftService.accept(
+                    draft, incoming, spreadsheet, waiting && hasInput);
+            if (!result.ready()) {
+                saveDraft(session, result.draft());
+                String ask = OrderShipDraftService.askText(result.missing());
+                if (StringUtils.hasText(fileError) && !hasInput) {
+                    ask = fileError + "\n" + ask;
+                }
+                rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, ask);
+                return Optional.of(ask);
+            }
+            String failure = sendShipFileAndImage(staffId, result.excel(), result.png());
+            if (StringUtils.hasText(failure)) {
+                saveDraft(session, result.draft());
+                String retry = "发货单已经齐了，但文件没发出去：" + failure + "回复「生成发货单」再发一次。";
+                rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, retry);
+                return Optional.of(retry);
+            }
+            if (StringUtils.hasText(result.copyText())) {
+                orderInboxService.collect(conversationId, staffId, result.copyText());
+                structuredStoreService.saveRawAndLines("SHIP", "ship_dm", "1",
+                        conversationId, staffId, "", "TEXT", "", result.copyText(), true);
+            }
+            sessionService.clear(session.sessionKey());
+            String done = "发货单已生成。Excel 是标准发货单，不含信息备注列。截图里的信息备注写了自动补全和追问收集到的内容。";
+            rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, done);
+            return Optional.of(done);
+        } catch (Exception ex) {
+            log.warn("ship draft intake failed: {}", ex.getMessage());
+            return Optional.of("这张发货单没生成：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
+        }
+    }
+
+    private static boolean chitChat(String said) {
+        String s = said == null ? "" : said.replaceAll("\\s+", "").toLowerCase();
+        return s.equals("你好") || s.equals("您好") || s.equals("在吗") || s.equals("在么")
+                || s.equals("好的") || s.equals("谢谢") || s.equals("嗯") || s.equals("哦")
+                || s.equals("ok") || s.equals("hi") || s.equals("hello") || s.equals("哈喽");
+    }
+
+    private static String combineShipRaw(String raw, String said) {
+        String file = raw == null ? "" : raw.trim();
+        String talk = said == null ? "" : said.trim();
+        if (!StringUtils.hasText(talk)) {
+            return file;
+        }
+        if (!StringUtils.hasText(file) || file.contains(talk)) {
+            return StringUtils.hasText(file) ? file : talk;
+        }
+        return file + "\n" + talk;
+    }
+
+    private void saveDraft(RobotSessionService.Session session, OrderShipDraftService.Draft draft) throws Exception {
+        for (OrderLine line : draft.getBatch().getLines()) {
+            line.setDisplayInfoRemark("");
+        }
+        Map<String, Object> slots = session.slots() == null ? new HashMap<>() : new HashMap<>(session.slots());
+        slots.put(RobotProductRules.SLOT_SHIP_DRAFT, objectMapper.writeValueAsString(draft));
+        sessionService.save(session.sessionKey(), RobotProductRules.STATE_WAIT_SHIP_DRAFT,
+                RobotProductRules.INTENT_ORDER_IMPORT, slots);
+    }
+
+    private OrderShipDraftService.Draft loadDraft(RobotSessionService.Session session) {
+        if (session == null || session.slots() == null) {
+            return new OrderShipDraftService.Draft();
+        }
+        Object raw = session.slots().get(RobotProductRules.SLOT_SHIP_DRAFT);
+        if (raw == null || !StringUtils.hasText(String.valueOf(raw))) {
+            return new OrderShipDraftService.Draft();
+        }
+        try {
+            OrderShipDraftService.Draft draft = objectMapper.readValue(String.valueOf(raw),
+                    OrderShipDraftService.Draft.class);
+            return draft == null ? new OrderShipDraftService.Draft() : draft;
+        } catch (Exception ex) {
+            log.warn("load ship draft failed: {}", ex.getMessage());
+            return new OrderShipDraftService.Draft();
+        }
+    }
+
+    private void rememberTurn(String sessionKey, String user, String assistant) {
+        sessionService.appendTurn(sessionKey, "user", user, RobotProductRules.INTENT_ORDER_IMPORT);
+        sessionService.appendTurn(sessionKey, "assistant", assistant, RobotProductRules.INTENT_ORDER_IMPORT);
+    }
+
+    private String sendShipFileAndImage(String staffId, byte[] excel, byte[] png) {
+        DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
+        if (client == null || !StringUtils.hasText(staffId)) {
+            return "钉钉未配置，发货单文件和截图发不出去。";
+        }
+        StringBuilder fail = new StringBuilder();
+        try {
+            String url = fileStorageService.saveRobotViewPng(png);
+            var image = client.sendRobotPrivateImage(staffId, url);
+            if (!image.success()) {
+                fail.append("截图发送失败：").append(image.message()).append("；");
+            }
+        } catch (Exception ex) {
+            fail.append("截图发送失败：").append(ex.getMessage() == null ? "请稍后重试" : ex.getMessage()).append("；");
+        }
+        Path dir = null;
+        try {
+            dir = Files.createTempDirectory("ship-standard-");
+            String name = "发货单-" + FILE_TS.format(LocalDateTime.now()) + ".xlsx";
+            Path file = dir.resolve(name);
+            Files.write(file, excel);
+            var sent = client.sendRobotPrivateFile(staffId, file, name);
+            if (!sent.success()) {
+                fail.append("发货单发送失败：").append(sent.message()).append("；");
+            }
+        } catch (Exception ex) {
+            fail.append("发货单发送失败：").append(ex.getMessage() == null ? "请稍后重试" : ex.getMessage()).append("；");
+        } finally {
+            if (dir != null) {
+                try {
+                    Files.list(dir).forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (Exception ignored) {
+                            // best-effort
+                        }
+                    });
+                    Files.deleteIfExists(dir);
+                } catch (Exception ignored) {
+                    // best-effort
+                }
+            }
+        }
+        return fail.toString();
     }
 
     /**

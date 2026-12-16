@@ -96,6 +96,7 @@ public class RobotIngressService {
         int fileBlocks = 0;
         byte[] shipSpreadsheet = null;
         java.util.List<String> parsedFileTexts = new java.util.ArrayList<>();
+        java.util.List<String> shipRawPieces = new java.util.ArrayList<>();
         String robotCode = blank(streamRobotCode);
         RobotAgentCode agent = orderRobotAgentService.resolve(robotCode);
         boolean shipRobot = agent == RobotAgentCode.SHIP;
@@ -128,6 +129,9 @@ public class RobotIngressService {
             if (shipPrivateEarly && ingested.spreadsheet() != null && ingested.spreadsheet().length > 0) {
                 shipSpreadsheet = ingested.spreadsheet();
             }
+            if (shipPrivateEarly) {
+                rememberShipRaw(shipRawPieces, ingested);
+            }
             log.info("robot file message cid={} name={} blocks={} err={}",
                     conversationId, fileRef.fileName(), fileBlocks, fileError);
         }
@@ -154,6 +158,9 @@ public class RobotIngressService {
             }
             if (fileRef == null) {
                 fileRef = pic;
+            }
+            if (shipPrivateEarly) {
+                rememberShipRaw(shipRawPieces, ingested);
             }
             log.info("robot picture message cid={} blocks={} err={}",
                     conversationId, ingested.blocks(), ingested.error());
@@ -202,6 +209,16 @@ public class RobotIngressService {
         }
 
         DingTalkRobotAssistantService assistant = dingTalkRobotAssistantService.getObject();
+        if (shipPrivateEarly && StringUtils.hasText(conversationId)) {
+            var intake = orderImportRobotHandler.tryShipIntake(conversationId, staffId, text,
+                    String.join("\n", shipRawPieces), shipSpreadsheet, fileError);
+            if (intake.isPresent()) {
+                assistant.replyPlain(webhook, intake.get());
+                messageLogService.logOut(staffId, conversationId, conversationType, "",
+                        intake.get(), true, "");
+                return;
+            }
+        }
         if (!StringUtils.hasText(text)) {
             if (fileRef != null) {
                 // 下单群 @ 文件：解析入库；解析失败回一句，避免当成已收下
@@ -371,6 +388,24 @@ public class RobotIngressService {
                 RobotCallContext.clear();
             }
         });
+    }
+
+    private static void rememberShipRaw(java.util.List<String> pieces, OrderFileIngestService.IngestResult ingested) {
+        if (ingested == null || pieces == null) {
+            return;
+        }
+        if (StringUtils.hasText(ingested.rawText())) {
+            pieces.add(ingested.rawText().trim());
+            return;
+        }
+        if (ingested.texts() == null) {
+            return;
+        }
+        for (String text : ingested.texts()) {
+            if (StringUtils.hasText(text)) {
+                pieces.add(text.trim());
+            }
+        }
     }
 
     /** 没 @ 的下单群消息先暂存。文件下载码会过期，这里只留已经解析出的订单文本。 */

@@ -38,6 +38,8 @@ public final class RobotProductRules {
     public static final int HISTORY_MAX_TURNS = 20;
 
     public static final String SLOT_HISTORY = "_history";
+    /** 发货单单聊未完成草稿（JSON）。 */
+    public static final String SLOT_SHIP_DRAFT = "shipDraft";
 
     public static final String STATE_IDLE = "IDLE";
     public static final String STATE_WAIT_URL = "WAIT_URL";
@@ -47,6 +49,8 @@ public final class RobotProductRules {
     public static final String STATE_WAIT_ERP_CONFIRM = "WAIT_ERP_CONFIRM";
     /** ERP 助手等待选择下单群（或全部） */
     public static final String STATE_WAIT_ERP_GROUP = "WAIT_ERP_GROUP";
+    /** 发货单单聊：缺字段，等用户补全后再出发货单 */
+    public static final String STATE_WAIT_SHIP_DRAFT = "WAIT_SHIP_DRAFT";
 
     public static final String INTENT_CALENDAR_FREEBUSY = "calendar.freebusy";
     public static final String INTENT_LINK_ADD = "link_monitor.add";

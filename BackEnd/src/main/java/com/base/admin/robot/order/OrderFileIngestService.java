@@ -22,13 +22,17 @@ public class OrderFileIngestService {
     private final OrderInboxService orderInboxService;
     private final AiChatService aiChatService;
 
-    public record IngestResult(int blocks, String error, List<String> texts, byte[] spreadsheet) {
+    public record IngestResult(int blocks, String error, List<String> texts, byte[] spreadsheet, String rawText) {
         public IngestResult(int blocks, String error) {
-            this(blocks, error, List.of(), null);
+            this(blocks, error, List.of(), null, "");
         }
 
         public IngestResult(int blocks, String error, List<String> texts) {
-            this(blocks, error, texts, null);
+            this(blocks, error, texts, null, "");
+        }
+
+        public IngestResult(int blocks, String error, List<String> texts, byte[] spreadsheet) {
+            this(blocks, error, texts, spreadsheet, "");
         }
     }
 
@@ -48,18 +52,21 @@ public class OrderFileIngestService {
             return new IngestResult(0, downloaded.error());
         }
         List<String> texts;
+        String raw;
         if (OrderFileContentParser.looksLikeImage(fileName, downloaded.bytes())) {
-            String recognized = aiChatService.transcribeOrderImage(
+            raw = aiChatService.transcribeOrderImage(
                     downloaded.bytes(), OrderFileContentParser.imageMime(fileName, downloaded.bytes()));
-            texts = fileParser.parseRecognizedText(recognized);
-            if (texts.isEmpty() && StringUtils.hasText(recognized)
-                    && recognized.contains("收件人") && recognized.contains("地址")) {
-                texts = List.of(recognized.trim());
+            texts = fileParser.parseRecognizedText(raw);
+            if (texts.isEmpty() && StringUtils.hasText(raw)
+                    && raw.contains("收件人") && raw.contains("地址")) {
+                texts = List.of(raw.trim());
             }
         } else {
+            raw = fileParser.extractPlain(fileName, downloaded.bytes());
             texts = fileParser.parseToOrderTexts(fileName, downloaded.bytes());
         }
-        if (texts.isEmpty()) {
+        byte[] sheet = isSpreadsheet(fileName) ? downloaded.bytes() : null;
+        if (texts.isEmpty() && !StringUtils.hasText(raw)) {
             return new IngestResult(0, "文件「" + (fileName == null ? "" : fileName) + "」未解析出订单内容");
         }
         int n = 0;
@@ -79,8 +86,7 @@ public class OrderFileIngestService {
             n++;
         }
         log.info("ingested order file cid={} name={} blocks={}", conversationId, fileName, n);
-        byte[] sheet = isSpreadsheet(fileName) ? downloaded.bytes() : null;
-        return new IngestResult(n, "", texts, sheet);
+        return new IngestResult(n, "", texts, sheet, raw == null ? "" : raw);
     }
 
     private static boolean isSpreadsheet(String fileName) {

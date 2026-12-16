@@ -1,0 +1,780 @@
+package com.base.admin.robot.order;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import lombok.Getter;
+import lombok.Setter;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 发货单单聊：先识别内容，缺必要字段就留下草稿追问；齐了再出标准发货单。
+ * 自动补全和追问收集的说明只放进截图的信息备注，不写入发货单文件。
+ */
+@Service
+public class OrderShipDraftService {
+
+    private static final Pattern QTY_LINE = Pattern.compile("^(.+?)\\s*(\\d+(?:\\.\\d+)?)\\s*件\\s*$");
+    private static final Pattern QTY_ONLY = Pattern.compile("^(\\d+(?:\\.\\d+)?)\\s*件?\\s*$");
+    private static final Pattern PHONE = Pattern.compile("(?<!\\d)(1\\d{10}|400\\d{7})(?!\\d)");
+    private static final Pattern LABEL = Pattern.compile(
+            "^(发货人电话|发件人电话|寄件人电话|发货人|发件人|寄件人|收货人电话|收件人电话|收货人|收件人|收货地址|邮寄地址|地址|积分到|会员|商品数量|数量|商品名称|商品|产品|品名)\\s*[:：]?\\s*(.*)$");
+
+    private final OrderTextAiAssist textAiAssist;
+    private final OrderTextParser textParser;
+    private final OrderAddressEngine addressEngine;
+    private final OrderExcelWriter excelWriter;
+    private final OrderShipCompletedImageRenderer imageRenderer;
+    private final OrderFileContentParser fileParser;
+    private final OrderGoodsCodeService goodsCodeService;
+
+    public OrderShipDraftService(OrderTextAiAssist textAiAssist,
+                                 OrderTextParser textParser,
+                                 OrderAddressEngine addressEngine,
+                                 OrderExcelWriter excelWriter,
+                                 OrderShipCompletedImageRenderer imageRenderer,
+                                 OrderFileContentParser fileParser,
+                                 @Autowired(required = false) OrderGoodsCodeService goodsCodeService) {
+        this.textAiAssist = textAiAssist;
+        this.textParser = textParser;
+        this.addressEngine = addressEngine;
+        this.excelWriter = excelWriter;
+        this.imageRenderer = imageRenderer;
+        this.fileParser = fileParser;
+        this.goodsCodeService = goodsCodeService;
+    }
+
+    @Getter
+    @Setter
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class Draft {
+        private OrderBatch batch = new OrderBatch();
+        private List<String> manualNotes = new ArrayList<>();
+        /** 已经看过的原文，方便下一句和前面的图片、表格、文档合在一起再识别。 */
+        private String corpus = "";
+    }
+
+    public record Result(Draft draft, List<String> missing, byte[] excel, byte[] png, String copyText) {
+        public boolean ready() {
+            return missing != null && missing.isEmpty() && excel != null && excel.length > 0;
+        }
+    }
+
+    public Result accept(Draft current, String raw, byte[] spreadsheet, boolean followUp) throws Exception {
+        Draft draft = current == null ? new Draft() : current;
+        if (draft.getBatch() == null) {
+            draft.setBatch(new OrderBatch());
+        }
+        if (draft.getManualNotes() == null) {
+            draft.setManualNotes(new ArrayList<>());
+        }
+        String text = raw == null ? "" : raw.trim();
+        boolean hasInput = StringUtils.hasText(text) || (spreadsheet != null && spreadsheet.length > 0);
+        if (StringUtils.hasText(text)) {
+            draft.setCorpus(appendCorpus(draft.getCorpus(), text));
+        }
+        OrderBatch before = copyBatch(draft.getBatch());
+        OrderBatch next;
+        if (!hasInput) {
+            next = draft.getBatch();
+        } else {
+            boolean replay = followUp && (draft.getBatch().getLines() == null || draft.getBatch().getLines().isEmpty())
+                    && StringUtils.hasText(draft.getCorpus());
+            OrderBatch incoming = recognize(replay ? draft.getCorpus() : text, spreadsheet);
+            boolean replace = followUp && textParser.looksLikeOrderText(text) && !incoming.getLines().isEmpty();
+            if (!followUp || replace) {
+                next = incoming;
+            } else {
+                next = copyBatch(draft.getBatch());
+                mergeFill(next, incoming);
+                applyLoose(next, text);
+            }
+            if (followUp) {
+                addNotes(draft.getManualNotes(), diffNotes(before, next));
+            }
+        }
+        finish(next, draft.getManualNotes());
+        draft.setBatch(next);
+        List<String> missing = missingOf(next);
+        if (!missing.isEmpty()) {
+            return new Result(draft, missing, null, null, OrderImportService.formatCopyText(next));
+        }
+        byte[] excel = excelWriter.writeShipSheet(next);
+        byte[] png = imageRenderer.render(next);
+        return new Result(draft, List.of(), excel, png, OrderImportService.formatCopyText(next));
+    }
+
+    public static String askText(List<String> missing) {
+        StringBuilder sb = new StringBuilder("这张发货单还缺必要信息，补齐后我会出发货单文件和截图：");
+        int n = 1;
+        if (missing != null) {
+            for (String item : missing) {
+                if (!StringUtils.hasText(item)) {
+                    continue;
+                }
+                sb.append('\n').append(n++).append(". ").append(item);
+            }
+        }
+        sb.append("\n直接回复缺少的内容即可，例如：发货人 张三 13800138000；收货人 李四 13900000000；地址 …；会员 王五 13700000000；全羊 1件");
+        return sb.toString();
+    }
+
+    OrderBatch recognize(String raw, byte[] spreadsheet) {
+        OrderBatch batch = new OrderBatch();
+        if (StringUtils.hasText(raw) && textAiAssist != null) {
+            Optional<OrderBatch> ai = textAiAssist.parse(raw);
+            if (ai.isPresent()) {
+                batch = ai.get();
+            }
+        }
+        if (batch.getLines().isEmpty() && StringUtils.hasText(raw)) {
+            OrderBatch rule = textParser.parse(raw);
+            if (!rule.getLines().isEmpty() || StringUtils.hasText(rule.getMemberName())
+                    || StringUtils.hasText(rule.getMemberMobile())) {
+                batch = rule;
+            }
+        }
+        if (batch.getLines().isEmpty() && spreadsheet != null && spreadsheet.length > 0 && fileParser != null) {
+            try {
+                OrderBatch sheet = fileParser.parseOrderBatch(spreadsheet);
+                if (sheet.getLines() != null && !sheet.getLines().isEmpty()) {
+                    batch = sheet;
+                }
+            } catch (Exception ignored) {
+                // 表格解析失败时保留前面的识别结果
+            }
+        }
+        if (!mentionsMember(raw)) {
+            batch.setMemberName("");
+            batch.setMemberMobile("");
+        }
+        return batch;
+    }
+
+    static List<String> missingOf(OrderBatch batch) {
+        LinkedHashSet<String> missing = new LinkedHashSet<>();
+        List<OrderLine> lines = batch == null || batch.getLines() == null ? List.of() : batch.getLines();
+        if (lines.isEmpty()) {
+            missing.add("发货人");
+            missing.add("发货人电话");
+            missing.add("收货人");
+            missing.add("收货人电话");
+            missing.add("收货人地址");
+            missing.add("商品名称");
+            missing.add("商品数量");
+        } else {
+            OrderLine head = lines.get(0);
+            if (!StringUtils.hasText(head.getSenderName())) {
+                missing.add("发货人");
+            }
+            if (!phoneOk(head.getSenderMobile())) {
+                missing.add("发货人电话");
+            }
+            int receiverNo = 0;
+            String lastKey = null;
+            for (OrderLine line : lines) {
+                String key = receiverKey(line);
+                if (!key.equals(lastKey)) {
+                    receiverNo++;
+                    String who = StringUtils.hasText(line.getReceiverName())
+                            ? line.getReceiverName() : ("第" + receiverNo + "位收货人");
+                    if (!StringUtils.hasText(line.getReceiverName())) {
+                        missing.add(who + "的姓名");
+                    }
+                    if (!phoneOk(line.getReceiverMobile())) {
+                        missing.add(who + "的电话");
+                    }
+                    if (!StringUtils.hasText(addressOf(line))) {
+                        missing.add(who + "的地址");
+                    } else if (line.getAddressStatus() == OrderAddressStatus.BLOCK) {
+                        String note = line.getAddressNote() == null ? "" : line.getAddressNote().trim();
+                        missing.add(who + "的地址还不完整" + (note.isEmpty() ? "" : "：" + note));
+                    }
+                    lastKey = key;
+                }
+                if (!StringUtils.hasText(line.getProductName())) {
+                    missing.add("商品名称");
+                } else if (!line.isQuantityStated()) {
+                    missing.add(line.getProductName().trim() + "的数量");
+                } else if (line.getQuantity() == null || line.getQuantity().compareTo(BigDecimal.ZERO) <= 0) {
+                    missing.add(line.getProductName().trim() + "的数量");
+                }
+                String goods = line.getGoodsMatchNote() == null ? "" : line.getGoodsMatchNote();
+                if (goods.startsWith("多候选")) {
+                    missing.add("商品「" + line.getProductName().trim() + "」有多个标准品名，请发全称");
+                }
+            }
+        }
+        if (batch == null || !StringUtils.hasText(batch.getMemberName())) {
+            missing.add("会员（积分到的姓名）");
+        }
+        if (batch == null || !phoneOk(batch.getMemberMobile())) {
+            missing.add("积分到的手机号");
+        }
+        return new ArrayList<>(missing);
+    }
+
+    private void finish(OrderBatch batch, List<String> manualNotes) {
+        if (batch.getLines() == null) {
+            return;
+        }
+        Map<OrderLine, BigDecimal> priceBefore = new IdentityHashMap<>();
+        for (OrderLine line : batch.getLines()) {
+            if (!StringUtils.hasText(line.getOriginalProductName())) {
+                line.setOriginalProductName(line.getProductName());
+            }
+            priceBefore.put(line, line.getUnitPrice());
+        }
+        addressEngine.enrichAll(batch);
+        if (goodsCodeService != null) {
+            try {
+                goodsCodeService.enrichForShipCopy(batch);
+            } catch (Exception ex) {
+                batch.setGoodsLookupNote("商品主数据暂不可用：" + (ex.getMessage() == null ? "" : ex.getMessage()));
+            }
+        }
+        String shared = String.join("；", manualNotes == null ? List.of() : manualNotes);
+        String lastKey = null;
+        for (OrderLine line : batch.getLines()) {
+            StringBuilder sb = new StringBuilder();
+            append(sb, OrderShipExcelReply.remarkOf(line));
+            BigDecimal before = priceBefore.get(line);
+            if (before == null && line.getUnitPrice() != null) {
+                append(sb, "自动补：单价 " + line.getUnitPrice().stripTrailingZeros().toPlainString());
+            }
+            String key = receiverKey(line);
+            if (!key.equals(lastKey)) {
+                append(sb, shared);
+                lastKey = key;
+            }
+            line.setDisplayInfoRemark(sb.toString());
+        }
+    }
+
+    private static void mergeFill(OrderBatch base, OrderBatch extra) {
+        if (extra == null) {
+            return;
+        }
+        if (!StringUtils.hasText(base.getMemberName()) && StringUtils.hasText(extra.getMemberName())) {
+            base.setMemberName(extra.getMemberName());
+        }
+        if (!phoneOk(base.getMemberMobile()) && phoneOk(extra.getMemberMobile())) {
+            base.setMemberMobile(extra.getMemberMobile());
+        }
+        if (!StringUtils.hasText(base.getPayTime()) && StringUtils.hasText(extra.getPayTime())) {
+            base.setPayTime(extra.getPayTime());
+        }
+        if (!StringUtils.hasText(base.getSalesperson()) && StringUtils.hasText(extra.getSalesperson())) {
+            base.setSalesperson(extra.getSalesperson());
+        }
+        if (extra.getLines() == null || extra.getLines().isEmpty()) {
+            return;
+        }
+        if (base.getLines().isEmpty()) {
+            for (OrderLine line : extra.getLines()) {
+                base.getLines().add(copyLine(line));
+            }
+            return;
+        }
+        for (OrderLine incoming : extra.getLines()) {
+            OrderLine hit = match(base.getLines(), incoming);
+            if (hit == null) {
+                base.getLines().add(copyLine(incoming));
+                continue;
+            }
+            fillLine(hit, incoming);
+        }
+    }
+
+    private static void fillLine(OrderLine base, OrderLine extra) {
+        if (!StringUtils.hasText(base.getSenderName()) && StringUtils.hasText(extra.getSenderName())) {
+            base.setSenderName(extra.getSenderName());
+        }
+        if (!phoneOk(base.getSenderMobile()) && phoneOk(extra.getSenderMobile())) {
+            base.setSenderMobile(extra.getSenderMobile());
+        }
+        if (!StringUtils.hasText(base.getReceiverName()) && StringUtils.hasText(extra.getReceiverName())) {
+            base.setReceiverName(extra.getReceiverName());
+        }
+        if (!phoneOk(base.getReceiverMobile()) && phoneOk(extra.getReceiverMobile())) {
+            base.setReceiverMobile(extra.getReceiverMobile());
+        }
+        if (!StringUtils.hasText(base.getRawAddress()) && StringUtils.hasText(extra.getRawAddress())) {
+            base.setRawAddress(extra.getRawAddress());
+        }
+        if (!StringUtils.hasText(base.getProductName()) && StringUtils.hasText(extra.getProductName())) {
+            base.setProductName(extra.getProductName());
+            base.setOriginalProductName(extra.getProductName());
+        }
+        if (!base.isQuantityStated() && extra.isQuantityStated()) {
+            base.setQuantity(extra.getQuantity());
+            base.setQuantityStated(true);
+        }
+    }
+
+    private void applyLoose(OrderBatch batch, String raw) {
+        if (!StringUtils.hasText(raw) || batch == null) {
+            return;
+        }
+        String normalized = raw.replace('；', '\n').replace(';', '\n');
+        List<String> unlabeled = new ArrayList<>();
+        for (String part : normalized.split("\\n")) {
+            String line = part == null ? "" : part.trim();
+            if (!StringUtils.hasText(line)) {
+                continue;
+            }
+            Matcher matcher = LABEL.matcher(line);
+            if (matcher.matches()) {
+                applyLabel(batch, matcher.group(1), matcher.group(2) == null ? "" : matcher.group(2).trim());
+            } else {
+                unlabeled.add(line);
+            }
+        }
+        for (String line : unlabeled) {
+            applyUnlabeled(batch, line);
+        }
+    }
+
+    private void applyLabel(OrderBatch batch, String label, String value) {
+        if (!StringUtils.hasText(value) && !label.contains("数量")) {
+            return;
+        }
+        switch (label) {
+            case "发货人", "发件人", "寄件人" -> {
+                String[] nm = OrderAddressEngine.splitNameMobile(value);
+                if (StringUtils.hasText(nm[0])) {
+                    setSenderName(batch, nm[0]);
+                }
+                if (phoneOk(nm[1])) {
+                    setSenderMobile(batch, nm[1]);
+                }
+            }
+            case "发货人电话", "发件人电话", "寄件人电话" -> {
+                String phone = firstPhone(value);
+                if (phoneOk(phone)) {
+                    setSenderMobile(batch, phone);
+                }
+            }
+            case "收货人", "收件人" -> {
+                String[] nm = OrderAddressEngine.splitNameMobile(value);
+                OrderLine line = firstOpenReceiver(batch);
+                if (StringUtils.hasText(nm[0])) {
+                    line.setReceiverName(nm[0]);
+                }
+                if (phoneOk(nm[1])) {
+                    line.setReceiverMobile(nm[1]);
+                }
+            }
+            case "收货人电话", "收件人电话" -> {
+                String phone = firstPhone(value);
+                if (phoneOk(phone)) {
+                    firstOpenReceiver(batch).setReceiverMobile(phone);
+                }
+            }
+            case "地址", "收货地址", "邮寄地址" -> {
+                if (StringUtils.hasText(value)) {
+                    OrderLine line = firstOpenAddress(batch);
+                    line.setRawAddress(value);
+                    line.setFullAddress("");
+                    line.setAddressStatus(OrderAddressStatus.OK);
+                    line.setAddressNote("");
+                }
+            }
+            case "积分到", "会员" -> {
+                String[] nm = OrderAddressEngine.splitNameMobile(value);
+                if (StringUtils.hasText(nm[0])) {
+                    batch.setMemberName(nm[0]);
+                }
+                if (phoneOk(nm[1])) {
+                    batch.setMemberMobile(nm[1]);
+                } else if (!StringUtils.hasText(nm[0]) && phoneOk(firstPhone(value))) {
+                    batch.setMemberMobile(firstPhone(value));
+                }
+            }
+            case "商品", "产品", "品名", "商品名称" -> setProduct(batch, value);
+            case "数量", "商品数量" -> setQuantity(batch, value);
+            default -> {
+                // 标签已在正则里列全
+            }
+        }
+    }
+
+    private void applyUnlabeled(OrderBatch batch, String text) {
+        List<String> gaps = missingOf(batch);
+        Matcher qtyLine = QTY_LINE.matcher(text);
+        if (qtyLine.matches()) {
+            setProduct(batch, text);
+            return;
+        }
+        Matcher qtyOnly = QTY_ONLY.matcher(text);
+        if (qtyOnly.matches() && gaps.stream().anyMatch(item -> item.contains("数量"))) {
+            setQuantity(batch, text);
+            return;
+        }
+        String[] nm = OrderAddressEngine.splitNameMobile(text);
+        boolean name = StringUtils.hasText(nm[0]) && !phoneOk(nm[0]);
+        boolean phone = phoneOk(nm[1]);
+        if (gaps.size() == 1) {
+            String only = gaps.get(0);
+            if (only.equals("发货人") && name) {
+                setSenderName(batch, nm[0]);
+            } else if (only.equals("发货人电话") && (phone || phoneOk(firstPhone(text)))) {
+                setSenderMobile(batch, phone ? nm[1] : firstPhone(text));
+            } else if (only.contains("姓名") && name) {
+                firstOpenReceiver(batch).setReceiverName(nm[0]);
+            } else if (only.contains("电话") && only.contains("收") && (phone || phoneOk(firstPhone(text)))) {
+                firstOpenReceiver(batch).setReceiverMobile(phone ? nm[1] : firstPhone(text));
+            } else if (only.contains("地址")) {
+                OrderLine line = firstOpenAddress(batch);
+                line.setRawAddress(text);
+                line.setFullAddress("");
+                line.setAddressStatus(OrderAddressStatus.OK);
+            } else if (only.contains("会员") && name) {
+                batch.setMemberName(nm[0]);
+            } else if (only.contains("积分到") && (phone || phoneOk(firstPhone(text)))) {
+                batch.setMemberMobile(phone ? nm[1] : firstPhone(text));
+            } else if (only.equals("商品名称")) {
+                setProduct(batch, text);
+            }
+            return;
+        }
+        boolean senderOpen = gaps.contains("发货人") || gaps.contains("发货人电话");
+        boolean receiverOpen = gaps.stream().anyMatch(item -> item.contains("收货人") || item.endsWith("的姓名") || item.endsWith("的电话"));
+        if (senderOpen && !receiverOpen && name) {
+            setSenderName(batch, nm[0]);
+        }
+        if (gaps.contains("发货人电话") && phone && !receiverOpen) {
+            setSenderMobile(batch, nm[1]);
+        }
+        if (gaps.contains("会员（积分到的姓名）") && gaps.contains("积分到的手机号") && name && phone && !senderOpen && !receiverOpen) {
+            batch.setMemberName(nm[0]);
+            batch.setMemberMobile(nm[1]);
+        }
+    }
+
+    private static List<String> diffNotes(OrderBatch before, OrderBatch after) {
+        List<String> notes = new ArrayList<>();
+        OrderLine beforeHead = first(before);
+        OrderLine afterHead = first(after);
+        String beforeSender = beforeHead == null ? "" : beforeHead.getSenderName();
+        String afterSender = afterHead == null ? "" : afterHead.getSenderName();
+        if (!same(beforeSender, afterSender) && StringUtils.hasText(afterSender)) {
+            notes.add("手动收集：发货人 " + afterSender.trim());
+        }
+        String beforeSenderPhone = beforeHead == null ? "" : beforeHead.getSenderMobile();
+        String afterSenderPhone = afterHead == null ? "" : afterHead.getSenderMobile();
+        if (!same(beforeSenderPhone, afterSenderPhone) && phoneOk(afterSenderPhone)) {
+            notes.add("手动收集：发货人电话 " + afterSenderPhone.trim());
+        }
+        if (!same(before.getMemberName(), after.getMemberName()) && StringUtils.hasText(after.getMemberName())) {
+            notes.add("手动收集：会员 " + after.getMemberName().trim());
+        }
+        if (!same(before.getMemberMobile(), after.getMemberMobile()) && phoneOk(after.getMemberMobile())) {
+            notes.add("手动收集：积分到 " + after.getMemberMobile().trim());
+        }
+        Set<OrderLine> used = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        List<OrderLine> previous = before.getLines() == null ? List.of() : before.getLines();
+        for (OrderLine line : after.getLines()) {
+            OrderLine old = matchUnused(previous, line, used);
+            if (old == null) {
+                if (StringUtils.hasText(line.getReceiverName())) {
+                    notes.add("手动收集：收货人 " + line.getReceiverName().trim());
+                }
+                if (phoneOk(line.getReceiverMobile())) {
+                    notes.add("手动收集：收货人电话 " + line.getReceiverMobile().trim());
+                }
+                if (StringUtils.hasText(line.getRawAddress())) {
+                    notes.add("手动收集：收货人地址 " + line.getRawAddress().trim());
+                }
+                if (StringUtils.hasText(line.getProductName())) {
+                    notes.add("手动收集：商品名称 " + line.getProductName().trim());
+                }
+                if (line.isQuantityStated() && line.getQuantity() != null) {
+                    notes.add("手动收集：商品数量 " + line.getQuantity().stripTrailingZeros().toPlainString());
+                }
+                continue;
+            }
+            used.add(old);
+            if (!same(old.getReceiverName(), line.getReceiverName()) && StringUtils.hasText(line.getReceiverName())) {
+                notes.add("手动收集：收货人 " + line.getReceiverName().trim());
+            }
+            if (!same(old.getReceiverMobile(), line.getReceiverMobile()) && phoneOk(line.getReceiverMobile())) {
+                notes.add("手动收集：收货人电话 " + line.getReceiverMobile().trim());
+            }
+            if (!same(old.getRawAddress(), line.getRawAddress()) && StringUtils.hasText(line.getRawAddress())) {
+                notes.add("手动收集：收货人地址 " + line.getRawAddress().trim());
+            }
+            if (!same(old.getProductName(), line.getProductName()) && StringUtils.hasText(line.getProductName())) {
+                notes.add("手动收集：商品名称 " + line.getProductName().trim());
+            }
+            if (line.isQuantityStated() && (!old.isQuantityStated()
+                    || old.getQuantity() == null || line.getQuantity() == null
+                    || old.getQuantity().compareTo(line.getQuantity()) != 0)) {
+                notes.add("手动收集：商品数量 " + (line.getQuantity() == null
+                        ? "" : line.getQuantity().stripTrailingZeros().toPlainString()));
+            }
+        }
+        return notes;
+    }
+
+    private static void setSenderName(OrderBatch batch, String name) {
+        for (OrderLine line : ensureLines(batch)) {
+            line.setSenderName(name);
+        }
+    }
+
+    private static void setSenderMobile(OrderBatch batch, String phone) {
+        for (OrderLine line : ensureLines(batch)) {
+            line.setSenderMobile(phone);
+        }
+    }
+
+    private static List<OrderLine> ensureLines(OrderBatch batch) {
+        if (batch.getLines().isEmpty()) {
+            OrderLine line = new OrderLine();
+            line.setSeq(1);
+            batch.getLines().add(line);
+        }
+        return batch.getLines();
+    }
+
+    private static OrderLine firstOpenReceiver(OrderBatch batch) {
+        for (OrderLine line : ensureLines(batch)) {
+            if (!StringUtils.hasText(line.getReceiverName()) || !phoneOk(line.getReceiverMobile())) {
+                return line;
+            }
+        }
+        return batch.getLines().get(0);
+    }
+
+    private static OrderLine firstOpenAddress(OrderBatch batch) {
+        for (OrderLine line : ensureLines(batch)) {
+            if (!StringUtils.hasText(line.getRawAddress()) || line.getAddressStatus() == OrderAddressStatus.BLOCK) {
+                return line;
+            }
+        }
+        return batch.getLines().get(0);
+    }
+
+    private static void setProduct(OrderBatch batch, String value) {
+        Matcher qty = QTY_LINE.matcher(value.trim());
+        String name = value.trim();
+        BigDecimal quantity = null;
+        boolean stated = false;
+        if (qty.matches()) {
+            name = qty.group(1).trim();
+            quantity = new BigDecimal(qty.group(2));
+            stated = true;
+        }
+        OrderLine target = null;
+        for (OrderLine line : ensureLines(batch)) {
+            if (!StringUtils.hasText(line.getProductName()) || !line.isQuantityStated()) {
+                target = line;
+                break;
+            }
+        }
+        if (target == null) {
+            target = batch.getLines().get(0);
+        }
+        if (StringUtils.hasText(name)) {
+            target.setProductName(name);
+            target.setOriginalProductName(name);
+            target.setGoodsCode("");
+            target.setGoodsMatchNote("");
+        }
+        if (stated) {
+            target.setQuantity(quantity);
+            target.setQuantityStated(true);
+        }
+    }
+
+    private static void setQuantity(OrderBatch batch, String value) {
+        Matcher matcher = Pattern.compile("(\\d+(?:\\.\\d+)?)").matcher(value);
+        if (!matcher.find()) {
+            return;
+        }
+        BigDecimal quantity = new BigDecimal(matcher.group(1));
+        List<OrderLine> open = new ArrayList<>();
+        for (OrderLine line : ensureLines(batch)) {
+            if (StringUtils.hasText(line.getProductName()) && !line.isQuantityStated()) {
+                open.add(line);
+            }
+        }
+        if (open.isEmpty() && batch.getLines().size() == 1) {
+            open.add(batch.getLines().get(0));
+        }
+        if (open.size() != 1) {
+            return;
+        }
+        open.get(0).setQuantity(quantity);
+        open.get(0).setQuantityStated(true);
+    }
+
+    private static OrderLine match(List<OrderLine> lines, OrderLine incoming) {
+        return matchUnused(lines, incoming, Set.of());
+    }
+
+    private static OrderLine matchUnused(List<OrderLine> lines, OrderLine incoming, Set<OrderLine> used) {
+        for (OrderLine line : lines) {
+            if (used.contains(line)) {
+                continue;
+            }
+            if (sameReceiver(line, incoming) && same(line.getProductName(), incoming.getProductName())
+                    && StringUtils.hasText(line.getProductName())) {
+                return line;
+            }
+        }
+        for (OrderLine line : lines) {
+            if (used.contains(line)) {
+                continue;
+            }
+            if (sameReceiver(line, incoming)) {
+                return line;
+            }
+        }
+        return null;
+    }
+
+    private static boolean sameReceiver(OrderLine a, OrderLine b) {
+        if (phoneOk(a.getReceiverMobile()) && phoneOk(b.getReceiverMobile())) {
+            return a.getReceiverMobile().trim().equals(b.getReceiverMobile().trim());
+        }
+        return StringUtils.hasText(a.getReceiverName()) && same(a.getReceiverName(), b.getReceiverName());
+    }
+
+    private static OrderBatch copyBatch(OrderBatch src) {
+        OrderBatch copy = new OrderBatch();
+        if (src == null) {
+            return copy;
+        }
+        copy.setPayTime(src.getPayTime());
+        copy.setMemberName(src.getMemberName());
+        copy.setMemberMobile(src.getMemberMobile());
+        copy.setSalesperson(src.getSalesperson());
+        copy.setFooterRemark(src.getFooterRemark());
+        copy.setSheetTitle(src.getSheetTitle());
+        if (src.getLines() != null) {
+            for (OrderLine line : src.getLines()) {
+                copy.getLines().add(copyLine(line));
+            }
+        }
+        return copy;
+    }
+
+    private static OrderLine copyLine(OrderLine src) {
+        OrderLine line = new OrderLine();
+        if (src == null) {
+            return line;
+        }
+        line.setSeq(src.getSeq());
+        line.setSenderName(src.getSenderName());
+        line.setSenderMobile(src.getSenderMobile());
+        line.setReceiverName(src.getReceiverName());
+        line.setReceiverMobile(src.getReceiverMobile());
+        line.setRawAddress(src.getRawAddress());
+        line.setFullAddress(src.getFullAddress());
+        line.setProductName(src.getProductName());
+        line.setOriginalProductName(src.getOriginalProductName());
+        line.setQuantity(src.getQuantity());
+        line.setQuantityStated(src.isQuantityStated());
+        line.setUnitPrice(src.getUnitPrice());
+        line.setAmount(src.getAmount());
+        line.setRemark(src.getRemark());
+        line.setGoodsCode(src.getGoodsCode());
+        line.setAddressStatus(src.getAddressStatus());
+        line.setAddressNote(src.getAddressNote());
+        return line;
+    }
+
+    private static void addNotes(List<String> notes, List<String> extra) {
+        for (String note : extra) {
+            if (StringUtils.hasText(note) && !notes.contains(note)) {
+                notes.add(note);
+            }
+        }
+    }
+
+    private static String appendCorpus(String corpus, String text) {
+        String base = corpus == null ? "" : corpus.trim();
+        String extra = text == null ? "" : text.trim();
+        if (!StringUtils.hasText(extra)) {
+            return base;
+        }
+        if (!StringUtils.hasText(base) || base.contains(extra)) {
+            return StringUtils.hasText(base) ? base : extra;
+        }
+        String joined = base + "\n" + extra;
+        int cap = 8000;
+        return joined.length() <= cap ? joined : joined.substring(joined.length() - cap);
+    }
+
+    private static boolean mentionsMember(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return false;
+        }
+        return raw.contains("积分") || raw.contains("会员");
+    }
+
+    static boolean phoneOk(String value) {
+        if (!StringUtils.hasText(value)) {
+            return false;
+        }
+        String digits = value.replaceAll("\\D", "");
+        return digits.length() >= 7;
+    }
+
+    private static String firstPhone(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        Matcher matcher = PHONE.matcher(text);
+        return matcher.find() ? matcher.group(1) : "";
+    }
+
+    private static String addressOf(OrderLine line) {
+        if (StringUtils.hasText(line.getFullAddress())) {
+            return line.getFullAddress();
+        }
+        return line.getRawAddress() == null ? "" : line.getRawAddress();
+    }
+
+    private static String receiverKey(OrderLine line) {
+        return (line.getReceiverName() == null ? "" : line.getReceiverName().trim())
+                + "|" + (line.getReceiverMobile() == null ? "" : line.getReceiverMobile().trim())
+                + "|" + addressOf(line).trim();
+    }
+
+    private static OrderLine first(OrderBatch batch) {
+        if (batch == null || batch.getLines() == null || batch.getLines().isEmpty()) {
+            return null;
+        }
+        return batch.getLines().get(0);
+    }
+
+    private static boolean same(String a, String b) {
+        String left = a == null ? "" : a.trim();
+        String right = b == null ? "" : b.trim();
+        return left.equals(right);
+    }
+
+    private static void append(StringBuilder sb, String part) {
+        if (!StringUtils.hasText(part)) {
+            return;
+        }
+        if (!sb.isEmpty()) {
+            sb.append('；');
+        }
+        sb.append(part.trim());
+    }
+}

@@ -30,10 +30,8 @@ public class OrderProductSummaryService {
         String day = StringUtils.hasText(bizDate) ? bizDate.trim() : LocalDate.now().format(DAY);
         String period = StringUtils.hasText(periodCode) ? periodCode.trim().toUpperCase() : "";
         Map<String, String> names = new LinkedHashMap<>();
-        List<String> catalogNames = new java.util.ArrayList<>();
-        fillDebao(lines, names, catalogNames);
-        OrderProductSummarySheet sheet = OrderProductSummarySheet.fromDebaoNames(
-                lines, day, period, names, catalogNames);
+        fillDebao(lines, names);
+        OrderProductSummarySheet sheet = OrderProductSummarySheet.fromLines(lines, day, period, names);
         byte[] excel = excelWriter.write(sheet);
         byte[] png = imageRenderer.renderPng(sheet);
         return new Files(sheet, excel, png);
@@ -57,7 +55,8 @@ public class OrderProductSummaryService {
         return "报单-" + label + ".png";
     }
 
-    private void fillDebao(List<OrderLine> lines, Map<String, String> mapped, List<String> catalogNames) {
+    /** 只取企得宝当前商品名，用来归并订单品名。报单行本身不跟着企得宝全表铺开。 */
+    private void fillDebao(List<OrderLine> lines, Map<String, String> mapped) {
         if (goodsCodeService == null) {
             return;
         }
@@ -67,19 +66,7 @@ public class OrderProductSummaryService {
         } catch (Exception ex) {
             return;
         }
-        if (catalog == null || catalog.isEmpty()) {
-            return;
-        }
-        for (com.base.admin.service.DebaoPopClient.SysGoods goods : catalog) {
-            if (goods == null || !StringUtils.hasText(goods.goodsName())) {
-                continue;
-            }
-            String name = goods.goodsName().trim();
-            if (!catalogNames.contains(name)) {
-                catalogNames.add(name);
-            }
-        }
-        if (lines == null) {
+        if (catalog == null || catalog.isEmpty() || lines == null) {
             return;
         }
         for (OrderLine line : lines) {

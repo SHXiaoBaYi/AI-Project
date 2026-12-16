@@ -27,7 +27,7 @@ public class OrderTextAiAssist {
             1. 只输出一个 JSON 对象，不要 markdown，不要解释。
             2. 一个收件人多件商品 → 多条 lines，共用同一 receiver；序号 seq 从 1 起，同收件人多品用相同 seq。
             3. 地址保持原文（可含省市区分隔符），写入 rawAddress；不要擅自改写门牌。
-            4. 数量缺省按 1；单价/金额原文没有则省略字段。
+            4. 数量原文有才写 quantity，没有就省略该字段，不要默认 1；单价/金额原文没有则省略字段。
             5. 无法识别任何收件人或产品时返回 {"ok":false,"reason":"..."}。
             成功格式：
             {"ok":true,"payTime":"","memberName":"","memberMobile":"","salesperson":"",
@@ -102,7 +102,11 @@ public class OrderTextAiAssist {
                     line.setRawAddress(text(n, "address"));
                 }
                 line.setProductName(text(n, "productName"));
-                line.setQuantity(decimal(n, "quantity", BigDecimal.ONE));
+                line.setOriginalProductName(line.getProductName());
+                boolean quantityStated = n.has("quantity") && !n.get("quantity").isNull()
+                        && StringUtils.hasText(n.get("quantity").asText());
+                line.setQuantity(quantityStated ? decimal(n, "quantity", BigDecimal.ONE) : BigDecimal.ONE);
+                line.setQuantityStated(quantityStated);
                 line.setUnitPrice(nullableDecimal(n, "unitPrice"));
                 line.setAmount(nullableDecimal(n, "amount"));
                 line.setRemark(text(n, "remark"));
@@ -205,7 +209,9 @@ public class OrderTextAiAssist {
         line.setReceiverMobile(src.getReceiverMobile());
         line.setRawAddress(src.getRawAddress());
         line.setProductName(src.getProductName());
+        line.setOriginalProductName(src.getOriginalProductName());
         line.setQuantity(src.getQuantity());
+        line.setQuantityStated(src.isQuantityStated());
         line.setUnitPrice(src.getUnitPrice());
         line.setAmount(src.getAmount());
         line.setRemark(src.getRemark());

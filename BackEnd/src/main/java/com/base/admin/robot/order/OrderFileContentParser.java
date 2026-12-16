@@ -86,6 +86,14 @@ public class OrderFileContentParser {
         return "image/png";
     }
 
+    /** 抽出文件里的原文，供发货单单聊先交给 AI 识别。图片不走这里。 */
+    public String extractPlain(String fileName, byte[] bytes) {
+        if (bytes == null || bytes.length == 0) {
+            return "";
+        }
+        return extractText(extension(fileName), fileName, bytes);
+    }
+
     public List<String> parseToOrderTexts(String fileName, byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
             return List.of();
@@ -189,7 +197,9 @@ public class OrderFileContentParser {
             if (col.get("product") != null) {
                 line.setProductCol(col.get("product"));
             }
-            line.setQuantity(decimal(cell(row, col.get("quantity"))));
+            String qtyText = cell(row, col.get("quantity"));
+            line.setQuantity(decimal(qtyText));
+            line.setQuantityStated(StringUtils.hasText(qtyText));
             if (!StringUtils.hasText(line.getProductName()) || !StringUtils.hasText(line.getRawAddress())) {
                 continue;
             }

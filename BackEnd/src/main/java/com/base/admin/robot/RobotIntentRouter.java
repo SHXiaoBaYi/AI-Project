@@ -53,6 +53,15 @@ public class RobotIntentRouter {
                 }
                 return new RouteResult(RobotProductRules.INTENT_ORDER_ERP, 0.8, "unclear");
             }
+            if (RobotProductRules.STATE_WAIT_SHIP_DRAFT.equals(session.state())) {
+                if (isCancel(t)) {
+                    return new RouteResult(RobotProductRules.INTENT_ORDER_IMPORT, 1.0, "cancel");
+                }
+                if (isShipTriggerOnly(t)) {
+                    return new RouteResult(RobotProductRules.INTENT_ORDER_IMPORT, 1.0, "export");
+                }
+                return new RouteResult(RobotProductRules.INTENT_ORDER_IMPORT, 1.0, "provide_text");
+            }
             if (RobotProductRules.STATE_WAIT_ORDER.equals(session.state())) {
                 if (isCancel(t)) {
                     return new RouteResult(RobotProductRules.INTENT_ORDER_IMPORT, 1.0, "cancel");
