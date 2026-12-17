@@ -348,6 +348,19 @@ export function manualCollectRobotOrderApi(data: { openConversationId: string; c
   return request.post<unknown, RobotOrderManualCollect>('/robot/order-collected/manual', data);
 }
 
+export function manualCollectRobotOrderImageApi(openConversationId: string, file: File, content?: string) {
+  const formData = new FormData();
+  formData.append('openConversationId', openConversationId);
+  formData.append('file', file);
+  if (content && content.trim()) {
+    formData.append('content', content.trim());
+  }
+  return request.post<unknown, RobotOrderManualCollect>('/robot/order-collected/manual-image', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 120000,
+  });
+}
+
 export type RobotOrderDebaoLookup = {
   orderNo?: string;
   found?: boolean;

@@ -19,6 +19,8 @@ public class OrderBatch {
     private String goodsLookupNote = "";
     /** 确认图最上方的整单补录，不进 Excel，也不进每一行信息备注。 */
     private String displayCollected = "";
+    /** DeepSeek 判定：retail 散客，wholesale 大客户。空表示没走模型。 */
+    private String customerKind = "";
     private final List<OrderLine> lines = new ArrayList<>();
 
     public String getPayTime() {
@@ -83,6 +85,14 @@ public class OrderBatch {
 
     public void setDisplayCollected(String displayCollected) {
         this.displayCollected = displayCollected == null ? "" : displayCollected;
+    }
+
+    public String getCustomerKind() {
+        return customerKind;
+    }
+
+    public void setCustomerKind(String customerKind) {
+        this.customerKind = customerKind == null ? "" : customerKind.trim();
     }
 
     public List<OrderLine> getLines() {

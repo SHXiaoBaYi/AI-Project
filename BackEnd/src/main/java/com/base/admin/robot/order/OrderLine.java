@@ -23,6 +23,8 @@ public class OrderLine {
     /** 会员名称，对应 ERP 表「会员名称」。 */
     private String memberName = "";
     private String payTime = "";
+    /** 订单被收录的时间，只写入 ERP「支付时间」列，不改列名。 */
+    private String collectedAt = "";
     private String payMethod = "";
     private BigDecimal freight;
     private String systemRemark = "";
@@ -151,6 +153,14 @@ public class OrderLine {
 
     public void setPayTime(String payTime) {
         this.payTime = payTime == null ? "" : payTime;
+    }
+
+    public String getCollectedAt() {
+        return collectedAt;
+    }
+
+    public void setCollectedAt(String collectedAt) {
+        this.collectedAt = collectedAt == null ? "" : collectedAt;
     }
 
     public String getPayMethod() {

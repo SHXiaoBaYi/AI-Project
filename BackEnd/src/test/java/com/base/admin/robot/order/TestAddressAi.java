@@ -60,7 +60,7 @@ final class TestAddressAi extends OrderAddressAiAssist {
         if (raw.contains("紫金城")) {
             return new AdminFill("江西省", "南昌市", "东湖区", "回放");
         }
-        if (raw.contains("星洲花园")) {
+        if (raw.contains("星洲花园") || raw.contains("文三路")) {
             return new AdminFill("浙江省", "杭州市", "西湖区", "回放");
         }
         if (raw.contains("拱极路")) {

@@ -59,6 +59,14 @@ class OrderUnmentionedCatchTest {
     }
 
     @Test
+    void bareAtImageCandidateSkipsSpreadsheets() {
+        assertTrue(OrderGroupFilePullService.senderImageCandidate("订单截图.jpg"));
+        assertTrue(OrderGroupFilePullService.senderImageCandidate("screenshot.png"));
+        assertFalse(OrderGroupFilePullService.senderImageCandidate("发货单.xlsx"));
+        assertFalse(OrderGroupFilePullService.senderImageCandidate("说明.pdf"));
+    }
+
+    @Test
     void fileCreatorUsesUnionId() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         ObjectNode item = mapper.createObjectNode();

@@ -296,7 +296,7 @@ public class OrderImportRobotHandler {
                 return "窗口内无加单";
             }
             OrderImportService.GeneratedFiles generated = orderImportService.generateFromWindow(
-                    loaded.texts(), period.code());
+                    loaded.texts(), loaded.collectedAt(), period.code());
             if (generated.batch().getLines().isEmpty()) {
                 return "窗口内无加单";
             }
@@ -319,7 +319,7 @@ public class OrderImportRobotHandler {
         }
     }
 
-    /** 时段任务：发货单单聊上一段订单推给归属员工。发文件失败不消费，可重试。 */
+    /** 发货单单聊上一段订单。定时任务已停，只留给手动补推。 */
     public String exportPrivatePeriod(String conversationId, String staffId) {
         try {
             OrderImportService.GeneratedFiles generated = orderImportService.generateForPrivatePeriod(conversationId);
@@ -640,11 +640,14 @@ public class OrderImportRobotHandler {
             if (!result.ready()) {
                 saveDraft(session, result.draft());
                 String ask = OrderShipDraftService.askText(result.missing());
+                boolean retailAsk = shipDraftService.readyRetailOrder(
+                        result.draft(), incoming, spreadsheet, waiting && hasInput);
+                String reply = missingInfoReply(retailAsk, result.copyText(), ask);
                 if (StringUtils.hasText(fileError) && !hasInput) {
-                    ask = fileError + "\n" + ask;
+                    reply = fileError + "\n" + reply;
                 }
-                rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, ask);
-                return Optional.of(ask);
+                rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, reply);
+                return Optional.of(reply);
             }
             boolean retail = shipDraftService.readyRetailOrder(
                     result.draft(), incoming, spreadsheet, waiting && hasInput);
@@ -662,7 +665,8 @@ public class OrderImportRobotHandler {
             String failure = sendShipFileAndImage(staffId, result.excel(), result.png());
             if (StringUtils.hasText(failure)) {
                 saveDraft(session, result.draft());
-                String retry = "发货单已经齐了，但文件没发出去：" + failure + "回复「生成发货单」再发一次。";
+                String retry = withCompletedOrder(result.copyText(),
+                        "发货单已经齐了，但文件没发出去：" + failure + "回复「生成发货单」再发一次。");
                 rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, retry);
                 return Optional.of(retry);
             }
@@ -672,13 +676,38 @@ public class OrderImportRobotHandler {
                         conversationId, staffId, "", "TEXT", "", result.copyText(), true);
             }
             sessionService.clear(session.sessionKey());
-            String done = "发货单已生成。确认图可以直接看。Excel 是标准发货单，可以发到下单群，ERP 订单助手也能识别。";
+            String done = withCompletedOrder(result.copyText(),
+                    "发货单已生成。确认图可以直接看。Excel 是标准发货单，可以发到下单群，ERP 订单助手也能识别。");
             rememberTurn(session.sessionKey(), said.isEmpty() ? "[文件]" : said, done);
             return Optional.of(done);
         } catch (Exception ex) {
             log.warn("ship draft intake failed: {}", ex.getMessage());
             return Optional.of("这张发货单没生成：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
         }
+    }
+
+    /**
+     * 散客还缺字段时，把补全后的订单一起回给业务，方便核对地址。
+     * 大客户收集缺项时只问当前这一项，不把名单里每一单都回出去。
+     */
+    static String missingInfoReply(boolean retail, String copyText, String ask) {
+        if (retail) {
+            return withCompletedOrder(copyText, ask);
+        }
+        return ask == null ? "" : ask.trim();
+    }
+
+    /** 地址补全已经写进 copyText。散客还缺别的字段时，先把补全后的订单还给用户，再追问。 */
+    private static String withCompletedOrder(String copyText, String ask) {
+        String body = copyText == null ? "" : copyText.trim();
+        String question = ask == null ? "" : ask.trim();
+        if (!StringUtils.hasText(body)) {
+            return question;
+        }
+        if (!StringUtils.hasText(question)) {
+            return body;
+        }
+        return body + "\n\n" + question;
     }
 
     static boolean stopCollecting(String said) {

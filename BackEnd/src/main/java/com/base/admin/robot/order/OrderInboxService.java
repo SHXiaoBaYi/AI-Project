@@ -197,7 +197,12 @@ public class OrderInboxService {
     public record WindowLoad(List<String> texts, LocalDateTime windowStart, String pullNote, boolean pullOk) {
     }
 
-    public record PeriodLoad(List<String> texts, OrderShipPeriod.Range range, String fileNote) {
+    public record PeriodLoad(List<String> texts, OrderShipPeriod.Range range, String fileNote,
+                             List<LocalDateTime> collectedAt) {
+        public PeriodLoad(List<String> texts, OrderShipPeriod.Range range, String fileNote) {
+            this(texts, range, fileNote, List.of());
+        }
+
         public PeriodLoad(List<String> texts, OrderShipPeriod.Range range) {
             this(texts, range, "");
         }
@@ -234,45 +239,34 @@ public class OrderInboxService {
         OrderShipPeriod.Range window = addonWindow(conversationId, period);
         java.util.Set<String> consumed = consumedAddonKeys(conversationId, window);
         List<String> chron = new ArrayList<>();
+        List<LocalDateTime> times = new ArrayList<>();
         Timestamp startTs = Timestamp.valueOf(window.start());
         Timestamp endTs = Timestamp.valueOf(window.endExclusive());
         try {
             if (groupMessageStore != null) {
-                for (String stored : groupMessageStore.listRangeContents(
+                for (OrderGroupMessageStore.TimedContent stored : groupMessageStore.listRangeTimed(
                         conversationId, window.start(), window.endExclusive())) {
-                    addAddonText(chron, stored, consumed);
+                    addAddonText(chron, times, stored.content(), stored.collectedAt(), consumed);
                 }
             }
         } catch (Exception ex) {
             log.warn("load addon group messages failed: {}", ex.getMessage());
         }
         try {
-            List<String> inbox = jdbc.query("""
-                    SELECT content FROM robot_order_inbox
-                     WHERE open_conversation_id = ? AND is_active = 1
-                       AND create_time >= ? AND create_time < ?
-                     ORDER BY id ASC
-                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
-            for (String content : inbox) {
-                addAddonText(chron, content, consumed);
+            for (SourcedText row : queryInbox(conversationId, startTs, endTs)) {
+                addAddonText(chron, times, row.content(), row.collectedAt(), consumed);
             }
         } catch (Exception ex) {
             log.warn("load addon inbox failed: {}", ex.getMessage());
         }
         try {
-            List<String> logs = jdbc.query("""
-                    SELECT content FROM robot_message_log
-                     WHERE open_conversation_id = ? AND direction = 'IN'
-                       AND create_time >= ? AND create_time < ?
-                     ORDER BY id ASC
-                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
-            for (String content : logs) {
-                addAddonText(chron, content, consumed);
+            for (SourcedText row : queryMessageLog(conversationId, startTs, endTs)) {
+                addAddonText(chron, times, row.content(), row.collectedAt(), consumed);
             }
         } catch (Exception ex) {
             log.warn("load addon message log failed: {}", ex.getMessage());
         }
-        return new PeriodLoad(chron, period);
+        return new PeriodLoad(chron, period, "", times);
     }
 
     /** 加单资料已经发出去之后，才把这些加单标成已消费，避免定时任务再出一次。 */
@@ -317,7 +311,8 @@ public class OrderInboxService {
         return keys;
     }
 
-    private void addAddonText(List<String> chron, String content, java.util.Set<String> consumed) {
+    private void addAddonText(List<String> chron, List<LocalDateTime> times, String content, LocalDateTime collectedAt,
+                              java.util.Set<String> consumed) {
         if (!addonBody(content)) {
             return;
         }
@@ -326,12 +321,17 @@ public class OrderInboxService {
         if (consumed.contains(key)) {
             return;
         }
-        for (String existing : chron) {
+        for (int i = 0; i < chron.size(); i++) {
+            String existing = chron.get(i);
             if (existing != null && key.equals(existing.replaceAll("\\s+", ""))) {
+                if (collectedAt != null && i < times.size() && times.get(i) == null) {
+                    times.set(i, collectedAt);
+                }
                 return;
             }
         }
         chron.add(text);
+        times.add(collectedAt);
     }
 
     private boolean addonBody(String content) {
@@ -355,49 +355,13 @@ public class OrderInboxService {
 
     private PeriodLoad loadRange(String conversationId, OrderShipPeriod.Range range) {
         List<String> chron = new ArrayList<>();
+        List<LocalDateTime> times = new ArrayList<>();
         if (!StringUtils.hasText(conversationId) || range == null) {
             return new PeriodLoad(chron, range);
         }
-        try {
-            if (groupMessageStore != null) {
-                for (String stored : groupMessageStore.listRangeContents(
-                        conversationId, range.start(), range.endExclusive())) {
-                    addWindowText(chron, stored, true);
-                }
-            }
-        } catch (Exception ex) {
-            log.warn("load period group messages failed: {}", ex.getMessage());
-        }
-        Timestamp startTs = Timestamp.valueOf(range.start());
-        Timestamp endTs = Timestamp.valueOf(range.endExclusive());
-        try {
-            List<String> inbox = jdbc.query("""
-                    SELECT content FROM robot_order_inbox
-                     WHERE open_conversation_id = ? AND is_active = 1
-                       AND create_time >= ? AND create_time < ?
-                     ORDER BY id ASC
-                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
-            for (String c : inbox) {
-                addWindowText(chron, c, false);
-            }
-        } catch (Exception ex) {
-            log.warn("load period inbox failed: {}", ex.getMessage());
-        }
-        try {
-            List<String> logs = jdbc.query("""
-                    SELECT content FROM robot_message_log
-                     WHERE open_conversation_id = ? AND direction = 'IN'
-                       AND create_time >= ? AND create_time < ?
-                     ORDER BY id ASC
-                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
-            for (String c : logs) {
-                addWindowText(chron, c, false);
-            }
-        } catch (Exception ex) {
-            log.warn("load period message log failed: {}", ex.getMessage());
-        }
-        String fileNote = appendGroupSpaceFiles(chron, conversationId, range.start());
-        return new PeriodLoad(chron, range, fileNote);
+        fillCollected(conversationId, range.start(), range.endExclusive(), chron, times);
+        String fileNote = appendGroupSpaceFiles(chron, times, conversationId, range.start());
+        return new PeriodLoad(chron, range, fileNote, times);
     }
 
     /**
@@ -410,51 +374,77 @@ public class OrderInboxService {
         LocalDateTime start = range.start();
         LocalDateTime endExclusive = range.endExclusive();
         List<String> chron = new ArrayList<>();
+        List<LocalDateTime> times = new ArrayList<>();
         if (!StringUtils.hasText(conversationId)) {
             return new DayLoad(chron, d, start, endExclusive);
         }
+        fillCollected(conversationId, start, endExclusive, chron, times);
+        appendGroupSpaceFiles(chron, times, conversationId, start);
+        return new DayLoad(chron, d, start, endExclusive, times);
+    }
+
+    public record DayLoad(List<String> texts, LocalDate businessDay, LocalDateTime start, LocalDateTime endExclusive,
+                          List<LocalDateTime> collectedAt) {
+        public DayLoad(List<String> texts, LocalDate businessDay, LocalDateTime start, LocalDateTime endExclusive) {
+            this(texts, businessDay, start, endExclusive, List.of());
+        }
+    }
+
+    private void fillCollected(String conversationId, LocalDateTime start, LocalDateTime endExclusive,
+                               List<String> chron, List<LocalDateTime> times) {
         try {
             if (groupMessageStore != null) {
-                for (String stored : groupMessageStore.listRangeContents(conversationId, start, endExclusive)) {
-                    addWindowText(chron, stored, true);
+                for (OrderGroupMessageStore.TimedContent stored : groupMessageStore.listRangeTimed(
+                        conversationId, start, endExclusive)) {
+                    addWindowText(chron, times, stored.content(), stored.collectedAt(), true);
                 }
             }
         } catch (Exception ex) {
-            log.warn("load business-day group messages failed: {}", ex.getMessage());
+            log.warn("load period group messages failed: {}", ex.getMessage());
         }
         Timestamp startTs = Timestamp.valueOf(start);
         Timestamp endTs = Timestamp.valueOf(endExclusive);
         try {
-            List<String> inbox = jdbc.query("""
-                    SELECT content FROM robot_order_inbox
-                     WHERE open_conversation_id = ? AND is_active = 1
-                       AND create_time >= ? AND create_time < ?
-                     ORDER BY id ASC
-                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
-            for (String c : inbox) {
-                addWindowText(chron, c, false);
+            for (SourcedText row : queryInbox(conversationId, startTs, endTs)) {
+                addWindowText(chron, times, row.content(), row.collectedAt(), false);
             }
         } catch (Exception ex) {
-            log.warn("load business-day inbox failed: {}", ex.getMessage());
+            log.warn("load period inbox failed: {}", ex.getMessage());
         }
         try {
-            List<String> logs = jdbc.query("""
-                    SELECT content FROM robot_message_log
-                     WHERE open_conversation_id = ? AND direction = 'IN'
-                       AND create_time >= ? AND create_time < ?
-                     ORDER BY id ASC
-                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
-            for (String c : logs) {
-                addWindowText(chron, c, false);
+            for (SourcedText row : queryMessageLog(conversationId, startTs, endTs)) {
+                addWindowText(chron, times, row.content(), row.collectedAt(), false);
             }
         } catch (Exception ex) {
-            log.warn("load business-day message log failed: {}", ex.getMessage());
+            log.warn("load period message log failed: {}", ex.getMessage());
         }
-        appendGroupSpaceFiles(chron, conversationId, start);
-        return new DayLoad(chron, d, start, endExclusive);
     }
 
-    public record DayLoad(List<String> texts, LocalDate businessDay, LocalDateTime start, LocalDateTime endExclusive) {
+    private record SourcedText(String content, LocalDateTime collectedAt) {
+    }
+
+    private List<SourcedText> queryInbox(String conversationId, Timestamp start, Timestamp end) {
+        return jdbc.query("""
+                SELECT content, create_time FROM robot_order_inbox
+                 WHERE open_conversation_id = ? AND is_active = 1
+                   AND create_time >= ? AND create_time < ?
+                 ORDER BY id ASC
+                """, (rs, i) -> new SourcedText(rs.getString(1), toTime(rs.getTimestamp(2))),
+                conversationId, start, end);
+    }
+
+    private List<SourcedText> queryMessageLog(String conversationId, Timestamp start, Timestamp end) {
+        return jdbc.query("""
+                SELECT content, create_time FROM robot_message_log
+                 WHERE open_conversation_id = ? AND direction = 'IN'
+                   AND create_time >= ? AND create_time < ?
+                 ORDER BY id ASC
+                """, (rs, i) -> new SourcedText(rs.getString(1), toTime(rs.getTimestamp(2))),
+                conversationId, start, end);
+    }
+
+    private static LocalDateTime toTime(Timestamp ts) {
+        return ts == null ? null : ts.toLocalDateTime();
     }
 
     public void markPeriodConsumed(String conversationId, LocalDateTime start, LocalDateTime endExclusive) {
@@ -546,7 +536,8 @@ public class OrderInboxService {
      * 已建档的群在出表窗口从群文件空间补读，单聊会话跳过。
      */
     /** @return 读群文件失败时的说明；成功或没有群档案时为空 */
-    private String appendGroupSpaceFiles(List<String> chron, String conversationId, LocalDateTime start) {
+    private String appendGroupSpaceFiles(List<String> chron, List<LocalDateTime> times,
+                                         String conversationId, LocalDateTime start) {
         if (groupFilePullService == null || jdbc == null || !StringUtils.hasText(conversationId) || start == null) {
             return "";
         }
@@ -563,7 +554,7 @@ public class OrderInboxService {
             if (files.orderTexts() != null) {
                 for (String text : files.orderTexts()) {
                     int before = chron.size();
-                    addWindowText(chron, text, false);
+                    addWindowText(chron, times, text, null, false);
                     if (chron.size() > before) {
                         added++;
                         rememberGroupFileOrder(conversationId, text);
@@ -607,6 +598,11 @@ public class OrderInboxService {
      *                   其他来源的相同正文视为同一条 @ 的副本，只留一次。
      */
     private void addWindowText(List<String> chron, String content, boolean keepRepeat) {
+        addWindowText(chron, null, content, null, keepRepeat);
+    }
+
+    private void addWindowText(List<String> chron, List<LocalDateTime> times, String content,
+                               LocalDateTime collectedAt, boolean keepRepeat) {
         if (!StringUtils.hasText(content)) {
             return;
         }
@@ -624,20 +620,24 @@ public class OrderInboxService {
         }
         if (!keepRepeat) {
             String key = text.replaceAll("\\s+", "");
-            for (String existing : chron) {
+            for (int i = 0; i < chron.size(); i++) {
+                String existing = chron.get(i);
                 if (existing == null) {
                     continue;
                 }
                 String existKey = existing.replaceAll("\\s+", "");
-                if (key.equals(existKey)) {
-                    return;
-                }
-                if (key.length() >= 1900 && existKey.startsWith(key)) {
+                if (key.equals(existKey) || (key.length() >= 1900 && existKey.startsWith(key))) {
+                    if (times != null && collectedAt != null && i < times.size() && times.get(i) == null) {
+                        times.set(i, collectedAt);
+                    }
                     return;
                 }
             }
         }
         chron.add(text);
+        if (times != null) {
+            times.add(collectedAt);
+        }
     }
 
     /** 同客户（积分/发件人/收件人手机）只保留列表中最后一条。 */

@@ -5,6 +5,7 @@ import com.base.admin.annotation.RequiresPermission;
 import com.base.admin.common.PageResult;
 import com.base.admin.common.Result;
 import com.base.admin.domain.dto.RobotOrderDebaoLookupDTO;
+import com.base.admin.exception.BusinessException;
 import com.base.admin.domain.dto.RobotOrderCollectedUpdateDTO;
 import com.base.admin.domain.dto.RobotOrderManualCollectDTO;
 import com.base.admin.domain.dto.RobotOrderImportHintDTO;
@@ -34,7 +35,9 @@ import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.util.StringUtils;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -362,6 +365,30 @@ public class RobotAdminController {
         String staffId = SecurityUtils.getCurrentUserId() == null ? "" : String.valueOf(SecurityUtils.getCurrentUserId());
         return Result.ok(orderCollectedAdminService.manualCollect(
                 dto.getOpenConversationId(), dto.getContent(), staffId));
+    }
+
+    @Operation(summary = "手动上传订单图片，识别后按群内 @ 收录到指定群")
+    @PostMapping(value = "/order-collected/manual-image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @RequiresPermission("robot:collect:add")
+    @Log(title = "手动收录订单图片", businessType = 1)
+    public Result<RobotOrderManualCollectVO> manualCollectImage(
+            @RequestParam String openConversationId,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(required = false) String content) throws java.io.IOException {
+        if (file == null || file.isEmpty()) {
+            throw new BusinessException("请上传订单图片。");
+        }
+        String name = file.getOriginalFilename() == null ? "" : file.getOriginalFilename().toLowerCase();
+        String mime = file.getContentType() == null ? "" : file.getContentType().toLowerCase();
+        boolean image = mime.startsWith("image/")
+                || name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg")
+                || name.endsWith(".webp") || name.endsWith(".gif");
+        if (!image) {
+            throw new BusinessException("请上传 png、jpg、webp 或 gif 图片。");
+        }
+        String staffId = SecurityUtils.getCurrentUserId() == null ? "" : String.valueOf(SecurityUtils.getCurrentUserId());
+        return Result.ok(orderCollectedAdminService.manualCollectImage(
+                openConversationId, file.getBytes(), mime, content, staffId));
     }
 
     @Operation(summary = "三个机器人收集到的订单")

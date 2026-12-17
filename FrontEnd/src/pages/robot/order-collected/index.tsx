@@ -7,7 +7,8 @@ import {
   type ActionType,
   type ProColumnType,
 } from '@ant-design/pro-components';
-import { App, Popconfirm, Tag } from 'antd';
+import { App, Popconfirm, Tag, Upload } from 'antd';
+import type { UploadFile } from 'antd/es/upload/interface';
 import BaseProTable from '@/components/BaseProTable';
 import BaseModalForm from '@/components/BaseModalForm';
 import ActionButtons from '@/components/Buttons/ActionButtons';
@@ -17,6 +18,7 @@ import {
   listRobotOrderCollectGroupsApi,
   listRobotOrderCollectedApi,
   manualCollectRobotOrderApi,
+  manualCollectRobotOrderImageApi,
   purgeEmptyRobotOrderCollectedApi,
   updateRobotOrderCollectedApi,
   type RobotOrderCollected,
@@ -32,6 +34,7 @@ export default function RobotOrderCollectedPage() {
   const actionRef = useRef<ActionType>(null);
   const { message } = App.useApp();
   const [manualOpen, setManualOpen] = useState(false);
+  const [manualFile, setManualFile] = useState<File | null>(null);
   const [editing, setEditing] = useState<RobotOrderCollected | null>(null);
 
   const columns: ProColumnType<RobotOrderCollected>[] = [
@@ -155,21 +158,35 @@ export default function RobotOrderCollectedPage() {
       <BaseModalForm
         title='手动收录'
         open={manualOpen}
-        onOpenChange={setManualOpen}
+        onOpenChange={(open) => {
+          setManualOpen(open);
+          if (!open) {
+            setManualFile(null);
+          }
+        }}
         width={640}
         onFinish={async (values) => {
-          const res = await manualCollectRobotOrderApi({
-            openConversationId: String(values.openConversationId),
-            content: String(values.content),
-          });
+          const content = values.content == null ? '' : String(values.content).trim();
+          if (!manualFile && !content) {
+            message.warning('请粘贴订单原文，或上传订单图片');
+            return false;
+          }
+          const res = manualFile
+            ? await manualCollectRobotOrderImageApi(String(values.openConversationId), manualFile, content)
+            : await manualCollectRobotOrderApi({
+                openConversationId: String(values.openConversationId),
+                content,
+              });
           message.success(res.message || '已收录');
+          setManualFile(null);
           actionRef.current?.reload();
           return true;
         }}
       >
         <p className='mb-3 text-sm text-neutral-500'>
-          把前台没识别到的订单原文贴进来。写入方式和在这个群里 @小灵通
-          发送这段文字一样，按现在的时间记入该群，下一次报单、审单、下载 ERP 会带上。
+          文字会先交给 DeepSeek
+          解析，解析出订单后再收录到所选群。图片会先识别成文字，再走同一条解析和收录。报单、审单、下载 ERP
+          会带上这些订单。
         </p>
         <ProFormSelect
           name='openConversationId'
@@ -183,11 +200,44 @@ export default function RobotOrderCollectedPage() {
             }));
           }}
         />
+        <div className='mb-4'>
+          <div className='mb-2 text-sm'>订单图片</div>
+          <Upload
+            accept='image/png,image/jpeg,image/webp,image/gif'
+            maxCount={1}
+            fileList={
+              manualFile ? [{ uid: 'manual-image', name: manualFile.name, status: 'done' } satisfies UploadFile] : []
+            }
+            beforeUpload={(file) => {
+              const okType = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+              if (!okType) {
+                message.warning('请上传 png、jpg、webp 或 gif 图片');
+                return Upload.LIST_IGNORE;
+              }
+              if (file.size > 8 * 1024 * 1024) {
+                message.warning('图片请小于 8MB');
+                return Upload.LIST_IGNORE;
+              }
+              setManualFile(file);
+              return false;
+            }}
+            onRemove={() => {
+              setManualFile(null);
+            }}
+          >
+            <PermissionButton
+              perm='robot:collect:add'
+              htmlType='button'
+            >
+              选择图片
+            </PermissionButton>
+          </Upload>
+        </div>
         <ProFormTextArea
           name='content'
           label='订单原文'
-          rules={[{ required: true, message: '请粘贴订单原文' }]}
-          fieldProps={{ rows: 12 }}
+          placeholder='没有图片时粘贴订单原文。有图片时这里可以留空，也可以补一句说明。'
+          fieldProps={{ rows: 8 }}
         />
       </BaseModalForm>
       <BaseModalForm

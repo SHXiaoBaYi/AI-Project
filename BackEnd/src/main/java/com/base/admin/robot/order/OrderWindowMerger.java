@@ -3,6 +3,8 @@ package com.base.admin.robot.order;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
@@ -15,6 +17,7 @@ import java.util.regex.Pattern;
  */
 public final class OrderWindowMerger {
 
+    private static final DateTimeFormatter COLLECTED_AT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final Pattern MOBILE = Pattern.compile("(1\\d{10})");
     private static final String CHANGE = "(?:改成|改为|改成了|换成|修改为|修改成|更正为|变更为|改到|改为了)";
     private static final Pattern ADDRESS_CHANGE = Pattern.compile(
@@ -112,17 +115,25 @@ public final class OrderWindowMerger {
     }
 
     public static OrderBatch merge(List<String> texts, Function<String, OrderBatch> parser) {
+        return merge(texts, null, parser);
+    }
+
+    /** collectedAt 与 texts 按下标对齐。有收录时间时写入订单行，供 ERP 支付时间列使用。 */
+    public static OrderBatch merge(List<String> texts, List<LocalDateTime> collectedAt,
+                                   Function<String, OrderBatch> parser) {
         List<OrderLine> current = new ArrayList<>();
         List<String> lastOrderIds = new ArrayList<>();
         OrderBatch footer = new OrderBatch();
         if (texts == null || parser == null) {
             return footer;
         }
-        for (String text : texts) {
+        for (int i = 0; i < texts.size(); i++) {
+            String text = texts.get(i);
             if (!StringUtils.hasText(text)) {
                 continue;
             }
             String body = text.trim();
+            LocalDateTime at = collectedAt != null && i < collectedAt.size() ? collectedAt.get(i) : null;
             if (body.startsWith(OrderCorrectionAiAssist.MARK)) {
                 applyInstruction(current, body.substring(OrderCorrectionAiAssist.MARK.length()), lastOrderIds);
                 continue;
@@ -143,6 +154,8 @@ public final class OrderWindowMerger {
                 continue;
             }
             copyFooter(footer, part);
+            stampCollectedAt(part, at);
+            stampMember(part);
             lastOrderIds.clear();
             for (OrderLine line : part.getLines()) {
                 String id = identity(line);
@@ -151,6 +164,9 @@ public final class OrderWindowMerger {
                 }
                 int idx = findSameOrder(current, line);
                 if (idx >= 0) {
+                    if (!StringUtils.hasText(line.getCollectedAt())) {
+                        line.setCollectedAt(current.get(idx).getCollectedAt());
+                    }
                     current.set(idx, line);
                 } else {
                     current.add(line);
@@ -163,6 +179,38 @@ public final class OrderWindowMerger {
             footer.getLines().add(line);
         }
         return footer;
+    }
+
+    /** 每条订单自带会员。下载 ERP 不能拿时间段里最后一单的会员套到全部行上。 */
+    private static void stampMember(OrderBatch part) {
+        if (part == null || part.getLines() == null) {
+            return;
+        }
+        String memberName = nullToEmpty(part.getMemberName());
+        String memberMobile = nullToEmpty(part.getMemberMobile());
+        for (OrderLine line : part.getLines()) {
+            if (line == null) {
+                continue;
+            }
+            if (!StringUtils.hasText(line.getMemberName()) && StringUtils.hasText(memberName)) {
+                line.setMemberName(memberName);
+            }
+            if (!StringUtils.hasText(line.getBuyerNick()) && StringUtils.hasText(memberMobile)) {
+                line.setBuyerNick(memberMobile);
+            }
+        }
+    }
+
+    private static void stampCollectedAt(OrderBatch part, LocalDateTime at) {
+        if (part == null || at == null) {
+            return;
+        }
+        String formatted = at.format(COLLECTED_AT);
+        for (OrderLine line : part.getLines()) {
+            if (line != null) {
+                line.setCollectedAt(formatted);
+            }
+        }
     }
 
     /**

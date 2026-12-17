@@ -95,6 +95,9 @@ class OrderImportP0Test {
         assertTrue(batch.getLines().get(0).getRawAddress().contains("长沙县"));
         assertEquals("冰碴驹俐全羊", batch.getLines().get(0).getProductName());
         assertEquals(0, new BigDecimal("2").compareTo(batch.getLines().get(0).getQuantity()));
+        assertEquals("21:12", batch.getPayTime());
+        assertEquals("何文", batch.getMemberName());
+        assertEquals("13923476640", batch.getMemberMobile());
 
         LocalDateTime duringGrace = LocalDateTime.of(2026, 12, 17, 20, 30);
         OrderShipPeriod.Range afternoon = OrderAddonIntent.targetPeriod(duringGrace, List.of());
@@ -122,6 +125,29 @@ class OrderImportP0Test {
         assertEquals("A", currentAtGrace.code());
         assertTrue(OrderAddonIntent.contains(currentAtGrace, afternoonGrace));
         assertFalse(OrderAddonIntent.contains(afternoon, afternoonGrace));
+    }
+
+    @Test
+    void newMemberIsRecognizedAsMember() {
+        assertTrue(OrderTextAiAssist.systemPrompt().contains("新办会员"));
+        String text = """
+                发件人：韦女士15309911525
+                收件人：小隐18210441828
+                地址：北京市怀柔区九渡河镇黄花镇村226号
+                产品：乳羔羊全羊1件
+
+                款已付：12:37
+                新办会员：韦女士15309911525
+                营业员：小巴依丹丹
+                """;
+        OrderBatch batch = new OrderTextParser().parse(text);
+        assertEquals("韦女士", batch.getMemberName());
+        assertEquals("15309911525", batch.getMemberMobile());
+        assertEquals("12:37", batch.getPayTime());
+        assertEquals("小巴依丹丹", batch.getSalesperson());
+        assertEquals("小隐", batch.getLines().get(0).getReceiverName());
+        assertEquals("乳羔羊全羊", batch.getLines().get(0).getProductName());
+        assertFalse(batch.getLines().get(0).getProductName().contains("新办"));
     }
 
     @Test
@@ -247,6 +273,14 @@ class OrderImportP0Test {
                 "{\"ok\":false,\"reason\":\"无法唯一确定\"}",
                 "上海市", "上海市", "", "某某路");
         assertTrue(unsure.isEmpty());
+
+        List<OrderAddressAiAssist.DroppedFill> dropped = OrderAddressAiAssist.parseDropped("""
+                {"items":[{"receiverMobile":"18908158359","province":"四川省","city":"成都市","district":"成华区","detail":"家益锦华苑5栋一单元803号"}]}
+                """);
+        assertEquals(1, dropped.size());
+        assertEquals("成华区", dropped.get(0).district());
+        assertEquals("家益锦华苑5栋一单元803号", dropped.get(0).detail());
+        assertTrue(OrderAddressAiAssist.parseDropped("{\"ok\":false}").isEmpty());
     }
 
     @Test
@@ -381,6 +415,24 @@ class OrderImportP0Test {
         assertEquals("南昌市", china.getCity());
         assertEquals("", china.getDistrict());
         assertEquals("广州路69号", china.getDetailAddress());
+
+        OrderAddressAiAssist silent = new OrderAddressAiAssist(null, new ObjectMapper()) {
+            @Override
+            public Optional<AdminFill> completeAdmin(String rawAddress, String province, String city,
+                                                     String district, String detail) {
+                return Optional.empty();
+            }
+
+            @Override
+            public void completeBatch(List<AdminRequest> requests) {
+            }
+        };
+        OrderAddressEngine written = new OrderAddressEngine(silent);
+        OrderLine chenghua = new OrderLine();
+        chenghua.setRawAddress("四川省成都市成华区府青路一段3号石油路家益锦华苑5栋一单元803号");
+        written.enrich(chenghua);
+        assertEquals("", chenghua.getDistrict());
+        assertFalse(chenghua.importable(), chenghua.getAddressNote());
 
         class PlaceAssist extends OrderAddressAiAssist {
             PlaceAssist() {
@@ -583,8 +635,10 @@ class OrderImportP0Test {
             assertFalse(sheet.getRow(1).getCell(17).getStringCellValue().contains("补全"));
             String spec = sheet.getRow(1).getCell(10) == null ? "" : sheet.getRow(1).getCell(10).toString();
             String freight = sheet.getRow(1).getCell(13) == null ? "" : sheet.getRow(1).getCell(13).toString();
+            String payHeader = sheet.getRow(0).getCell(14).getStringCellValue();
             String payTime = sheet.getRow(1).getCell(14) == null ? "" : sheet.getRow(1).getCell(14).toString();
             String payAmount = sheet.getRow(1).getCell(15) == null ? "" : sheet.getRow(1).getCell(15).toString();
+            assertTrue(payHeader.contains("支付"), payHeader);
             assertTrue(spec.isBlank());
             assertTrue(freight.isBlank());
             assertTrue(payTime.isBlank());
@@ -593,6 +647,61 @@ class OrderImportP0Test {
                     || sheet.getRow(0).getCell(25).toString().isBlank());
             assertTrue(sheet.getRow(1).getCell(25) == null);
             assertEquals("发票金额", sheet.getRow(0).getCell(24).getStringCellValue());
+        }
+    }
+
+    @Test
+    void erpMemberAndBuyerFollowEachCollectedOrder() throws Exception {
+        String first = """
+                发件人：韩新刚15578870101
+                收件人：苏先生18908158359
+                地址：四川省成都市成华区府青路一段3号
+                产品：小羯羊精选2件
+                款已付：10:53
+                积分到：韩新刚15578870101
+                营业员：羊小妮
+                """;
+        String second = """
+                发件人：小巴依4000005181
+                收件人：小隐18210441828
+                地址：北京市怀柔区九渡河镇黄花镇村226号
+                产品：乳羔羊全羊1件
+                款已付：12:37
+                新办会员：韦女士15309911525
+                营业员：小巴依丹丹
+                """;
+        OrderImportService.GeneratedFiles files = newService().generateFromWindow(List.of(first, second));
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(files.boutiqueErp()))) {
+            Sheet sheet = wb.getSheet("导入模板");
+            assertEquals("会员名称", sheet.getRow(0).getCell(1).getStringCellValue());
+            assertEquals("买家昵称", sheet.getRow(0).getCell(2).getStringCellValue());
+            assertEquals("韩新刚", sheet.getRow(1).getCell(1).getStringCellValue());
+            assertEquals("15578870101", sheet.getRow(1).getCell(2).getStringCellValue());
+            assertEquals("苏先生", sheet.getRow(1).getCell(3).getStringCellValue());
+            assertEquals("韦女士", sheet.getRow(2).getCell(1).getStringCellValue());
+            assertEquals("15309911525", sheet.getRow(2).getCell(2).getStringCellValue());
+            assertEquals("小隐", sheet.getRow(2).getCell(3).getStringCellValue());
+            assertEquals("4000005181", sheet.getRow(2).getCell(7).getStringCellValue());
+        }
+    }
+
+    @Test
+    void erpPayTimeValueIsOrderCollectedAtAndHeaderStays() throws Exception {
+        String sample = """
+                发件人：杨继军13970080919
+                收件人1：金福军13757595010
+                地址：浙江省-杭州市-萧山区瓜沥镇党山路182号
+                产品：
+                冰碴驹俐全羊 1件
+                款已付：16:18
+                """;
+        OrderImportService.GeneratedFiles files = newService().generateFromWindow(
+                List.of(sample), List.of(LocalDateTime.of(2026, 12, 17, 9, 58, 12)), "B");
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(files.boutiqueErp()))) {
+            Sheet sheet = wb.getSheet("导入模板");
+            assertEquals("支付时间 (精确到分)", sheet.getRow(0).getCell(14).getStringCellValue());
+            assertEquals("2026-12-17 09:58", sheet.getRow(1).getCell(14).getStringCellValue());
+            assertEquals("16:18", files.batch().getPayTime());
         }
     }
 
@@ -813,6 +922,89 @@ class OrderImportP0Test {
             }
         };
         return assemble(parser, inbox);
+    }
+
+    @Test
+    void droppedAddressIsCompletedByAddressModelNotBySourceLine() throws Exception {
+        List<String> droppedCalls = new java.util.ArrayList<>();
+        String sourceAddress = "四川省成都市府青路一段3号石油路家益锦华苑5栋一单元803号";
+        OrderAddressAiAssist addressAi = new OrderAddressAiAssist(null, new ObjectMapper()) {
+            @Override
+            public List<DroppedFill> completeDropped(String orderText) {
+                droppedCalls.add(orderText);
+                return List.of(new DroppedFill("18908158359", "四川省", "成都市", "成华区",
+                        "家益锦华苑5栋一单元803号"));
+            }
+
+            @Override
+            public Optional<AdminFill> completeAdmin(String rawAddress, String province, String city,
+                                                     String district, String detail) {
+                return Optional.of(new AdminFill("四川省", "成都市", "成华区", "called"));
+            }
+
+            @Override
+            public void completeBatch(List<AdminRequest> requests) {
+                if (requests == null) {
+                    return;
+                }
+                for (AdminRequest req : requests) {
+                    if (req != null) {
+                        remember(req, Optional.of(new AdminFill("四川省", "成都市", "成华区", "called")));
+                    }
+                }
+            }
+        };
+        OrderTextAiAssist textAi = new OrderTextAiAssist(null, new ObjectMapper()) {
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            public Optional<OrderBatch> parse(String text) {
+                OrderLine line = new OrderLine();
+                line.setReceiverName("苏先生");
+                line.setReceiverMobile("18908158359");
+                line.setProductName("小羯羊精选");
+                line.setQuantity(new BigDecimal("2"));
+                line.setQuantityStated(true);
+                OrderBatch batch = new OrderBatch();
+                batch.getLines().add(line);
+                return Optional.of(batch);
+            }
+        };
+        OrderGoodsCodeService goods = new OrderGoodsCodeService(null, null) {
+            @Override
+            public void enrich(OrderBatch batch) {
+            }
+        };
+        OrderImportService service = new OrderImportService(
+                new OrderTextParser(),
+                new OrderShipSheetParser(),
+                new OrderAddressEngine(addressAi),
+                new OrderExcelWriter(),
+                new OrderProductClassifier(),
+                new OrderImportConfigService(null),
+                new OrderInboxService(null, new OrderTextParser(), null, null, null, null),
+                textAi,
+                goods);
+        String text = """
+                发件人：韩新刚15578870101
+                收件人1：苏先生18908158359
+                地址：四川省成都市府青路一段3号石油路家益锦华苑5栋一单元803号
+                产品：
+                小羯羊精选 2件
+                """;
+        OrderImportService.GeneratedFiles files = service.generateFromText(text);
+        OrderLine line = files.batch().getLines().get(0);
+        assertEquals(1, droppedCalls.size());
+        assertFalse(sourceAddress.equals(line.getRawAddress()), line.getRawAddress());
+        assertFalse(line.getRawAddress().contains("府青路一段3号石油路"), line.getRawAddress());
+        assertEquals("成华区", line.getDistrict());
+        assertEquals("家益锦华苑5栋一单元803号", line.getDetailAddress());
+        assertTrue(line.getFullAddress().contains("成华区"), line.getFullAddress());
+        assertTrue(line.importable());
+        assertTrue(files.hasBoutique());
     }
 
     private static OrderImportService assemble(OrderTextParser parser, OrderInboxService inbox) {
@@ -1148,6 +1340,20 @@ class OrderImportP0Test {
         assertEquals(1, batch.get().getLines().size());
         assertEquals("全羊", batch.get().getLines().get(0).getProductName());
         assertEquals("小雪", batch.get().getSalesperson());
+        assertEquals("", batch.get().getCustomerKind());
+
+        Optional<OrderBatch> retail = OrderTextAiAssist.parseResponse("""
+                {"ok":true,"kind":"散客","salesperson":"羊小妮",
+                 "lines":[{"receiverName":"苏先生","productName":"小羯羊精选","quantity":2}]}
+                """);
+        assertTrue(retail.isPresent());
+        assertEquals("retail", retail.get().getCustomerKind());
+        assertEquals("羊小妮", retail.get().getSalesperson());
+
+        Optional<OrderBatch> wholesale = OrderTextAiAssist.parseResponse("""
+                {"ok":true,"kind":"wholesale","lines":[{"receiverName":"甲","productName":"全羊","quantity":1}]}
+                """);
+        assertEquals("wholesale", wholesale.get().getCustomerKind());
     }
 
     @Test
@@ -1420,6 +1626,70 @@ class OrderImportP0Test {
                         && new BigDecimal("1").compareTo(line.getQuantity()) == 0));
         assertTrue(batch.getLines().stream().noneMatch(line ->
                 line.getQuantity() != null && new BigDecimal("34").compareTo(line.getQuantity()) == 0));
+    }
+
+    @Test
+    void photographedShipSheetWithSpacesStillCollectsEachRow() {
+        OrderFileContentParser parser = new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser());
+        String photo = """
+                发货单-线下客服初儿
+                序号 发件人 电话 收货人 电话 收货地址 产品名称 单价 数量 金额 备注
+                1 小巴依 4000005181 郭兴元 15991856206 陕西省西安市雁塔区曲江街道兰亭南街三渔枫丹小区9号楼10904室 收件人：王丽彩 草饲牛精选 899 1 899
+                2 小巴依 4000005181 邹敏 15873356997 湖南省株洲市荷塘区月塘街道财富世家
+                一栋二单元一楼 收件人：王丽 乳羔羊全羊 899 3 2697
+                29 小巴依 4000005181 王志岐 15769457887 新疆维吾尔自治区昌吉回族自治州准东经济技术开发区彩北产业园北屯路28号华电北 草饲牛精选 899 1 899 哈泥提
+                草饲牛精选 34件, 乳羔羊全羊 27件; 共计应付20285, 积分到:3999989429
+                """;
+        assertOfflineSheet(parser, photo);
+    }
+
+    @Test
+    void multiRowSheetIsNotReplacedByAShorterModelParse() {
+        OrderTextAiAssist ai = new OrderTextAiAssist(null, new com.fasterxml.jackson.databind.ObjectMapper()) {
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            public java.util.Optional<OrderBatch> parse(String text) {
+                OrderLine line = new OrderLine();
+                line.setReceiverName("郭兴元");
+                line.setReceiverMobile("15991856206");
+                line.setRawAddress("陕西省西安市雁塔区");
+                line.setProductName("草饲牛精选");
+                line.setQuantity(BigDecimal.ONE);
+                OrderBatch one = new OrderBatch();
+                one.setLines(java.util.List.of(line));
+                return java.util.Optional.of(one);
+            }
+        };
+        OrderGroupMentionCollector collector = new OrderGroupMentionCollector(
+                null, null, null, new OrderTextParser(), ai);
+        String body = """
+                发件人：小巴依4000005181
+                收件人1：郭兴元15991856206
+                地址：陕西省西安市雁塔区曲江街道
+                产品：
+                草饲牛精选 1件
+                收件人2：邹敏15873356997
+                地址：湖南省株洲市荷塘区月塘街道
+                产品：
+                乳羔羊全羊 3件
+                营业员：初儿
+                """;
+        String kept = collector.prepareMentionText(body);
+        assertTrue(kept.contains("邹敏"), kept);
+        assertTrue(kept.contains("乳羔羊全羊 3件"), kept);
+        assertTrue(kept.contains("营业员：初儿"), kept);
+    }
+
+    @Test
+    void erpDownloadGroupsMustMatchImportRuleKeyword() {
+        assertTrue(OrderImportConfigService.matchesImportRule("沙番下单群", java.util.List.of("沙番", "杭州下单")));
+        assertFalse(OrderImportConfigService.matchesImportRule("闲聊群", java.util.List.of("沙番", "杭州下单")));
+        assertFalse(OrderImportConfigService.matchesImportRule("沙番下单群", java.util.List.of("", "  ")));
+        assertFalse(OrderImportConfigService.matchesImportRule("", java.util.List.of("沙番")));
     }
 
     @Test

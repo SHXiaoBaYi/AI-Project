@@ -389,8 +389,17 @@ public class OrderGroupFilePullService {
     /**
      * 群里发文件无法 @。纯 @ 时补这个人刚发的群文件。
      * 创建者能对上就用对上的；群文件接口经常不带回创建者，就收下最近两小时里最新的文件。
+     * 订单截图走 {@link #latestSenderImages}，不把表格一起补进来。
      */
+    public SenderPull latestSenderImages(String openConversationId, String staffId, int limit) {
+        return latestSenderFiles(openConversationId, staffId, limit, true);
+    }
+
     public SenderPull latestSenderFiles(String openConversationId, String staffId, int limit) {
+        return latestSenderFiles(openConversationId, staffId, limit, false);
+    }
+
+    private SenderPull latestSenderFiles(String openConversationId, String staffId, int limit, boolean imagesOnly) {
         int cap = Math.max(0, Math.min(limit, 2));
         if (cap == 0 || !StringUtils.hasText(openConversationId) || !StringUtils.hasText(staffId)) {
             return new SenderPull(List.of(), "");
@@ -429,6 +438,9 @@ public class OrderGroupFilePullService {
                 return new SenderPull(List.of(), "读取群文件空间失败。");
             }
             List<GroupFile> listed = listRecentFiles(token, spaceId, unionId, windowStart);
+            if (imagesOnly) {
+                listed = listed.stream().filter(file -> senderImageCandidate(file.name())).toList();
+            }
             Instant recentSince = Instant.now().minus(SENDER_RECENT);
             List<GroupFile> picked = pickSenderFiles(listed, senderUnion, staffId, recentSince, cap);
             List<CaughtFile> out = new ArrayList<>();
@@ -437,6 +449,9 @@ public class OrderGroupFilePullService {
             int unparsedBytes = 0;
             for (GroupFile file : picked) {
                 byte[] bytes = download(token, spaceId, unionId, file);
+                if (imagesOnly && !OrderFileContentParser.looksLikeImage(file.name(), bytes)) {
+                    continue;
+                }
                 List<String> texts = bytes == null ? List.of() : parseBytes(file.name(), bytes);
                 String joined = String.join("\n\n", texts).trim();
                 if (!StringUtils.hasText(joined)) {
@@ -640,6 +655,21 @@ public class OrderGroupFilePullService {
             }
         }
         return out;
+    }
+
+    /** 群里直接发的订单截图。表格、文档不在纯 @ 时补收。 */
+    static boolean senderImageCandidate(String name) {
+        if (!StringUtils.hasText(name) || skipGenerated(name)) {
+            return false;
+        }
+        String lower = name.trim().toLowerCase(java.util.Locale.ROOT);
+        if (lower.endsWith(".xlsx") || lower.endsWith(".xls") || lower.endsWith(".xlsm")
+                || lower.endsWith(".et") || lower.endsWith(".csv")
+                || lower.endsWith(".pdf") || lower.endsWith(".doc") || lower.endsWith(".docx")
+                || lower.endsWith(".zip") || lower.endsWith(".rar") || lower.endsWith(".7z")) {
+            return false;
+        }
+        return OrderFileContentParser.looksLikeImage(name, null) || lower.lastIndexOf('.') < 0;
     }
 
     /** 群文件创建者可能是 unionId，也可能是员工 userId。 */

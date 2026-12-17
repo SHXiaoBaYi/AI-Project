@@ -1,7 +1,6 @@
 package com.base.admin.robot.order;
 
 import com.base.admin.domain.vo.RobotOrderImportRuleVO;
-import com.base.admin.robot.RobotCallContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,9 +15,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A/B 时段边界任务：
- * 1）发货单机器人：上一段<strong>单聊</strong>订单 → 推给对应员工；
- * 2）下单群：按该规则自己的时间段，上一段到点后回群推送下载ERP、报单、审单。
+ * A/B 时段边界任务：下单群按该规则自己的时间段，上一段到点后回群推送下载ERP、报单、审单。
+ * 发货单机器人不再按这两个固定时段自动汇总，需要时在单聊发「生成发货单」。
  * <p>
  * 用 DB 水位认领 fire_key，错过整点分钟后在本段内仍可补跑；发文件失败不标 SENT，可重试。
  */
@@ -34,7 +32,6 @@ public class OrderPeriodExportScheduler {
     private final OrderImportConfigService configService;
     private final OrderImportRobotHandler orderImportRobotHandler;
     private final OrderStructuredStoreService structuredStoreService;
-    private final OrderShipRobotService orderShipRobotService;
     private final JdbcTemplate jdbc;
 
     @Scheduled(cron = "${robot.order-import.tick-cron:0 * * * * ?}",
@@ -42,21 +39,14 @@ public class OrderPeriodExportScheduler {
     public void tickPeriodEdges() {
         LocalDateTime now = LocalDateTime.now(ZONE);
         List<RobotOrderImportRuleVO> rules = configService.listRules();
-        Long shipRuleId = null;
         for (RobotOrderImportRuleVO rule : rules) {
             if (rule.getEnabled() == null || rule.getEnabled() != 1 || rule.getId() == null) {
                 continue;
-            }
-            if (shipRuleId == null) {
-                shipRuleId = rule.getId();
             }
             if (rule.getUnifyChangeEnabled() == null || rule.getUnifyChangeEnabled() != 1) {
                 continue;
             }
             fireGroupRule(now, rule);
-        }
-        if (shipRuleId != null) {
-            fireShip(now, configService.listPeriods(shipRuleId));
         }
     }
 
@@ -76,21 +66,6 @@ public class OrderPeriodExportScheduler {
         runGroupErpExports(rule);
     }
 
-    private void fireShip(LocalDateTime now, List<com.base.admin.domain.vo.RobotOrderTradePeriodVO> periods) {
-        OrderShipPeriod.Range previous = OrderShipPeriod.previous(now, periods);
-        if (now.isBefore(previous.endExclusive())) {
-            return;
-        }
-        String fireKey = "SHIP|" + FIRE.format(previous.endExclusive());
-        String bizDate = previous.start().toLocalDate().format(DAY);
-        String periodCode = previous.code();
-        if (!tryClaimFire(fireKey, previous)) {
-            runShipExports(previous, bizDate, periodCode);
-            return;
-        }
-        runShipExports(previous, bizDate, periodCode);
-    }
-
     /**
      * INSERT 认领；已存在则返回 false。
      */
@@ -108,65 +83,6 @@ public class OrderPeriodExportScheduler {
             log.warn("claim period fire failed key={}: {}", fireKey, ex.getMessage());
             // 表未就绪时退回内存不可靠；宁可本分钟再试
             return false;
-        }
-    }
-
-    private void runShipExports(OrderShipPeriod.Range previous, String bizDate, String periodCode) {
-        List<Map<String, Object>> rows;
-        try {
-            // 排除已建档下单群：群订单只走 ERP 回群，不进发货单私聊推送
-            rows = jdbc.queryForList("""
-                    SELECT DISTINCT i.open_conversation_id, i.staff_id
-                      FROM robot_order_inbox i
-                     WHERE i.is_active = 1
-                       AND i.consumed = 0
-                       AND i.create_time >= ?
-                       AND i.create_time < ?
-                       AND i.staff_id <> ''
-                       AND NOT EXISTS (
-                           SELECT 1 FROM robot_group_profile g
-                            WHERE g.open_conversation_id = i.open_conversation_id
-                              AND g.is_active = 1
-                       )
-                    """, java.sql.Timestamp.valueOf(previous.start()),
-                    java.sql.Timestamp.valueOf(previous.endExclusive()));
-        } catch (Exception ex) {
-            log.warn("list ship period inbox failed: {}", ex.getMessage());
-            return;
-        }
-        String shipCode = orderShipRobotService.robotCode();
-        for (Map<String, Object> row : rows) {
-            String cid = str(row.get("open_conversation_id"));
-            String staffId = str(row.get("staff_id"));
-            if (!StringUtils.hasText(cid) || !StringUtils.hasText(staffId)) {
-                continue;
-            }
-            if (structuredStoreService.artifactAlreadySent("SHIP_SHEET", cid, staffId, bizDate, periodCode)) {
-                continue;
-            }
-            try {
-                RobotCallContext.set(shipCode);
-                String result = orderImportRobotHandler.exportPrivatePeriod(cid, staffId);
-                if (isEmptyWindow(result)) {
-                    // 上一段无单：记完成，避免每分钟重算
-                    structuredStoreService.saveArtifact("SHIP_SHEET", cid, staffId, bizDate, periodCode,
-                            "发货单.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            new byte[0], staffId);
-                    structuredStoreService.markArtifactPushed("SHIP_SHEET", cid, staffId, bizDate, periodCode,
-                            true, "empty");
-                    continue;
-                }
-                boolean ok = isExportSuccess(result);
-                structuredStoreService.saveArtifact("SHIP_SHEET", cid, staffId, bizDate, periodCode,
-                        "发货单.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        new byte[0], staffId);
-                structuredStoreService.markArtifactPushed("SHIP_SHEET", cid, staffId, bizDate, periodCode,
-                        ok, ok ? "" : nullToEmpty(result));
-            } catch (Exception ex) {
-                log.warn("ship period export failed cid={}: {}", cid, ex.getMessage());
-            } finally {
-                RobotCallContext.clear();
-            }
         }
     }
 

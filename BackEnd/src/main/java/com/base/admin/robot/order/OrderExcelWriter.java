@@ -232,8 +232,17 @@ public class OrderExcelWriter {
                         : OrderTradeNoService.format(prefix, java.time.LocalDate.now(),
                         OrderTradeNoService.defaultPeriod(java.time.LocalTime.now()), fallbackSeq++);
                 setString(row.getCell(0), tradeNo);
-                setString(row.getCell(1), firstNonBlank(batch.getMemberName(), line.getSenderName()));
-                setString(row.getCell(2), firstNonBlank(batch.getMemberMobile(), line.getSenderMobile(), DEFAULT_SENDER_MOBILE));
+                String memberName = nullToEmpty(line.getMemberName()).trim();
+                String buyerNick = nullToEmpty(line.getBuyerNick()).trim();
+                if (!StringUtils.hasText(memberName) && !StringUtils.hasText(buyerNick)) {
+                    memberName = nullToEmpty(batch.getMemberName()).trim();
+                    buyerNick = nullToEmpty(batch.getMemberMobile()).trim();
+                }
+                if (!StringUtils.hasText(memberName) && sameMobile(buyerNick, line.getSenderMobile())) {
+                    memberName = personName(stripGluedMobile(line.getSenderName()));
+                }
+                setString(row.getCell(1), memberName);
+                setString(row.getCell(2), buyerNick);
                 setString(row.getCell(3), line.getReceiverName());
                 setString(row.getCell(4), line.getReceiverMobile());
                 setString(row.getCell(5), line.getReceiverMobile());
@@ -255,7 +264,7 @@ public class OrderExcelWriter {
                     setString(row.getCell(12), price.stripTrailingZeros().toPlainString());
                 }
                 setString(row.getCell(13), "");
-                setString(row.getCell(14), "");
+                setString(row.getCell(14), line.getCollectedAt());
                 setString(row.getCell(15), "");
                 setString(row.getCell(16), "线下支付");
                 String sellerMsg = StringUtils.hasText(line.getRemark())
@@ -422,6 +431,12 @@ public class OrderExcelWriter {
         }
         java.util.regex.Matcher matcher = GLUED_MOBILE.matcher(text);
         return matcher.find() ? matcher.group() : "";
+    }
+
+    private static boolean sameMobile(String left, String right) {
+        String a = digits(left);
+        String b = digits(right);
+        return StringUtils.hasText(a) && a.equals(b);
     }
 
     private static String digits(String text) {

@@ -73,6 +73,8 @@ public class OrderShipDraftService {
         private boolean labeledOrder;
         /** 这张单来自表格或文档。齐了才出发货单文件，不能被后面的补句改成散客。 */
         private boolean spreadsheetBacked;
+        /** DeepSeek 判定：retail 散客，wholesale 大客户。空表示没走模型，按原文规则判断。 */
+        private String customerKind = "";
     }
 
     public record Result(Draft draft, List<String> missing, byte[] excel, byte[] png, String copyText) {
@@ -101,7 +103,11 @@ public class OrderShipDraftService {
         } else {
             boolean replay = followUp && (draft.getBatch().getLines() == null || draft.getBatch().getLines().isEmpty())
                     && StringUtils.hasText(draft.getCorpus());
-            OrderBatch incoming = recognize(replay ? draft.getCorpus() : text, spreadsheet);
+            String source = replay ? draft.getCorpus() : text;
+            boolean singleText = spreadsheet == null || spreadsheet.length == 0;
+            boolean aiFirst = singleText && StringUtils.hasText(source)
+                    && (!followUp || replay || textParser.looksLikeOrderText(source));
+            OrderBatch incoming = recognize(source, spreadsheet, aiFirst);
             boolean replace = followUp && textParser.looksLikeOrderText(text) && !incoming.getLines().isEmpty();
             if (!followUp || replace) {
                 next = incoming;
@@ -120,21 +126,17 @@ public class OrderShipDraftService {
             draft.setSpreadsheetBacked(true);
         }
         String corpus = draft.getCorpus() == null ? "" : draft.getCorpus();
-        if (!draft.isSpreadsheetBacked() && !draft.isLabeledOrder()
-                && !manyReceivers(next)
-                && (textParser.looksLikeOrderText(text) || textParser.looksLikeOrderText(corpus))) {
-            draft.setLabeledOrder(true);
+        if (StringUtils.hasText(next.getCustomerKind())) {
+            draft.setCustomerKind(next.getCustomerKind());
         }
+        applyCustomerKind(draft, next, text, corpus);
         shareBigCustomer(next, draft.getCorpus());
-        finish(next, draft.getManualNotes());
+        finish(next, draft.getManualNotes(), draft.getCorpus());
         draft.setBatch(next);
         List<String> missing = missingFor(draft, next, spreadsheet);
         if (missing.isEmpty()) {
-            finish(next, draft.getManualNotes());
+            finish(next, draft.getManualNotes(), draft.getCorpus());
             missing = missingFor(draft, next, spreadsheet);
-            if (missing.isEmpty() && draft.isLabeledOrder() && !draft.isSpreadsheetBacked()) {
-                missing.addAll(unfinishedAddress(next));
-            }
         }
         if (!missing.isEmpty()) {
             return new Result(draft, missing, null, null, OrderImportService.formatCopyText(next));
@@ -167,6 +169,12 @@ public class OrderShipDraftService {
         }
         if (draft != null && draft.isSpreadsheetBacked()) {
             return false;
+        }
+        if (draft != null && "wholesale".equals(draft.getCustomerKind())) {
+            return false;
+        }
+        if (draft != null && "retail".equals(draft.getCustomerKind())) {
+            return true;
         }
         if (draft != null && draft.isLabeledOrder()) {
             return true;
@@ -299,6 +307,26 @@ public class OrderShipDraftService {
         return body + "\n\n产品和地址已齐，可直接复制以上内容到下单群。并@小灵通";
     }
 
+    /** DeepSeek 说了散客或大客户就按它走。没说时，带收件人标签且不是多人名单的仍算散客。 */
+    private void applyCustomerKind(Draft draft, OrderBatch next, String text, String corpus) {
+        if (draft.isSpreadsheetBacked()) {
+            return;
+        }
+        String kind = draft.getCustomerKind() == null ? "" : draft.getCustomerKind();
+        if ("wholesale".equals(kind) || manyReceivers(next)) {
+            draft.setLabeledOrder(false);
+            return;
+        }
+        if ("retail".equals(kind)) {
+            draft.setLabeledOrder(true);
+            return;
+        }
+        if (!draft.isLabeledOrder()
+                && (textParser.looksLikeOrderText(text) || textParser.looksLikeOrderText(corpus))) {
+            draft.setLabeledOrder(true);
+        }
+    }
+
     /** 同一张名单里已经有多名收货人，是大客户批量，不是散客。 */
     private static boolean manyReceivers(OrderBatch batch) {
         if (batch == null || batch.getLines() == null) {
@@ -314,6 +342,26 @@ public class OrderShipDraftService {
     }
 
     OrderBatch recognize(String raw, byte[] spreadsheet) {
+        return recognize(raw, spreadsheet, false);
+    }
+
+    /**
+     * 发货单文字先问 DeepSeek。模型给出字段和散客/大客户后，再交给后面的地址、品名补全。
+     * 模型没有结果时，再按名单、标签正文、清单规则识别。
+     */
+    OrderBatch recognize(String raw, byte[] spreadsheet, boolean aiFirst) {
+        if (aiFirst && (spreadsheet == null || spreadsheet.length == 0)
+                && StringUtils.hasText(raw) && textAiAssist != null) {
+            Optional<OrderBatch> ai = textAiAssist.parse(raw);
+            if (ai.isPresent() && !ai.get().getLines().isEmpty()) {
+                OrderBatch parsed = ai.get();
+                if (!mentionsMember(raw)) {
+                    parsed.setMemberName("");
+                    parsed.setMemberMobile("");
+                }
+                return parsed;
+            }
+        }
         if (spreadsheet == null || spreadsheet.length == 0) {
             OrderBatch roster = OrderRosterParser.parse(raw);
             if (roster.getLines().size() >= 2) {
@@ -335,12 +383,6 @@ public class OrderShipDraftService {
             }
         }
         OrderBatch batch = new OrderBatch();
-        if (StringUtils.hasText(raw) && textAiAssist != null) {
-            Optional<OrderBatch> ai = textAiAssist.parse(raw);
-            if (ai.isPresent()) {
-                batch = ai.get();
-            }
-        }
         if (batch.getLines().isEmpty() && StringUtils.hasText(raw)) {
             OrderBatch rule = textParser.parse(raw);
             if (!rule.getLines().isEmpty() || StringUtils.hasText(rule.getMemberName())
@@ -469,9 +511,12 @@ public class OrderShipDraftService {
         return item != null && (item.contains("具体是哪种商品") || item.contains("请发具体商品名称"));
     }
 
-    private void finish(OrderBatch batch, List<String> manualNotes) {
+    private void finish(OrderBatch batch, List<String> manualNotes, String orderText) {
         if (batch.getLines() == null) {
             return;
+        }
+        if (addressEngine != null && StringUtils.hasText(orderText)) {
+            addressEngine.fillDroppedByModel(batch, orderText);
         }
         Map<OrderLine, BigDecimal> priceBefore = new IdentityHashMap<>();
         for (OrderLine line : batch.getLines()) {
@@ -802,29 +847,6 @@ public class OrderShipDraftService {
         for (String line : unlabeled) {
             applyUnlabeled(batch, line);
         }
-    }
-
-    /** 散客正文省、市、区有一项还空着时，不能回「地址已齐」。 */
-    private static List<String> unfinishedAddress(OrderBatch batch) {
-        List<String> holes = new ArrayList<>();
-        if (batch == null || batch.getLines() == null) {
-            return holes;
-        }
-        for (OrderLine line : batch.getLines()) {
-            if (line == null) {
-                continue;
-            }
-            if (StringUtils.hasText(line.getProvince()) && StringUtils.hasText(line.getCity())
-                    && StringUtils.hasText(line.getDistrict())) {
-                continue;
-            }
-            String who = StringUtils.hasText(line.getReceiverName()) ? line.getReceiverName().trim() : "收货人";
-            String item = who + "的地址还没补到区/县";
-            if (!holes.contains(item)) {
-                holes.add(item);
-            }
-        }
-        return holes;
     }
 
     /** 追问时只回了区/县名，补进已有地址，不把整段地址换成这两个字。 */
@@ -1292,6 +1314,7 @@ public class OrderShipDraftService {
         copy.setMemberName(src.getMemberName());
         copy.setMemberMobile(src.getMemberMobile());
         copy.setSalesperson(src.getSalesperson());
+        copy.setCustomerKind(src.getCustomerKind());
         copy.setFooterRemark(src.getFooterRemark());
         copy.setSheetTitle(src.getSheetTitle());
         if (src.getLines() != null) {
@@ -1446,7 +1469,9 @@ public class OrderShipDraftService {
         if (name.length() < 2 || name.length() > 8) {
             return "";
         }
-        if (name.matches(".*[羊牛肉礼盒件单表份只].*")) {
+        // 羊小妮这类人名里会有「羊」。只挡商品词，不挡人名。
+        if (name.matches(".*(?:全羊|精选|礼盒|羊排|牛排|牛腩).*")
+                || name.matches("(?:订单|发货单|表格|商品)")) {
             return "";
         }
         return name;

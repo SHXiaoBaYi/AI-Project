@@ -456,7 +456,9 @@ public class OrderErpAssistRobotHandler {
 
     private RobotReply askGroup(RobotSessionService.Session session, String action, boolean daily,
                                  String intentCode) {
-        List<Map<String, Object>> groups = configService.listMatchedGroupsWithMessages("下单");
+        List<Map<String, Object>> groups = "download".equals(action)
+                ? configService.listRuleMatchedGroupsWithMessages()
+                : configService.listMatchedGroupsWithMessages("下单");
         List<String> cids = new ArrayList<>();
         List<String> titles = new ArrayList<>();
         for (Map<String, Object> g : groups) {
@@ -469,6 +471,9 @@ public class OrderErpAssistRobotHandler {
             titles.add(StringUtils.hasText(title) ? title : "未命名下单群");
         }
         if (cids.isEmpty()) {
+            if ("download".equals(action)) {
+                return RobotReply.text("还没有符合导单规则、且已有订单的群。请先在规则对应的下单群 @小灵通发订单。");
+            }
             return RobotReply.text("还没有收集到订单消息的下单群。请先在下单群 @小灵通发订单。");
         }
         Map<String, Object> slots = new HashMap<>();
@@ -549,7 +554,7 @@ public class OrderErpAssistRobotHandler {
 
     private static String groupMenu(String action, boolean daily, List<String> titles) {
         String head = switch (action) {
-            case "download" -> "有订单消息的下单群，选一个下载 ERP：";
+            case "download" -> "符合导单规则的群，选一个下载 ERP：";
             case "product" -> "有订单消息的下单群，选一个看" + (daily ? "一天报单" : "报单") + "：";
             default -> "有订单消息的下单群，选一个看审单：";
         };

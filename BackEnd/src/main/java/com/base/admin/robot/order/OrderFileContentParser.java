@@ -443,15 +443,18 @@ public class OrderFileContentParser {
         }
         OrderBatch batch = new OrderBatch();
         String salesperson = salespersonOf(lines, 0, headerAt);
-        for (int r = headerAt + 1; r < lines.length; r++) {
-            String raw = lines[r] == null ? "" : lines[r].trim();
+        List<String> logicalRows = joinWrappedTableRows(lines, headerAt + 1);
+        for (String rawRow : logicalRows) {
+            String raw = rawRow == null ? "" : rawRow.trim();
             if (!StringUtils.hasText(raw) || isTableSeparator(raw)) {
                 continue;
             }
             if (absorbSheetMeta(batch, raw)) {
                 continue;
             }
-            String[] cells = fitAddressCells(splitTableRow(raw), header.length, address);
+            String[] cells = alignShipRow(splitTableRow(raw), header.length, sender, senderMobile,
+                    receiver, receiverMobile, address, product, quantity, remark);
+            cells = fitAddressCells(cells, header.length, address);
             if (cells.length < 4) {
                 absorbPoints(batch, raw);
                 continue;
@@ -624,13 +627,154 @@ public class OrderFileContentParser {
         return out.toArray(String[]::new);
     }
 
+    /**
+     * 拍照转写常把地址按空格拆开，列数会多于表头。用两个电话把发件人、收货人、地址、商品、数量对齐回去。
+     */
+    static String[] alignShipRow(String[] cells, int headerLen, int sender, int senderMobile, int receiver,
+                                 int receiverMobile, int address, int product, int quantity, int remarkIdx) {
+        if (cells == null || headerLen < 4 || address < 0 || product < 0) {
+            return cells == null ? new String[0] : cells;
+        }
+        List<Integer> phones = new ArrayList<>();
+        for (int i = 0; i < cells.length; i++) {
+            if (isMobileCell(cells[i])) {
+                phones.add(i);
+            }
+        }
+        if (phones.size() < 2) {
+            return cells;
+        }
+        int firstPhone = phones.get(0);
+        int secondPhone = phones.get(1);
+        String[] aligned = new String[headerLen];
+        java.util.Arrays.fill(aligned, "");
+        putCell(aligned, sender, joinCells(cells, leadingNameStart(cells, firstPhone), firstPhone));
+        putCell(aligned, senderMobile, cells[firstPhone]);
+        putCell(aligned, receiver, joinCells(cells, firstPhone + 1, secondPhone));
+        putCell(aligned, receiverMobile, cells[secondPhone]);
+        List<String> tail = new ArrayList<>();
+        for (int i = secondPhone + 1; i < cells.length; i++) {
+            if (StringUtils.hasText(cells[i])) {
+                tail.add(cells[i].trim());
+            }
+        }
+        String remark = "";
+        while (!tail.isEmpty() && !isPlainNumber(tail.get(tail.size() - 1))) {
+            remark = joinRemark(tail.remove(tail.size() - 1), remark);
+        }
+        List<String> numbers = new ArrayList<>();
+        while (!tail.isEmpty() && isPlainNumber(tail.get(tail.size() - 1))) {
+            numbers.add(0, tail.remove(tail.size() - 1));
+        }
+        String productName = "";
+        if (!tail.isEmpty() && !looksLikeAddress(tail.get(tail.size() - 1))) {
+            productName = tail.remove(tail.size() - 1);
+        }
+        putCell(aligned, address, String.join(" ", tail));
+        putCell(aligned, product, productName);
+        putCell(aligned, quantity, quantityFromNumbers(numbers));
+        putCell(aligned, remarkIdx, remark);
+        return aligned;
+    }
+
+    private static int leadingNameStart(String[] cells, int phoneAt) {
+        int start = 0;
+        if (phoneAt > 0 && cells[0] != null && cells[0].trim().matches("\\d{1,4}")) {
+            start = 1;
+        }
+        return Math.min(start, phoneAt);
+    }
+
+    private static String quantityFromNumbers(List<String> numbers) {
+        if (numbers == null || numbers.isEmpty()) {
+            return "";
+        }
+        if (numbers.size() >= 3) {
+            return numbers.get(numbers.size() - 2);
+        }
+        String qty = numbers.get(0);
+        for (String number : numbers) {
+            if (number.matches("\\d{1,3}")) {
+                qty = number;
+            }
+        }
+        return qty;
+    }
+
+    private static boolean isMobileCell(String cell) {
+        if (!StringUtils.hasText(cell)) {
+            return false;
+        }
+        String compact = cell.replaceAll("[\\s\\-]", "");
+        return compact.matches("1\\d{10}") || compact.matches("400\\d{7,8}");
+    }
+
+    private static boolean isPlainNumber(String cell) {
+        return StringUtils.hasText(cell) && cell.trim().matches("\\d+(?:\\.\\d+)?");
+    }
+
+    private static String joinCells(String[] cells, int from, int to) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = Math.max(0, from); i < to && i < cells.length; i++) {
+            if (!StringUtils.hasText(cells[i])) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(cells[i].trim());
+        }
+        return sb.toString();
+    }
+
+    private static String joinRemark(String token, String remark) {
+        if (!StringUtils.hasText(remark)) {
+            return token;
+        }
+        return token + " " + remark;
+    }
+
+    private static void putCell(String[] cells, int idx, String value) {
+        if (cells == null || idx < 0 || idx >= cells.length) {
+            return;
+        }
+        cells[idx] = value == null ? "" : value.trim();
+    }
+
+    /** 地址太长被转到下一行时，并回上一行，避免少收靠下的订单。 */
+    private static List<String> joinWrappedTableRows(String[] lines, int from) {
+        List<String> rows = new ArrayList<>();
+        if (lines == null) {
+            return rows;
+        }
+        for (int i = Math.max(0, from); i < lines.length; i++) {
+            String raw = lines[i] == null ? "" : lines[i].trim();
+            if (!StringUtils.hasText(raw) || isTableSeparator(raw)) {
+                continue;
+            }
+            boolean meta = raw.startsWith("营业员") || raw.startsWith("销售") || raw.contains("共计")
+                    || raw.contains("应付") || raw.contains("积分到") || raw.contains("合计");
+            boolean hasPhone = raw.matches(".*(?:1\\d{10}|400\\d{7,8}).*");
+            if (!meta && !hasPhone && !rows.isEmpty() && !rows.get(rows.size() - 1).contains("共计")
+                    && !rows.get(rows.size() - 1).contains("积分到")) {
+                rows.set(rows.size() - 1, rows.get(rows.size() - 1) + " " + raw);
+            } else {
+                rows.add(raw);
+            }
+        }
+        return rows;
+    }
+
     private static String[] splitTableRow(String line) {
         if (!StringUtils.hasText(line)) {
             return new String[0];
         }
         String text = line.trim();
         if (text.contains("\t")) {
-            return text.split("\t", -1);
+            String[] tabbed = text.split("\t", -1);
+            if (tabbed.length >= 6) {
+                return tabbed;
+            }
         }
         if (text.contains("|")) {
             String[] cells = text.split("\\|", -1);

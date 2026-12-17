@@ -1,5 +1,6 @@
 package com.base.admin.robot.order;
 
+import com.base.admin.config.AiProperties;
 import com.base.admin.service.AiChatService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,48 +14,58 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * 群消息订单 AI 结构化：把员工粘贴的杂乱/标准订单文本解析为 {@link OrderBatch}。
- * 规则解析失败或不完整时启用；可用时优先补全产品行与地址原文。
+ * 发货单文字先交给已配置的 DeepSeek，抽出订单字段，并判断散客还是大客户。
+ * 地址和标准品名不在这里补，调用方拿到结构化结果后再补。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class OrderTextAiAssist {
 
+    /** 订单正文只用系统里配置的 DeepSeek。 */
+    private static final String TEXT_PROVIDER = AiProperties.PROVIDER_DEEPSEEK;
+
     private static final String SYSTEM = """
-            你是私域下单群的订单结构化助手。把销售粘贴的订单文本解析为 JSON，不要编造原文没有的门牌、品名、手机号。
+            你是发货单机器人的订单结构化助手。把销售发来的文字解析为 JSON。不要编造原文没有的门牌、品名、手机号。
             硬性规则：
             1. 只输出一个 JSON 对象，不要 markdown，不要解释。
-            2. 一个收件人多件商品 → 多条 lines，共用同一 receiver；序号 seq 从 1 起，同收件人多品用相同 seq。
-            3. 地址保持原文（可含省市区分隔符），写入 rawAddress；不要擅自改写门牌。
-            4. 数量原文有才写 quantity，没有就省略该字段，不要默认 1；单价/金额原文没有则省略字段。
-            5. 无法识别任何收件人或产品时返回 {"ok":false,"reason":"..."}。
+            2. kind 只能是 retail 或 wholesale。retail 是散客：正文里写了发件人、收件人、地址、产品，通常一两个收货人。wholesale 是大客户：清单、表格、多名收货人，或没有「收件人」标签的名单。
+            3. 一个收件人多件商品 → 多条 lines，共用同一收货人；序号 seq 从 1 起，同收件人多品用相同 seq。
+            4. 地址保持原文，写入 rawAddress，不要改写门牌，也不要补省市区。品名不要带「产品：」「商品：」前缀。
+            5. 数量原文有才写 quantity，没有就省略该字段，不要默认 1。单价、金额原文没有则省略。
+            6. 「积分」「积分到」「扣款」「款扣肉票」「新办会员」都是会员，写入 memberName、memberMobile，不要当成商品或备注。新办会员后面是姓名加手机号，例如「新办会员：韦女士15309911525」memberName=韦女士，memberMobile=15309911525。营业员、销售员写入 salesperson。款已付时间写入 payTime，不要把新办会员写进 payTime。
+            7. 无法识别任何收件人或产品时返回 {"ok":false,"reason":"..."}。
             成功格式：
-            {"ok":true,"payTime":"","memberName":"","memberMobile":"","salesperson":"",
+            {"ok":true,"kind":"retail","payTime":"","memberName":"","memberMobile":"","salesperson":"",
              "lines":[{"seq":1,"senderName":"","senderMobile":"","receiverName":"","receiverMobile":"",
              "rawAddress":"","productName":"","quantity":1,"unitPrice":null,"amount":null,"remark":""}]}
             """;
+
+    static String systemPrompt() {
+        return SYSTEM;
+    }
 
     private final AiChatService aiChatService;
     private final ObjectMapper objectMapper;
 
     public boolean available() {
         try {
-            return aiChatService != null && aiChatService.isEnabled();
+            return aiChatService != null && aiChatService.isProviderConfigured(TEXT_PROVIDER);
         } catch (Exception ex) {
             return false;
         }
     }
 
     /**
-     * AI 解析订单文本；失败返回 empty（调用方回退规则解析）。
+     * 用 DeepSeek 解析订单文字。失败返回 empty，调用方再走规则。
      */
     public Optional<OrderBatch> parse(String text) {
         if (!available() || !StringUtils.hasText(text)) {
             return Optional.empty();
         }
         try {
-            String content = aiChatService.chat(SYSTEM, "请解析以下订单文本：\n" + text.trim(), null, 0.1);
+            String content = aiChatService.chat(SYSTEM, "请解析以下订单文字，并判断是散客还是大客户：\n" + text.trim(),
+                    TEXT_PROVIDER, 0.1);
             return parseResponse(content);
         } catch (Exception ex) {
             log.warn("order text AI parse failed: {}", ex.getMessage());
@@ -75,6 +86,7 @@ public class OrderTextAiAssist {
                 return Optional.empty();
             }
             OrderBatch batch = new OrderBatch();
+            batch.setCustomerKind(normalizeKind(text(root, "kind")));
             batch.setPayTime(text(root, "payTime"));
             batch.setMemberName(text(root, "memberName"));
             batch.setMemberMobile(text(root, "memberMobile"));
@@ -143,6 +155,20 @@ public class OrderTextAiAssist {
         return s;
     }
 
+    static String normalizeKind(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return "";
+        }
+        String kind = raw.trim().toLowerCase();
+        if ("retail".equals(kind) || "散客".equals(raw.trim())) {
+            return "retail";
+        }
+        if ("wholesale".equals(kind) || "大客户".equals(raw.trim()) || "batch".equals(kind)) {
+            return "wholesale";
+        }
+        return "";
+    }
+
     private static String text(JsonNode root, String field) {
         String v = root.path(field).asText("");
         return v == null ? "" : v.trim();
@@ -184,6 +210,9 @@ public class OrderTextAiAssist {
             }
             if (StringUtils.hasText(part.getSalesperson())) {
                 merged.setSalesperson(part.getSalesperson());
+            }
+            if (StringUtils.hasText(part.getCustomerKind())) {
+                merged.setCustomerKind(part.getCustomerKind());
             }
             if (StringUtils.hasText(part.getFooterRemark())) {
                 merged.setFooterRemark(part.getFooterRemark());

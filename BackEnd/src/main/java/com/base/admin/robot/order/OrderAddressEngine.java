@@ -1,19 +1,23 @@
 package com.base.admin.robot.order;
 
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * 地址补全 + OK/FIXED/BLOCK 分级。
- * 省、地级市、区县只由 AI 根据完整地址判断，不用规则表猜测。门牌沿用原文，禁止编造。
+ * 省、地级市、区县只由补地址模型判断。订单模型漏掉地址时，详细地址也只采用补地址模型的返回。
  */
+@Slf4j
 @Component
 public class OrderAddressEngine {
 
@@ -22,20 +26,43 @@ public class OrderAddressEngine {
     private static final Pattern DETAIL_OK = Pattern.compile(
             "[0-9０-９]+\\s*号|[0-9０-９]+\\s*[-－]\\s*[0-9０-９]+|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|校区|山庄|园|苑|大厦|广场|花园|院|巷|道\\d|路\\d|镇[\u4e00-\u9fa5]{2,}");
 
-    private final OrderAddressAiAssist aiAssist;
+    /** 启动时不取补地址组件。构造期取会碰到循环依赖，拿到空之后整次进程都不再补区县。 */
+    private final ObjectProvider<OrderAddressAiAssist> aiAssistProvider;
+    private final OrderAddressAiAssist fixedAssist;
+    private final AtomicBoolean missingLogged = new AtomicBoolean();
 
+    /**
+     * 生产构造器必须标注自动注入。不要再加无参构造：有无参构造且本构造器未标注时，
+     * Spring 会用无参构造，补地址组件为空，下载 ERP 不会调用地址模型。
+     */
+    @Autowired
     public OrderAddressEngine(ObjectProvider<OrderAddressAiAssist> aiAssistProvider) {
-        this.aiAssist = aiAssistProvider == null ? null : aiAssistProvider.getIfAvailable();
-    }
-
-    /** 单测用：无 AI */
-    OrderAddressEngine() {
-        this.aiAssist = null;
+        this.aiAssistProvider = aiAssistProvider;
+        this.fixedAssist = null;
     }
 
     /** 单测用：注入 AI 助手 */
     OrderAddressEngine(OrderAddressAiAssist aiAssist) {
-        this.aiAssist = aiAssist;
+        this.aiAssistProvider = null;
+        this.fixedAssist = aiAssist;
+    }
+
+    private OrderAddressAiAssist assist() {
+        if (fixedAssist != null) {
+            return fixedAssist;
+        }
+        if (aiAssistProvider == null) {
+            if (missingLogged.compareAndSet(false, true)) {
+                log.warn("address assist not wired");
+            }
+            return null;
+        }
+        try {
+            return aiAssistProvider.getIfAvailable();
+        } catch (RuntimeException ex) {
+            log.warn("address assist unavailable: {}", ex.getMessage());
+            return null;
+        }
     }
 
     public void enrich(OrderLine line) {
@@ -45,11 +72,16 @@ public class OrderAddressEngine {
             line.setAddressNote("地址为空");
             return;
         }
+        if (filledByDroppedModel(line)) {
+            applyStatus(line, line.getProvince(), line.getCity(), line.getDistrict(), line.getDetailAddress(), raw);
+            return;
+        }
         String province = "";
         String city = "";
         String district = "";
-        if (aiAssist != null && aiAssist.available()) {
-            Optional<OrderAddressAiAssist.AdminFill> fill = aiAssist.completeAdmin(raw, "", "", "", "");
+        OrderAddressAiAssist assist = assist();
+        if (assist != null) {
+            Optional<OrderAddressAiAssist.AdminFill> fill = assist.completeAdmin(raw, "", "", "", "");
             if (fill.isPresent()) {
                 province = fill.get().province() == null ? "" : fill.get().province().trim();
                 city = fill.get().city() == null ? "" : fill.get().city().trim();
@@ -62,7 +94,19 @@ public class OrderAddressEngine {
         line.setDistrict(district);
         line.setDetailAddress(detail);
         line.setFullAddress(joinAddress(province, city, district, detail));
+        applyStatus(line, province, city, district, detail, raw);
+    }
 
+    private static boolean filledByDroppedModel(OrderLine line) {
+        return "已由补地址模型补全".equals(line.getAddressNote())
+                && StringUtils.hasText(line.getProvince())
+                && StringUtils.hasText(line.getCity())
+                && StringUtils.hasText(line.getDistrict())
+                && StringUtils.hasText(line.getDetailAddress());
+    }
+
+    private static void applyStatus(OrderLine line, String province, String city, String district,
+                                    String detail, String raw) {
         if (!StringUtils.hasText(province) || !StringUtils.hasText(city)) {
             line.setAddressStatus(OrderAddressStatus.BLOCK);
             line.setAddressNote("地址模型没有判断出省或市");
@@ -120,22 +164,89 @@ public class OrderAddressEngine {
     }
 
     private void enrichAllNow(OrderBatch batch) {
-        if (aiAssist != null && aiAssist.available()) {
+        OrderAddressAiAssist assist = assist();
+        if (assist != null) {
             List<OrderAddressAiAssist.AdminRequest> requests = new ArrayList<>();
             for (OrderLine line : batch.getLines()) {
                 String raw = normalize(line.getRawAddress());
-                if (!StringUtils.hasText(raw)) {
+                if (!StringUtils.hasText(raw) || filledByDroppedModel(line)) {
                     continue;
                 }
                 requests.add(new OrderAddressAiAssist.AdminRequest(raw, "", "", "", ""));
             }
             if (!requests.isEmpty()) {
-                aiAssist.completeBatch(requests);
+                assist.completeBatch(requests);
             }
         }
         for (OrderLine line : batch.getLines()) {
             enrich(line);
         }
+    }
+
+    /**
+     * 订单模型没给出地址时，把整段订单交给补地址模型。
+     * 省、市、区县和详细地址只采用模型返回值，不把原文地址行写进订单。
+     */
+    public void fillDroppedByModel(OrderBatch batch, String orderText) {
+        if (batch == null || batch.getLines() == null || batch.getLines().isEmpty() || !StringUtils.hasText(orderText)) {
+            return;
+        }
+        boolean missing = false;
+        for (OrderLine line : batch.getLines()) {
+            if (line != null && !StringUtils.hasText(line.getRawAddress())) {
+                missing = true;
+                break;
+            }
+        }
+        if (!missing) {
+            return;
+        }
+        OrderAddressAiAssist assist = assist();
+        if (assist == null) {
+            return;
+        }
+        List<OrderAddressAiAssist.DroppedFill> fills = assist.completeDropped(orderText);
+        for (OrderLine line : batch.getLines()) {
+            if (line == null || StringUtils.hasText(line.getRawAddress())) {
+                continue;
+            }
+            OrderAddressAiAssist.DroppedFill fill = matchDropped(fills, line);
+            if (fill == null || !StringUtils.hasText(fill.district())) {
+                continue;
+            }
+            String province = fill.province() == null ? "" : fill.province().trim();
+            String city = fill.city() == null ? "" : fill.city().trim();
+            String district = fill.district().trim();
+            String detail = fill.detail() == null ? "" : fill.detail().trim();
+            String full = joinAddress(province, city, district, detail);
+            line.setProvince(province);
+            line.setCity(city);
+            line.setDistrict(district);
+            line.setDetailAddress(detail);
+            line.setFullAddress(full);
+            line.setRawAddress(full);
+            line.setAddressStatus(OrderAddressStatus.FIXED);
+            line.setAddressNote("已由补地址模型补全");
+        }
+    }
+
+    private static OrderAddressAiAssist.DroppedFill matchDropped(List<OrderAddressAiAssist.DroppedFill> fills,
+                                                                 OrderLine line) {
+        if (fills == null || fills.isEmpty()) {
+            return null;
+        }
+        String mobile = line.getReceiverMobile() == null ? "" : line.getReceiverMobile().trim();
+        if (StringUtils.hasText(mobile)) {
+            for (OrderAddressAiAssist.DroppedFill fill : fills) {
+                if (fill != null && mobile.equals(fill.receiverMobile() == null ? "" : fill.receiverMobile().trim())) {
+                    return fill;
+                }
+            }
+        }
+        if (fills.size() == 1) {
+            return fills.get(0);
+        }
+        return null;
     }
 
     /** 去掉已经被模型认出的省市区，剩下的是详细地址。不猜测区县。 */

@@ -63,6 +63,21 @@ public class OrderAddressAiAssist {
     public record AdminFill(String province, String city, String district, String reason) {
     }
 
+    /** 订单模型没给出地址时，补地址模型返回的一条收货地址。字段全部来自模型。 */
+    public record DroppedFill(String receiverMobile, String province, String city, String district, String detail) {
+    }
+
+    private static final String DROPPED_SYSTEM = """
+            订单解析没有给出收货地址。请阅读整段订单文字，为每个收件人补全省、地级市、区县和详细地址。
+            硬性规则：
+            1. 只输出一个 JSON 对象，不要 markdown，不要解释。
+            2. 路名、小区、街道能确定区县时必须补上。district 必须带区、县、市或旗，不能是空字符串。
+            3. detail 只写街道、门牌、楼栋、室号。不要把省、市、区县再写进 detail。
+            4. 不要把订单原文整段原样放进 province、city、district 或 detail。
+            5. receiverMobile 用订单里该收件人的手机号，没有就空字符串。
+            {"items":[{"receiverMobile":"13800138000","province":"浙江省","city":"杭州市","district":"西湖区","detail":"文三路1号星洲花园1幢101室"}]}
+            """;
+
     /** 一批地址里的一条。字段与单条补全时的规则初拆一致，用于缓存键。 */
     public record AdminRequest(String raw, String province, String city, String district, String detail) {
     }
@@ -81,18 +96,85 @@ public class OrderAddressAiAssist {
      */
     public Optional<AdminFill> completeAdmin(String rawAddress, String province, String city,
                                              String district, String detail) {
-        if (!available() || !StringUtils.hasText(rawAddress)) {
+        if (!StringUtils.hasText(rawAddress) || (aiChatService == null && !available())) {
             return Optional.empty();
         }
         String key = keyOfRaw(rawAddress);
-        return cache.computeIfAbsent(key, k -> callModel(rawAddress, province, city, district, detail));
+        Optional<AdminFill> cached = cache.get(key);
+        if (cached != null && cached.isPresent()) {
+            return cached;
+        }
+        Optional<AdminFill> fill = callModel(rawAddress, province, city, district, detail);
+        if (fill.isPresent()) {
+            cache.put(key, fill);
+        }
+        return fill;
+    }
+
+    /**
+     * 订单模型漏了地址时调用。只返回模型判断出的省市区和详细地址。
+     */
+    public List<DroppedFill> completeDropped(String orderText) {
+        if (!StringUtils.hasText(orderText) || !available() || aiChatService == null) {
+            return List.of();
+        }
+        try {
+            String content = aiChatService.chat(DROPPED_SYSTEM, "订单文字：\n" + orderText.trim(), ADDRESS_PROVIDER, 0.1);
+            List<DroppedFill> fills = parseDropped(content);
+            log.info("address model completed dropped address, size={}", fills.size());
+            return fills;
+        } catch (Exception ex) {
+            log.warn("address model dropped-address failed: {}", ex.getMessage());
+            return List.of();
+        }
+    }
+
+    static List<DroppedFill> parseDropped(String content) {
+        List<DroppedFill> out = new ArrayList<>();
+        if (!StringUtils.hasText(content)) {
+            return out;
+        }
+        try {
+            JsonNode root = new ObjectMapper().readTree(extractJson(content));
+            JsonNode items = root.isArray() ? root : root.path("items");
+            if (!items.isArray()) {
+                DroppedFill one = droppedOf(root);
+                if (one != null) {
+                    out.add(one);
+                }
+                return out;
+            }
+            for (JsonNode item : items) {
+                DroppedFill fill = droppedOf(item);
+                if (fill != null) {
+                    out.add(fill);
+                }
+            }
+        } catch (Exception ex) {
+            return out;
+        }
+        return out;
+    }
+
+    private static DroppedFill droppedOf(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        String district = text(node, "district");
+        String province = text(node, "province");
+        String city = text(node, "city");
+        if (!StringUtils.hasText(district) || !looksAdmin(district)
+                || !StringUtils.hasText(province) || !StringUtils.hasText(city)) {
+            return null;
+        }
+        return new DroppedFill(text(node, "receiverMobile"), province, city, district, text(node, "detail"));
     }
 
     /**
      * 同一批发货单里缺省市区的地址一次问完，结果写入缓存。之后单条补全直接命中缓存。
      */
     public void completeBatch(List<AdminRequest> requests) {
-        if (!available() || requests == null || requests.isEmpty()) {
+        if (aiChatService == null || requests == null || requests.isEmpty()) {
             return;
         }
         List<AdminRequest> pending = new ArrayList<>();
@@ -121,7 +203,10 @@ public class OrderAddressAiAssist {
                 String content = aiChatService.chat(BATCH_SYSTEM, batchUser(chunk), ADDRESS_PROVIDER, 0.1);
                 Map<Integer, Optional<AdminFill>> parsed = parseBatchResponse(content, chunk);
                 for (int i = 0; i < chunk.size(); i++) {
-                    remember(chunk.get(i), parsed.getOrDefault(i, Optional.empty()));
+                    Optional<AdminFill> fill = parsed.getOrDefault(i, Optional.empty());
+                    if (fill.isPresent()) {
+                        remember(chunk.get(i), fill);
+                    }
                 }
                 log.info("address AI batch done, size={}", chunk.size());
             } catch (Exception ex) {
@@ -208,7 +293,7 @@ public class OrderAddressAiAssist {
         try {
             ObjectMapper om = new ObjectMapper();
             JsonNode root = om.readTree(json);
-            if (root == null || !root.path("ok").asBoolean(false)) {
+            if (root == null || root.isNull()) {
                 return Optional.empty();
             }
             String p = text(root, "province");

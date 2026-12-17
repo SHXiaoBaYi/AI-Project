@@ -16,6 +16,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -86,12 +87,10 @@ class OrderShipDraftTest {
                 积分到：王五13700000000
                 营业员：小雪
                 """;
-        OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), text, null, false);
-        assertFalse(asked.ready());
-        String ask = OrderShipDraftService.askText(asked.missing());
-        assertTrue(ask.contains("区/县"), ask);
-        OrderShipDraftService.Result done = service.accept(asked.draft(), "西湖区", null, true);
-        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        String ask = OrderShipDraftService.askText(done.missing());
+        assertFalse(ask.contains("区/县"), ask);
+        assertTrue(done.ready(), ask);
         OrderLine line = done.draft().getBatch().getLines().get(0);
         assertTrue(line.getFullAddress().contains("杭州市西湖区"), line.getFullAddress());
         assertTrue(line.getFullAddress().contains("文三路100号"), line.getFullAddress());
@@ -767,6 +766,193 @@ class OrderShipDraftTest {
         assertTrue(done.copyText().contains("俞老师"), done.copyText());
         assertTrue(done.copyText().contains("16:40:11"), done.copyText());
         assertTrue(done.copyText().contains("颖儿"), done.copyText());
+    }
+
+    @Test
+    void retailOrderWithSalespersonYangXiaoniIsNotAskedAgain() throws Exception {
+        OrderAddressAiAssist addressAi = new OrderAddressAiAssist(null, new ObjectMapper()) {
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            public Optional<AdminFill> completeAdmin(String rawAddress, String province, String city,
+                                                     String district, String detail) {
+                return Optional.of(new AdminFill("四川省", "成都市", "补全区", "called"));
+            }
+
+            @Override
+            public void completeBatch(List<AdminRequest> requests) {
+                if (requests == null) {
+                    return;
+                }
+                for (AdminRequest req : requests) {
+                    if (req != null) {
+                        remember(req, Optional.of(new AdminFill("四川省", "成都市", "补全区", "called")));
+                    }
+                }
+            }
+        };
+        OrderShipDraftService service = new OrderShipDraftService(
+                new OrderTextAiAssist(null, new ObjectMapper()),
+                new OrderTextParser(),
+                new OrderAddressEngine(addressAi),
+                new OrderExcelWriter(),
+                new OrderShipCompletedImageRenderer(),
+                new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser()),
+                new ForeignCatalog());
+        String text = """
+                发件人:韩新刚15578870101
+                收件人:苏先生18908158359
+                地址:四川省成都市府青路一段3号石油路家益锦华苑5栋一单元803号
+                产品:小羯羊精选2件
+
+                款已付:10:53
+                积分:韩新刚15578870101
+                营业员:羊小妮
+                """;
+        OrderShipDraftService.Result result = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        String ask = OrderShipDraftService.askText(result.missing());
+        assertFalse(ask.contains("营业员"), ask);
+        assertEquals("羊小妮", result.draft().getBatch().getSalesperson());
+        assertEquals("韩新刚", result.draft().getBatch().getMemberName());
+        assertEquals("15578870101", result.draft().getBatch().getMemberMobile());
+        OrderLine line = result.draft().getBatch().getLines().get(0);
+        assertEquals("韩新刚", line.getSenderName());
+        assertEquals("苏先生", line.getReceiverName());
+        assertEquals("18908158359", line.getReceiverMobile());
+        assertEquals("小羯羊精选", line.getProductName());
+        assertEquals(0, new java.math.BigDecimal("2").compareTo(line.getQuantity()));
+        assertEquals("羊小妮", line.getSalesperson());
+        assertFalse(ask.contains("区/县"), ask);
+        assertTrue(line.getFullAddress().contains("补全区"), line.getFullAddress());
+        assertTrue(line.getFullAddress().contains("府青路一段3号"), line.getFullAddress());
+        assertTrue(result.copyText().contains("补全区"), result.copyText());
+        assertTrue(result.copyText().contains("府青路一段3号"), result.copyText());
+    }
+
+    @Test
+    void singleMessageRecognizesWithDeepSeekThenCompletesAddressBeforeReply() throws Exception {
+        boolean[] addressCalled = {false};
+        OrderTextAiAssist textAi = new OrderTextAiAssist(null, new ObjectMapper()) {
+            @Override
+            public Optional<OrderBatch> parse(String text) {
+                return OrderTextAiAssist.parseResponse("""
+                        {"ok":true,"kind":"retail","salesperson":"",
+                         "lines":[{"seq":1,"senderName":"韩新刚","senderMobile":"15578870101",
+                         "receiverName":"苏先生","receiverMobile":"18908158359",
+                         "rawAddress":"四川省成都市府青路一段3号",
+                         "productName":"小羯羊精选","quantity":2}]}
+                        """);
+            }
+        };
+        OrderAddressAiAssist addressAi = new OrderAddressAiAssist(null, new ObjectMapper()) {
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            public void completeBatch(List<AdminRequest> requests) {
+                addressCalled[0] = requests != null && !requests.isEmpty();
+                if (requests == null) {
+                    return;
+                }
+                for (AdminRequest req : requests) {
+                    if (req != null) {
+                        remember(req, Optional.of(new AdminFill("四川省", "成都市", "成华区", "called")));
+                    }
+                }
+            }
+
+            @Override
+            public Optional<AdminFill> completeAdmin(String rawAddress, String province, String city,
+                                                     String district, String detail) {
+                addressCalled[0] = true;
+                return Optional.of(new AdminFill("四川省", "成都市", "成华区", "called"));
+            }
+        };
+        OrderShipDraftService asking = new OrderShipDraftService(
+                textAi,
+                new OrderTextParser(),
+                new OrderAddressEngine(addressAi),
+                new OrderExcelWriter(),
+                new OrderShipCompletedImageRenderer(),
+                new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser()),
+                new ForeignCatalog());
+        OrderShipDraftService.Result result = asking.accept(
+                new OrderShipDraftService.Draft(), "单条发货消息", null, false);
+        assertTrue(addressCalled[0]);
+        assertFalse(result.ready());
+        assertTrue(result.copyText().contains("成华区"), result.copyText());
+        assertTrue(result.copyText().contains("府青路一段3号"), result.copyText());
+        assertTrue(OrderShipDraftService.askText(result.missing()).contains("营业员"));
+    }
+
+    @Test
+    void deepSeekResultDecidesRetailCopyOrWholesaleAsk() throws Exception {
+        OrderTextAiAssist ai = new OrderTextAiAssist(null, new ObjectMapper()) {
+            @Override
+            public Optional<OrderBatch> parse(String text) {
+                boolean wholesale = text.contains("大客户名单");
+                return OrderTextAiAssist.parseResponse("""
+                        {"ok":true,"kind":"%s","payTime":"10:53","memberName":"韩新刚","memberMobile":"15578870101",
+                         "salesperson":"%s",
+                         "lines":[{"seq":1,"senderName":"韩新刚","senderMobile":"15578870101",
+                         "receiverName":"苏先生","receiverMobile":"18908158359",
+                         "rawAddress":"四川省成都市成华区府青路一段3号",
+                         "productName":"小羯羊精选","quantity":2}]}
+                        """.formatted(wholesale ? "wholesale" : "retail", wholesale ? "" : "羊小妮"));
+            }
+        };
+        OrderShipDraftService asking = new OrderShipDraftService(
+                ai,
+                new OrderTextParser(),
+                new OrderAddressEngine(new TestAddressAi()),
+                new OrderExcelWriter(),
+                new OrderShipCompletedImageRenderer(),
+                new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser()),
+                new ForeignCatalog());
+        OrderShipDraftService.Result retail = asking.accept(new OrderShipDraftService.Draft(), "请按模型解析这段散客文字", null, false);
+        assertEquals("retail", retail.draft().getCustomerKind());
+        assertEquals("小羯羊精选", retail.draft().getBatch().getLines().get(0).getProductName());
+        assertEquals("羊小妮", retail.draft().getBatch().getSalesperson());
+        assertFalse(OrderShipDraftService.askText(retail.missing()).contains("营业员"),
+                OrderShipDraftService.askText(retail.missing()));
+        assertTrue(asking.readyRetailOrder(retail.draft(), "请按模型解析这段散客文字", null, false));
+
+        String wholesaleText = "大客户名单\n积分到：韩新刚15578870101";
+        OrderShipDraftService.Result wholesale = asking.accept(new OrderShipDraftService.Draft(), wholesaleText, null, false);
+        assertEquals("wholesale", wholesale.draft().getCustomerKind());
+        assertFalse(asking.readyRetailOrder(wholesale.draft(), wholesaleText, null, false));
+        assertTrue(OrderShipDraftService.askText(wholesale.missing()).contains("营业员"),
+                OrderShipDraftService.askText(wholesale.missing()));
+    }
+
+    @Test
+    void wholesaleMissingAskDoesNotEchoOrdersWhileRetailStillReturnsFilledAddress() {
+        String ask = "该笔订单缺少 营业员？\n例如：营业员 小雪\n回复「终止收集」则这张单作废。";
+        String retailOrder = """
+                发件人：韩新刚15578870101
+                收件人：苏先生18908158359
+                地址：四川省成都市成华区府青路一段3号
+                产品：小羯羊精选2件
+                """;
+        String retailReply = OrderImportRobotHandler.missingInfoReply(true, retailOrder, ask);
+        assertTrue(retailReply.contains("成华区"), retailReply);
+        assertTrue(retailReply.contains("府青路一段3号"), retailReply);
+        assertTrue(retailReply.contains("该笔订单缺少"), retailReply);
+
+        String roster = retailOrder + """
+                收件人：李四13900000000
+                地址：浙江省杭州市西湖区文三路1号
+                产品：全羊1件
+                """;
+        String wholesaleReply = OrderImportRobotHandler.missingInfoReply(false, roster, ask);
+        assertEquals(ask, wholesaleReply);
+        assertFalse(wholesaleReply.contains("收件人"), wholesaleReply);
+        assertFalse(wholesaleReply.contains("文三路"), wholesaleReply);
     }
 
     /** 商品库里没有这个全称时，发货单仍收下已经写明的品名。 */

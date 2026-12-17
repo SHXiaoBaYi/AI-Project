@@ -175,7 +175,8 @@ public class AiChatService {
      */
     public String transcribeOrderImage(byte[] image, String mimeType) {
         String prompt = "这是下单群里的发货单或订单截图。只输出图中看得见的文字，不要解释，不要编造，没有文字就输出空。"
-                + "如果图上有表头（序号、发件人、电话、收件人、收货地址、产品名称、单价、数量、金额、备注这类列），必须按表格逐行转写："
+                + "拍照拍到的 Excel 发货单也按表格转写。表头可能是序号、发件人、电话、收货人、电话、收货地址、产品名称、单价、数量、金额、备注，两列都叫电话。"
+                + "如果图上有表头（序号、发件人、电话、收件人、收货人、收货地址、产品名称、单价、数量、金额、备注这类列），必须按表格逐行转写："
                 + "第一行是表头，之后每一行货品单独一行，列与列之间只能用制表符，空单元格也要留出制表符。"
                 + "有多少行货品就写多少行，不要合并，不要省略靠下的行，不要写成发件人/收件人段落，不要输出 markdown，不要输出共计、应付、总件数。"
                 + "地址格末尾如果写了「收件人：某某」，原样留在地址末尾。备注列原样保留。"
@@ -185,7 +186,7 @@ public class AiChatService {
                 + "同一收件人的多种商品写在同一段的产品下面。营业员、积分到、款已付写在最后一段。"
                 + "如果图里没有这些表头，而是很多行姓名、电话、地址、商品、数量，不要改写成发件人/收件人，一行一个人，用制表符：姓名\\t电话\\t地址\\t商品\\t数量。"
                 + "如果是无表头清单，则一行一个收货人：地址 姓名电话 商品 单独或送 数量。";
-        return describeImage(image, mimeType, "tongyi", prompt, 8_000_000, 8192);
+        return describeImage(image, mimeType, "tongyi", prompt, 8_000_000, 16384);
     }
 
     private String describeImage(byte[] image, String mimeType, String visionProvider, String prompt, int maxBytes) {

@@ -125,6 +125,8 @@ public class RobotIngressService {
         byte[] shipSpreadsheet = null;
         java.util.List<String> parsedFileTexts = new java.util.ArrayList<>();
         java.util.List<String> shipRawPieces = new java.util.ArrayList<>();
+        java.util.List<String> pictureTexts = new java.util.ArrayList<>();
+        java.util.List<String> pictureRaws = new java.util.ArrayList<>();
         String robotCode = blank(streamRobotCode);
         RobotAgentCode agent = orderRobotAgentService.resolve(robotCode);
         boolean shipRobot = agent == RobotAgentCode.SHIP;
@@ -173,13 +175,15 @@ public class RobotIngressService {
             }
             FileRef pic = pictures.get(i);
             String picMsgId = (message.getMsgId() == null ? "pic" : message.getMsgId()) + "-img" + i;
-            OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
+            // 下单群图片改走和文字 @ 相同的收录，这里只识别，不先落一份未整理的原文。
+            boolean storePicture = !shipPrivateEarly && !holdForAt && !orderGroup;
+            OrderFileIngestService.IngestResult ingested = ingestDownload(
                     conversationId, picMsgId, staffId, blank(message.getSenderNick()),
-                    pic.downloadCode(), pic.fileName(), robotCode, message.getCreateAt(),
-                    !shipPrivateEarly && !holdForAt);
+                    pic, robotCode, message.getCreateAt(), storePicture);
             fileBlocks += ingested.blocks();
             if (ingested.texts() != null) {
                 parsedFileTexts.addAll(ingested.texts());
+                pictureTexts.addAll(ingested.texts());
             }
             if (StringUtils.hasText(ingested.error())) {
                 fileError = ingested.error();
@@ -189,6 +193,9 @@ public class RobotIngressService {
             }
             if (shipPrivateEarly) {
                 rememberShipRaw(shipRawPieces, ingested);
+            }
+            if (orderGroup) {
+                rememberShipRaw(pictureRaws, ingested);
             }
             log.info("robot picture message cid={} blocks={} err={}",
                     conversationId, ingested.blocks(), ingested.error());
@@ -253,7 +260,20 @@ public class RobotIngressService {
             boolean multiTurn = RobotProductRules.GROUP_MULTI_TURN_SKIP_AT
                     && sessionService.hasActiveMultiTurn(conversationType, conversationId, staffId);
             if (!mentioned && !multiTurn) {
-                if (orderGroup && (fileRef != null || StringUtils.hasText(text))) {
+                if (orderGroup && !pictures.isEmpty()) {
+                    String pictureBody = recognizedOrderBody(pictureTexts, pictureRaws);
+                    if (StringUtils.hasText(pictureBody)) {
+                        String msgId = blank(message.getMsgId());
+                        if (!StringUtils.hasText(msgId)) {
+                            msgId = "unmentioned-" + System.currentTimeMillis();
+                        }
+                        orderUnmentionedCatchService.hold(conversationId, msgId, staffId,
+                                blank(message.getSenderNick()), message.getCreateAt(), "TEXT",
+                                pictures.get(0).fileName(), pictureBody);
+                    } else if (fileRef != null || StringUtils.hasText(text)) {
+                        holdUnmentioned(conversationId, message, staffId, text, fileRef, parsedFileTexts);
+                    }
+                } else if (orderGroup && (fileRef != null || StringUtils.hasText(text))) {
                     holdUnmentioned(conversationId, message, staffId, text, fileRef, parsedFileTexts);
                 }
                 if (orderGroupFile && fileRef != null && StringUtils.hasText(fileError) && parsedFileTexts.isEmpty()) {
@@ -295,6 +315,16 @@ public class RobotIngressService {
             }
         }
         if (!StringUtils.hasText(text)) {
+            if (orderGroup && mentioned && !pictures.isEmpty()) {
+                if (collectOrderGroupPictures(conversationId, staffId, blank(message.getSenderNick()),
+                        message.getMsgId(), message.getCreateAt(), pictureTexts, pictureRaws, true)) {
+                    return;
+                }
+                assistant.replyPlain(webhook, StringUtils.hasText(fileError)
+                        ? fileError
+                        : "图片未识别出订单内容，请发清晰的订单截图后再 @ 我。");
+                return;
+            }
             if (fileRef != null) {
                 // 下单群 @ 文件：解析入库；解析失败回一句，避免当成已收下
                 if (agent == RobotAgentCode.COLLECT && "2".equals(conversationType) && mentioned) {
@@ -424,14 +454,27 @@ public class RobotIngressService {
                 || OrderAddonIntent.isAddonOrder(text);
         if (agent == RobotAgentCode.COLLECT && "2".equals(conversationType) && mentioned
                 && (orderGroup || orderUtterance)) {
+            if (orderGroup && !pictures.isEmpty() && !OrderGroupMentionCollector.isShortCommand(text)) {
+                boolean gotPicture = collectOrderGroupPictures(conversationId, staffId,
+                        blank(message.getSenderNick()), message.getMsgId(), message.getCreateAt(),
+                        pictureTexts, pictureRaws, true);
+                orderGroupMentionCollector.collectMentionedText(
+                        conversationId, staffId, text, message.getMsgId(), false);
+                if (!gotPicture && !textIsOrder && StringUtils.hasText(fileError)) {
+                    assistant.replyPlain(webhook, fileError);
+                }
+                log.info("collect group picture with text cid={} gotPicture={}", conversationId, gotPicture);
+                return;
+            }
             if (fileBlocks > 0 || (orderGroup && StringUtils.hasText(fileError) && !textIsOrder)) {
                 messageLogService.logIn(staffId, conversationId, conversationType, "", text);
                 if (fileBlocks > 0) {
-                    orderStructuredStoreService.saveRawAndLines("COLLECT", "group_file", conversationType,
-                            conversationId, staffId, message.getMsgId(), "FILE",
-                            fileRef == null ? "" : fileRef.fileName(), text, true);
-                    if (StringUtils.hasText(text) && !OrderImportRobotHandler.isTriggerOnly(text)) {
-                        orderInboxService.collect(conversationId, staffId, text);
+                    String stored = orderGroupMentionCollector.prepareMentionText(text);
+                    if (StringUtils.hasText(stored) && !OrderGroupMentionCollector.isShortCommand(stored)) {
+                        orderStructuredStoreService.saveRawAndLines("COLLECT", "group_file", conversationType,
+                                conversationId, staffId, message.getMsgId(), "FILE",
+                                fileRef == null ? "" : fileRef.fileName(), stored, true);
+                        orderInboxService.collect(conversationId, staffId, stored);
                     }
                     return;
                 }
@@ -487,6 +530,50 @@ public class RobotIngressService {
                 RobotCallContext.clear();
             }
         });
+    }
+
+    private OrderFileIngestService.IngestResult ingestDownload(String conversationId, String msgId, String staffId,
+                                                              String senderNick, FileRef file, String robotCode,
+                                                              Long createAt, boolean storeParsed) {
+        OrderFileIngestService.IngestResult first = orderFileIngestService.ingest(
+                conversationId, msgId, staffId, senderNick, file.downloadCode(), file.fileName(),
+                robotCode, createAt, storeParsed);
+        if (usableIngest(first) || !StringUtils.hasText(file.altCode())) {
+            return first;
+        }
+        OrderFileIngestService.IngestResult second = orderFileIngestService.ingest(
+                conversationId, msgId + "-alt", staffId, senderNick, file.altCode(), file.fileName(),
+                robotCode, createAt, storeParsed);
+        return usableIngest(second) ? second : first;
+    }
+
+    private static boolean usableIngest(OrderFileIngestService.IngestResult ingested) {
+        if (ingested == null) {
+            return false;
+        }
+        if (ingested.blocks() > 0 || StringUtils.hasText(ingested.rawText())) {
+            return true;
+        }
+        return ingested.texts() != null && ingested.texts().stream().anyMatch(StringUtils::hasText);
+    }
+
+    /**
+     * 下单群 @ 小灵通 时，图片识别出的正文和文字订单走同一条收录。
+     * @return 已经拿到可收录的正文
+     */
+    private boolean collectOrderGroupPictures(String conversationId, String staffId, String senderNick, String msgId,
+                                              Long createAt, java.util.List<String> parsed,
+                                              java.util.List<String> raws, boolean writeMessageLog) {
+        String body = recognizedOrderBody(parsed, raws);
+        if (!StringUtils.hasText(conversationId) || !StringUtils.hasText(body)) {
+            return false;
+        }
+        String id = StringUtils.hasText(msgId) ? msgId.trim() + "-img" : "img-" + System.currentTimeMillis();
+        orderGroupMessageStore.remember(conversationId, id, staffId, senderNick, "user", body, createAt);
+        int collected = orderGroupMentionCollector.collectMentionedText(
+                conversationId, staffId, body, id, writeMessageLog);
+        log.info("collect group picture order cid={} chars={} collected={}", conversationId, body.length(), collected);
+        return collected >= 0;
     }
 
     private static void rememberShipRaw(java.util.List<String> pieces, OrderFileIngestService.IngestResult ingested) {
@@ -962,7 +1049,7 @@ public class RobotIngressService {
     }
 
     private static boolean isMentioned(ChatbotMessage message, String text) {
-        Object inAt = readObject(message, "getIsInAtList", "isInAtList");
+        Object inAt = readObject(message, "getIsInAtList", "isInAtList", "getInAtList", "inAtList");
         if (Boolean.TRUE.equals(inAt)) {
             return true;
         }
@@ -973,47 +1060,122 @@ public class RobotIngressService {
         return true;
     }
 
-    private record FileRef(String downloadCode, String fileName) {
+    private record FileRef(String downloadCode, String altCode, String fileName) {
     }
 
-    /** 截图 / 图片消息，以及富文本里的图片。 */
-    private static java.util.List<FileRef> extractPictures(ChatbotMessage message) {
+    /** 截图 / 图片消息，以及富文本里的图片。同一条里的文字 @ 和图片都要留下。 */
+    static java.util.List<FileRef> extractPictures(ChatbotMessage message) {
         java.util.List<FileRef> out = new java.util.ArrayList<>();
         if (message == null) {
             return out;
         }
         String type = message.getMsgtype() == null ? "" : message.getMsgtype().trim();
-        com.dingtalk.open.app.api.models.bot.MessageContent content = message.getContent();
-        if (content == null) {
-            content = message.getText();
-        }
-        if (content == null) {
-            return out;
-        }
-        if ("picture".equalsIgnoreCase(type) || "image".equalsIgnoreCase(type)) {
-            String code = StringUtils.hasText(content.getDownloadCode())
-                    ? content.getDownloadCode() : content.getPictureDownloadCode();
-            if (StringUtils.hasText(code)) {
-                out.add(new FileRef(code.trim(), "screenshot.png"));
-            }
-        }
-        if (content.getRichText() != null) {
-            int i = 0;
-            for (com.dingtalk.open.app.api.models.bot.MessageContent part : content.getRichText()) {
-                if (part == null) {
-                    continue;
-                }
-                String code = StringUtils.hasText(part.getDownloadCode())
-                        ? part.getDownloadCode() : part.getPictureDownloadCode();
-                String partType = part.getType() == null ? "" : part.getType();
-                if (StringUtils.hasText(code) && (partType.toLowerCase().contains("picture")
-                        || partType.toLowerCase().contains("image")
-                        || !StringUtils.hasText(part.getText()))) {
-                    out.add(new FileRef(code.trim(), "screenshot-" + (i++) + ".png"));
-                }
-            }
+        collectPictureContent(out, message.getContent(), type);
+        if (message.getText() != null && message.getText() != message.getContent()) {
+            collectPictureContent(out, message.getText(), type);
         }
         return out;
+    }
+
+    static java.util.List<String> pictureDownloadCodes(ChatbotMessage message) {
+        java.util.List<String> codes = new java.util.ArrayList<>();
+        for (FileRef ref : extractPictures(message)) {
+            codes.add(ref.downloadCode());
+            if (StringUtils.hasText(ref.altCode())) {
+                codes.add(ref.altCode());
+            }
+        }
+        return codes;
+    }
+
+    private static void collectPictureContent(java.util.List<FileRef> out,
+                                              com.dingtalk.open.app.api.models.bot.MessageContent content,
+                                              String type) {
+        if (content == null) {
+            return;
+        }
+        if ("picture".equalsIgnoreCase(type) || "image".equalsIgnoreCase(type)
+                || StringUtils.hasText(content.getPictureDownloadCode())) {
+            addPicture(out, content, "screenshot.png");
+        }
+        if (content.getRichText() == null) {
+            return;
+        }
+        int i = 0;
+        for (com.dingtalk.open.app.api.models.bot.MessageContent part : content.getRichText()) {
+            if (part == null) {
+                continue;
+            }
+            String partType = part.getType() == null ? "" : part.getType();
+            boolean picture = partType.toLowerCase().contains("picture")
+                    || partType.toLowerCase().contains("image")
+                    || StringUtils.hasText(part.getPictureDownloadCode());
+            if (!picture && !StringUtils.hasText(part.getFileName()) && !StringUtils.hasText(part.getText())) {
+                picture = StringUtils.hasText(part.getDownloadCode());
+            }
+            if (picture) {
+                addPicture(out, part, "screenshot-" + (i++) + ".png");
+            }
+        }
+    }
+
+    private static void addPicture(java.util.List<FileRef> out,
+                                   com.dingtalk.open.app.api.models.bot.MessageContent part,
+                                   String fileName) {
+        String primary = StringUtils.hasText(part.getDownloadCode())
+                ? part.getDownloadCode().trim() : "";
+        String alt = StringUtils.hasText(part.getPictureDownloadCode())
+                ? part.getPictureDownloadCode().trim() : "";
+        if (!StringUtils.hasText(primary)) {
+            primary = alt;
+            alt = "";
+        }
+        if (primary.equals(alt)) {
+            alt = "";
+        }
+        if (!StringUtils.hasText(primary)) {
+            return;
+        }
+        for (FileRef existing : out) {
+            if (primary.equals(existing.downloadCode()) || primary.equals(existing.altCode())) {
+                return;
+            }
+        }
+        out.add(new FileRef(primary, alt, fileName));
+    }
+
+    /** 识别结果优先用已经拆开的订单块；没有块时用图片原文，去掉文件名行。 */
+    static String recognizedOrderBody(java.util.List<String> parsed, java.util.List<String> raws) {
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        appendRecognized(parts, parsed);
+        if (parts.isEmpty()) {
+            appendRecognized(parts, raws);
+        }
+        return String.join("\n\n", parts).trim();
+    }
+
+    private static void appendRecognized(java.util.List<String> parts, java.util.List<String> texts) {
+        if (texts == null) {
+            return;
+        }
+        for (String text : texts) {
+            String body = stripFileNameLine(text);
+            if (StringUtils.hasText(body) && !parts.contains(body)) {
+                parts.add(body);
+            }
+        }
+    }
+
+    private static String stripFileNameLine(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        String body = text.trim();
+        if (body.startsWith("文件名：")) {
+            int nl = body.indexOf('\n');
+            body = nl >= 0 ? body.substring(nl + 1).trim() : "";
+        }
+        return body;
     }
 
     /** 文件消息，以及内容里带 downloadCode 的附件。 */
@@ -1046,7 +1208,7 @@ public class RobotIngressService {
             return null;
         }
         String name = content.getFileName();
-        return new FileRef(downloadCode.trim(), name == null ? "" : name.trim());
+        return new FileRef(downloadCode.trim(), "", name == null ? "" : name.trim());
     }
 
     private static String extractText(ChatbotMessage message) {

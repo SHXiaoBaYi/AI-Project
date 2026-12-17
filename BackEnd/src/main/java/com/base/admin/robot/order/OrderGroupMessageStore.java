@@ -63,14 +63,26 @@ public class OrderGroupMessageStore {
         }
     }
 
+    public record TimedContent(String content, LocalDateTime collectedAt) {
+    }
+
     /** 指定时间段内已记录的消息正文，含起点、不含终点。 */
     public List<String> listRangeContents(String openConversationId, LocalDateTime start, LocalDateTime endExclusive) {
         List<String> out = new ArrayList<>();
+        for (TimedContent item : listRangeTimed(openConversationId, start, endExclusive)) {
+            out.add(item.content());
+        }
+        return out;
+    }
+
+    /** 与 {@link #listRangeContents} 相同的消息，并带上入库时间。 */
+    public List<TimedContent> listRangeTimed(String openConversationId, LocalDateTime start, LocalDateTime endExclusive) {
+        List<TimedContent> out = new ArrayList<>();
         if (!StringUtils.hasText(openConversationId) || start == null || endExclusive == null) {
             return out;
         }
         List<Map<String, Object>> rows = jdbc.queryForList("""
-                SELECT sender_nick, sender_type, content
+                SELECT sender_nick, sender_type, content, create_time
                   FROM robot_order_group_msg
                  WHERE open_conversation_id = ? AND is_active = 1
                    AND create_time >= ? AND create_time < ?
@@ -89,7 +101,10 @@ public class OrderGroupMessageStore {
                     || nick.contains("小灵通") || nick.contains("机器人") || nickLower.contains("webhook")) {
                 continue;
             }
-            out.add(content);
+            Object rawTime = row.get("create_time");
+            LocalDateTime collectedAt = rawTime instanceof Timestamp ts ? ts.toLocalDateTime()
+                    : rawTime instanceof LocalDateTime time ? time : null;
+            out.add(new TimedContent(content, collectedAt));
         }
         return out;
     }

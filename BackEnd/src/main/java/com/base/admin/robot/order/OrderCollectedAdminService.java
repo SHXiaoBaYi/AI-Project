@@ -1,6 +1,7 @@
 package com.base.admin.robot.order;
 
 import com.base.admin.common.PageResult;
+import com.base.admin.service.AiChatService;
 import com.base.admin.domain.dto.RobotOrderCollectedUpdateDTO;
 import com.base.admin.domain.vo.RobotOrderCollectGroupVO;
 import com.base.admin.domain.vo.RobotOrderCollectedPurgeVO;
@@ -31,6 +32,7 @@ public class OrderCollectedAdminService {
 
     private final JdbcTemplate jdbc;
     private final OrderGroupMentionCollector groupMentionCollector;
+    private final AiChatService aiChatService;
 
     public PageResult<RobotOrderCollectedVO> page(String agentCode, String keyword, int pageNum, int pageSize) {
         int size = Math.min(Math.max(pageSize, 1), 100);
@@ -139,15 +141,41 @@ public class OrderCollectedAdminService {
                 cid, staffId == null ? "" : staffId, text, "manual-" + System.currentTimeMillis(), true);
         String groupName = StringUtils.hasText(title) ? title.trim() : cid;
         RobotOrderManualCollectVO vo = new RobotOrderManualCollectVO();
-        vo.setLineCount(lines);
-        if (change) {
+        vo.setLineCount(Math.max(lines, 0));
+        if (lines < 0) {
+            vo.setMessage("DeepSeek 没有识别出订单，没有收录到「" + groupName + "」。");
+        } else if (change) {
             vo.setMessage("已按群内 @ 把改单写入「" + groupName + "」。报单、审单、下载ERP会按修改后的订单生成。");
         } else if (lines > 0) {
-            vo.setMessage("已收录到「" + groupName + "」，解析出 " + lines + " 条订单。下一次报单、审单、下载ERP会带上。");
+            vo.setMessage("已用 DeepSeek 解析后收录到「" + groupName + "」，共 " + lines + " 条订单。下一次报单、审单、下载ERP会带上。");
         } else {
-            vo.setMessage("原文已按群内 @ 写入「" + groupName + "」，但当前规则没有解析出订单行，请核对原文。");
+            vo.setMessage("已写入「" + groupName + "」，但没有解析出订单行，请核对原文。");
         }
         return vo;
+    }
+
+    /** 后台上传的订单图片，先按发货单截图转成文字，再走和文字补录相同的收录。 */
+    public RobotOrderManualCollectVO manualCollectImage(String openConversationId, byte[] image, String mime,
+                                                         String extra, String staffId) {
+        if (image == null || image.length < 32) {
+            throw new BusinessException("请上传订单图片。");
+        }
+        if (image.length > 8_000_000) {
+            throw new BusinessException("图片太大，请换一张 8MB 以内的截图。");
+        }
+        String text;
+        try {
+            text = aiChatService.transcribeOrderImage(image, StringUtils.hasText(mime) ? mime : "image/jpeg");
+        } catch (Exception ex) {
+            throw new BusinessException("图片没有识别出订单内容。");
+        }
+        if (!StringUtils.hasText(text)) {
+            throw new BusinessException("图片没有识别出订单内容。");
+        }
+        if (StringUtils.hasText(extra)) {
+            text = text.trim() + "\n" + extra.trim();
+        }
+        return manualCollect(openConversationId, text, staffId);
     }
 
     @Transactional

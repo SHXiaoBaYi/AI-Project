@@ -448,6 +448,79 @@ public class OrderImportConfigService {
         }
     }
 
+    /**
+     * 下载 ERP 选群：群名要命中某条启用导单规则的关键字，并且已经有订单正文。
+     * 没有写关键字的规则不参与匹配。一条规则都没写关键字时，仍按群名含「下单」列出。
+     */
+    public List<Map<String, Object>> listRuleMatchedGroupsWithMessages() {
+        List<String> keywords = new ArrayList<>();
+        try {
+            for (RobotOrderImportRuleVO rule : listRules()) {
+                if (rule.getEnabled() == null || rule.getEnabled() != 1
+                        || !StringUtils.hasText(rule.getGroupTitleKeyword())) {
+                    continue;
+                }
+                keywords.add(rule.getGroupTitleKeyword().trim());
+            }
+        } catch (Exception ex) {
+            log.warn("list rule keywords failed: {}", ex.getMessage());
+            return listMatchedGroupsWithMessages("下单");
+        }
+        if (keywords.isEmpty()) {
+            return listMatchedGroupsWithMessages("下单");
+        }
+        List<Map<String, Object>> matched = new ArrayList<>();
+        for (Map<String, Object> group : listGroupsWithMessages()) {
+            Object title = group.get("title");
+            if (matchesImportRule(title == null ? "" : String.valueOf(title), keywords)) {
+                matched.add(group);
+            }
+        }
+        return matched;
+    }
+
+    static boolean matchesImportRule(String title, List<String> keywords) {
+        if (!StringUtils.hasText(title) || keywords == null) {
+            return false;
+        }
+        for (String keyword : keywords) {
+            if (StringUtils.hasText(keyword) && title.contains(keyword.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<Map<String, Object>> listGroupsWithMessages() {
+        try {
+            return jdbc.queryForList("""
+                    SELECT p.open_conversation_id, p.title
+                      FROM robot_group_profile p
+                     WHERE p.is_active = 1 AND p.enabled = 1
+                       AND (
+                            EXISTS (
+                                SELECT 1 FROM robot_order_inbox i
+                                 WHERE i.open_conversation_id = p.open_conversation_id
+                                   AND i.is_active = 1
+                                   AND i.content IS NOT NULL
+                                   AND CHAR_LENGTH(TRIM(i.content)) > 0
+                            )
+                            OR EXISTS (
+                                SELECT 1 FROM robot_order_group_msg m
+                                 WHERE m.open_conversation_id = p.open_conversation_id
+                                   AND m.is_active = 1
+                                   AND m.content IS NOT NULL
+                                   AND CHAR_LENGTH(TRIM(m.content)) > 0
+                            )
+                       )
+                     ORDER BY p.update_time DESC, p.id DESC
+                    """);
+        } catch (Exception ex) {
+            log.warn("list groups with messages failed: {}", ex.getMessage());
+            return new ArrayList<>();
+        }
+    }
+
     /** 群名匹配，且 inbox 或群消息里已经有订单正文。 */
     public List<Map<String, Object>> listMatchedGroupsWithMessages(String keyword) {
         String kw = normalizeKeyword(keyword);

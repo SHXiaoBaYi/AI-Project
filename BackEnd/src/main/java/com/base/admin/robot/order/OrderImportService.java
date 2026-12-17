@@ -261,11 +261,16 @@ public class OrderImportService {
 
     /** 窗口内多条订单合并：不同收件人都保留，同一收件人以后来的完整订单或修改为准。 */
     GeneratedFiles generateFromWindow(List<String> texts) throws Exception {
-        return generateFromWindow(texts, "");
+        return generateFromWindow(texts, null, "");
     }
 
     GeneratedFiles generateFromWindow(List<String> texts, String periodCode) throws Exception {
-        OrderBatch merged = OrderWindowMerger.merge(texts, this::parseOnePreferAi);
+        return generateFromWindow(texts, null, periodCode);
+    }
+
+    GeneratedFiles generateFromWindow(List<String> texts, List<java.time.LocalDateTime> collectedAt, String periodCode)
+            throws Exception {
+        OrderBatch merged = OrderWindowMerger.merge(texts, collectedAt, this::parseOnePreferAi);
         return finish(merged, periodCode);
     }
 
@@ -298,7 +303,7 @@ public class OrderImportService {
         if (current.range() != null) {
             GeneratedFiles files = shipOnly
                     ? generateShipFromTexts(current.texts())
-                    : generateFromWindow(current.texts(), current.range().code());
+                    : generateFromWindow(current.texts(), current.collectedAt(), current.range().code());
             if (!files.batch().getLines().isEmpty()) {
                 return new PeriodGeneration(attachFileNote(files, current.fileNote()), current.range(), true);
             }
@@ -308,7 +313,7 @@ public class OrderImportService {
         String previousCode = previous.range() == null ? "" : previous.range().code();
         GeneratedFiles files = shipOnly
                 ? generateShipFromTexts(previous.texts())
-                : generateFromWindow(previous.texts(), previousCode);
+                : generateFromWindow(previous.texts(), previous.collectedAt(), previousCode);
         if (files.batch().getLines().isEmpty()) {
             files = new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
                     files.hasBoutique(), files.hasCold(),
@@ -379,7 +384,7 @@ public class OrderImportService {
     public GeneratedFiles generateForGroupWindow(String openConversationId) throws Exception {
         OrderInboxService.PeriodLoad loaded = orderInboxService.loadPreviousPeriodTexts(openConversationId);
         String periodCode = loaded.range() == null ? "" : loaded.range().code();
-        GeneratedFiles files = generateFromWindow(loaded.texts(), periodCode);
+        GeneratedFiles files = generateFromWindow(loaded.texts(), loaded.collectedAt(), periodCode);
         if (files.batch().getLines().isEmpty()) {
             String note = "上个时间段（" + loaded.range().label() + "）内没有已记录的订单。";
             return new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
@@ -392,37 +397,54 @@ public class OrderImportService {
     public GeneratedFiles generateForGroupDay(String openConversationId, java.time.LocalDate businessDay)
             throws Exception {
         OrderInboxService.DayLoad loaded = orderInboxService.loadDayTexts(openConversationId, businessDay);
-        return generateFromWindow(loaded.texts());
+        return generateFromWindow(loaded.texts(), loaded.collectedAt(), "");
     }
 
     /**
-     * 单段文本：规则解析优先；行空或字段残缺时走 AI。
+     * 单段文本：先 DeepSeek 识别。模型没有订单行时，再按标签规则拆。
+     * 订单模型漏掉地址时，调用补地址模型补全，不把原文地址行写进订单。
      */
     OrderBatch parseOne(String text) {
-        OrderBatch rule = textParser.looksLikeOrderText(text) ? textParser.parse(text) : new OrderBatch();
-        boolean needAi = rule.getLines().isEmpty()
-                || rule.getLines().stream().anyMatch(l ->
-                !StringUtils.hasText(l.getProductName()) || !StringUtils.hasText(l.getRawAddress()));
-        if (needAi && textAiAssist != null && textAiAssist.available()) {
-            Optional<OrderBatch> ai = textAiAssist.parse(text);
-            if (ai.isPresent() && !ai.get().getLines().isEmpty()) {
-                copyRemarks(rule, ai.get());
-                return ai.get();
-            }
-        }
-        return rule;
-    }
-
-    /** 群拉：AI 优先，失败回退规则。 */
-    OrderBatch parseOnePreferAi(String text) {
         if (textAiAssist != null && textAiAssist.available()) {
             Optional<OrderBatch> ai = textAiAssist.parse(text);
             if (ai.isPresent() && !ai.get().getLines().isEmpty()) {
-                copyRemarks(parseOne(text), ai.get());
-                return ai.get();
+                OrderBatch parsed = ai.get();
+                if (textParser != null && textParser.looksLikeOrderText(text)) {
+                    OrderBatch rules = textParser.parse(text);
+                    copyRemarks(rules, parsed);
+                    copyBlankMember(rules, parsed);
+                }
+                if (addressEngine != null) {
+                    addressEngine.fillDroppedByModel(parsed, text);
+                }
+                return parsed;
             }
         }
+        if (textParser != null && textParser.looksLikeOrderText(text)) {
+            return textParser.parse(text);
+        }
+        return new OrderBatch();
+    }
+
+    /** 群拉与按时段出 ERP 同一条路径：订单模型拆字段，漏掉的地址交给补地址模型。 */
+    OrderBatch parseOnePreferAi(String text) {
         return parseOne(text);
+    }
+
+    /** 订单模型没写出会员时，沿用规则已经认出的新办会员、积分到。 */
+    static void copyBlankMember(OrderBatch from, OrderBatch to) {
+        if (from == null || to == null) {
+            return;
+        }
+        if (!StringUtils.hasText(to.getMemberName()) && StringUtils.hasText(from.getMemberName())) {
+            to.setMemberName(from.getMemberName().trim());
+        }
+        if (!StringUtils.hasText(to.getMemberMobile()) && StringUtils.hasText(from.getMemberMobile())) {
+            to.setMemberMobile(from.getMemberMobile().trim());
+        }
+        if (!StringUtils.hasText(to.getSalesperson()) && StringUtils.hasText(from.getSalesperson())) {
+            to.setSalesperson(from.getSalesperson().trim());
+        }
     }
 
     private static void copyRemarks(OrderBatch from, OrderBatch to) {

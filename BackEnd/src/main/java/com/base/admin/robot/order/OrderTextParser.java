@@ -29,6 +29,12 @@ public class OrderTextParser {
             "款已付\\s*[:：]?\\s*(.+)");
     private static final Pattern MEMBER = Pattern.compile(
             "积分到\\s*[:：]?\\s*(.+)");
+    /** 「积分：韩新刚15578870101」和「积分到」是同一件事。 */
+    private static final Pattern MEMBER_SHORT = Pattern.compile(
+            "^积分\\s*[:：]\\s*(.+)");
+    /** 「新办会员：韦女士15309911525」和「新办会员何文13923476640」都是会员。 */
+    private static final Pattern NEW_MEMBER = Pattern.compile(
+            "^新办会员\\s*[:：]?\\s*(.+)$");
     /** 「扣款25001368」「款扣肉票22175447」都是会员号，不是商品，也不是付款说明。 */
     private static final Pattern MEMBER_NO = Pattern.compile(
             "^(?:扣款(?:会员号|会员)?|款扣肉票)\\s*[:：]?\\s*(\\d{4,})\\s*[；;。.]?\\s*(.*)$");
@@ -36,6 +42,22 @@ public class OrderTextParser {
             "^(?:营业员|销售员)\\s*[:：]?\\s*(.+)$|^销售\\s*[:：]\\s*(.+)$");
     private static final Pattern REMARK = Pattern.compile(
             "^备注\\s*[:：]\\s*(.+)$");
+
+    private static void applyMember(OrderBatch batch, String memberText) {
+        String text = memberText == null ? "" : memberText.replaceFirst("^[\\s:：]+", "").trim();
+        if (!StringUtils.hasText(text)) {
+            return;
+        }
+        String[] nm = OrderAddressEngine.splitNameMobile(text);
+        if (StringUtils.hasText(nm[0])) {
+            batch.setMemberName(nm[0]);
+        }
+        if (StringUtils.hasText(nm[1])) {
+            batch.setMemberMobile(nm[1]);
+        } else {
+            batch.setMemberMobile(text);
+        }
+    }
 
     public boolean looksLikeOrderText(String text) {
         if (!StringUtils.hasText(text)) {
@@ -70,7 +92,13 @@ public class OrderTextParser {
                 flush(drafts, draft);
                 draft = null;
                 inProducts = false;
-                batch.setPayTime(pay.group(1).trim());
+                String rest = pay.group(1).trim();
+                int newMemberAt = rest.indexOf("新办会员");
+                if (newMemberAt >= 0) {
+                    applyMember(batch, rest.substring(newMemberAt + "新办会员".length()));
+                    rest = rest.substring(0, newMemberAt).trim();
+                }
+                batch.setPayTime(rest);
                 continue;
             }
             Matcher memberNo = MEMBER_NO.matcher(line);
@@ -84,19 +112,17 @@ public class OrderTextParser {
                 continue;
             }
             Matcher member = MEMBER.matcher(line);
-            if (member.find()) {
+            boolean memberHit = member.find();
+            Matcher memberShort = MEMBER_SHORT.matcher(line);
+            boolean shortHit = !memberHit && memberShort.matches();
+            Matcher newMember = NEW_MEMBER.matcher(line);
+            if (memberHit || shortHit || newMember.matches()) {
                 flush(drafts, draft);
                 draft = null;
                 inProducts = false;
-                String[] nm = OrderAddressEngine.splitNameMobile(member.group(1).trim());
-                if (StringUtils.hasText(nm[0])) {
-                    batch.setMemberName(nm[0]);
-                }
-                if (StringUtils.hasText(nm[1])) {
-                    batch.setMemberMobile(nm[1]);
-                } else {
-                    batch.setMemberMobile(member.group(1).trim());
-                }
+                String memberText = memberHit ? member.group(1).trim()
+                        : shortHit ? memberShort.group(1).trim() : newMember.group(1).trim();
+                applyMember(batch, memberText);
                 continue;
             }
             Matcher sales = SALES.matcher(line);
@@ -160,7 +186,8 @@ public class OrderTextParser {
             if (draft != null && (inProducts || QTY.matcher(line).matches())) {
                 Matcher q = QTY.matcher(line);
                 if (q.matches()) {
-                    draft.products.add(new ProductDraft(q.group(1).trim(), new BigDecimal(q.group(2)), true));
+                    String product = q.group(1).trim().replaceFirst("^(?:产品|商品|品名|商品名称)\\s*[:：]\\s*", "");
+                    draft.products.add(new ProductDraft(product, new BigDecimal(q.group(2)), true));
                     inProducts = true;
                 } else if (inProducts && !line.contains("：") && !line.contains(":")) {
                     draft.products.add(new ProductDraft(line, BigDecimal.ONE, false));
