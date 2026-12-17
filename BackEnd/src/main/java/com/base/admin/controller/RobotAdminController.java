@@ -5,13 +5,16 @@ import com.base.admin.annotation.RequiresPermission;
 import com.base.admin.common.PageResult;
 import com.base.admin.common.Result;
 import com.base.admin.domain.dto.RobotOrderDebaoLookupDTO;
+import com.base.admin.domain.dto.RobotOrderManualCollectDTO;
 import com.base.admin.domain.dto.RobotOrderImportHintDTO;
 import com.base.admin.domain.dto.RobotOrderImportRuleDTO;
 import com.base.admin.domain.dto.RobotOrderTradePeriodDTO;
 import com.base.admin.domain.vo.RobotOrderImportRuleVO;
 import com.base.admin.domain.vo.RobotOrderImportSettingsVO;
 import com.base.admin.domain.vo.RobotOrderDebaoLookupVO;
+import com.base.admin.domain.vo.RobotOrderCollectGroupVO;
 import com.base.admin.domain.vo.RobotOrderCollectedPurgeVO;
+import com.base.admin.domain.vo.RobotOrderManualCollectVO;
 import com.base.admin.domain.vo.RobotOrderCollectedVO;
 import com.base.admin.domain.vo.RobotOrderTesterPurgeVO;
 import com.base.admin.robot.LinkMonitorService;
@@ -341,6 +344,23 @@ public class RobotAdminController {
         private Integer timeoutMs;
         @Schema(description = "状态")
         private String status;
+    }
+
+    @Operation(summary = "可补录的群")
+    @GetMapping("/order-collected/groups")
+    @RequiresPermission("robot:collect:list")
+    public Result<List<RobotOrderCollectGroupVO>> orderCollectedGroups() {
+        return Result.ok(orderCollectedAdminService.groups());
+    }
+
+    @Operation(summary = "手动把漏掉的订单原文按群内 @ 收录到指定群")
+    @PostMapping("/order-collected/manual")
+    @RequiresPermission("robot:collect:add")
+    @Log(title = "手动收录订单", businessType = 1)
+    public Result<RobotOrderManualCollectVO> manualCollect(@Valid @RequestBody RobotOrderManualCollectDTO dto) {
+        String staffId = SecurityUtils.getCurrentUserId() == null ? "" : String.valueOf(SecurityUtils.getCurrentUserId());
+        return Result.ok(orderCollectedAdminService.manualCollect(
+                dto.getOpenConversationId(), dto.getContent(), staffId));
     }
 
     @Operation(summary = "三个机器人收集到的订单")

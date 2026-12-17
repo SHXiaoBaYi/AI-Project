@@ -322,7 +322,10 @@ class OrderShipDraftTest {
         assertTrue(reply.contains("草膘牛精选 1件"), reply);
         assertTrue(reply.contains("新疆胡杨鸽 1件"), reply);
         assertTrue(reply.contains("一起到货"), reply);
-        assertTrue(reply.contains("款扣肉票：23100127"), reply);
+        assertEquals("23100127", done.draft().getBatch().getMemberMobile());
+        assertTrue(reply.contains("积分到：23100127"), reply);
+        assertTrue(reply.contains("差价已补13:07"), reply);
+        assertFalse(reply.contains("款扣肉票"), reply);
         assertTrue(reply.contains("营业员：颖儿"), reply);
         assertTrue(reply.contains("可直接复制以上内容到下单群。并@小灵通"), reply);
         assertFalse(reply.contains("该笔订单缺少"), reply);

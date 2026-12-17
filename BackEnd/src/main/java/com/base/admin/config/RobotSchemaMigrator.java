@@ -825,7 +825,7 @@ public class RobotSchemaMigrator implements ApplicationRunner {
 
     private void ensureMenus() {
         SysMenuSeedSupport.assertIdsInRange(SysMenuIdRanges.Owner.ROBOT,
-                250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 290, 291, 292, 293, 294, 295);
+                250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 290, 291, 292, 293, 294, 295, 350);
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 250, "机器人", 0, 45, "/robot", "", "M",
                 "", "RobotOutlined", "多意图机器人后台");
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 251, "意图管理", 250, 1, "intent",
@@ -862,10 +862,12 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 "发货单、小灵通、ERP订单助手收集到的订单");
         SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 295, "删除空收集", 294, 1, "", "", "F",
                 "robot:collect:purge", "#", "删除没有收件人、商品和地址的收集记录");
+        SysMenuSeedSupport.upsert(jdbc, SysMenuIdRanges.Owner.ROBOT, 350, "手动收录", 294, 2, "", "", "F",
+                "robot:collect:add", "#", "把漏掉的订单原文按群内 @ 收录到指定群");
         jdbc.update("""
                 INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
                 SELECT 1, menu_id, 1 FROM sys_menu
-                WHERE menu_id BETWEEN 250 AND 260 OR menu_id IN (290, 291, 292, 293, 294, 295)
+                WHERE menu_id BETWEEN 250 AND 260 OR menu_id IN (290, 291, 292, 293, 294, 295, 350)
                 """);
         jdbc.update("""
                 INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
@@ -885,6 +887,11 @@ public class RobotSchemaMigrator implements ApplicationRunner {
         jdbc.update("""
                 INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
                 SELECT role_id, 295, 1 FROM sys_role_menu
+                WHERE menu_id = 294 AND is_active = 1
+                """);
+        jdbc.update("""
+                INSERT IGNORE INTO sys_role_menu (role_id, menu_id, is_active)
+                SELECT role_id, 350, 1 FROM sys_role_menu
                 WHERE menu_id = 294 AND is_active = 1
                 """);
     }

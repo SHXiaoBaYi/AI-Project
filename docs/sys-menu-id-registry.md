@@ -15,10 +15,10 @@
 | 140–149、280–289 | 系统扩展（AI / 钉钉 / 日程规则 / 乐享） | `AiSchemaMigrator` / `DingTalkSchemaMigrator` / `LexiangSchemaMigrator` |
 | 160–169 | 数据看板 | `db/v13_board_menu.sql` 等 |
 | **200–249、261–279** | **招聘 HR** | `HrSchemaMigrator` |
-| **250–260、290–295** | **机器人** | `RobotSchemaMigrator` |
+| **250–260、290–295、350** | **机器人** | `RobotSchemaMigrator` |
 | 296–299 | **预留（未分配）** | 新大模块优先用此段 |
 | 300–309、320–349 | 收银培训 | `TrainSchemaMigrator` |
-| 350–354、370+ | 预留 | 新模块 |
+| 351–354、370+ | 预留 | 新模块 |
 
 ## GEO 自动监测（355–369）
 
@@ -82,8 +82,9 @@
 | **293** | **按订单号查企得宝订单** | 按钮 `robot:order-config:probe`，与 ERP 订单助手同一条查单链路 |
 | **294** | **收集信息** | `robot/order-collected/index`，`robot:collect:list`，发货单、小灵通、ERP 订单助手 |
 | **295** | **删除空收集** | 按钮 `robot:collect:purge`，删除没有收件人、商品和地址的记录 |
+| **350** | **手动收录** | 按钮 `robot:collect:add`，父=294。把漏掉的订单原文按群内 @ 写入指定群 |
 
-机器人号段目前到 **295**。下一张菜单要先把 `SysMenuIdRanges` 的机器人上界扩出去再登记，不要直接占用 296–299 预留段。
+机器人下一张菜单不要占用 **296–299**。350 已用于手动收录，351–354 仍预留。
 
 ## 新增菜单检查清单
 

@@ -5,6 +5,7 @@ import com.base.admin.robot.order.OrderErpAssistRobotHandler;
 import com.base.admin.robot.order.OrderErpImportRobotHandler;
 import com.base.admin.robot.order.OrderErpRobotService;
 import com.base.admin.robot.order.OrderFileIngestService;
+import com.base.admin.robot.order.OrderGroupMentionCollector;
 import com.base.admin.robot.order.OrderGroupMessageStore;
 import com.base.admin.robot.order.OrderImportRobotHandler;
 import com.base.admin.robot.order.OrderImportService;
@@ -53,6 +54,7 @@ public class RobotIngressService {
     private final OrderShipRobotService orderShipRobotService;
     private final OrderRobotAgentService orderRobotAgentService;
     private final OrderStructuredStoreService orderStructuredStoreService;
+    private final OrderGroupMentionCollector orderGroupMentionCollector;
     private final OrderUnmentionedCatchService orderUnmentionedCatchService;
     private final JdbcTemplate jdbc;
     private final ObjectProvider<DingTalkRobotAssistantService> dingTalkRobotAssistantService;
@@ -438,15 +440,8 @@ public class RobotIngressService {
             }
             boolean change = OrderWindowMerger.isCorrectionMessage(text)
                     || OrderWindowMerger.looksLikeCorrection(text);
-            if (!OrderImportRobotHandler.isTriggerOnly(text) && !OrderAddonIntent.isDoneCommand(text)) {
-                orderInboxService.collect(conversationId, staffId, text);
-            }
-            if (change) {
-                orderInboxService.tryCorrect(conversationId, staffId, text);
-            }
-            orderStructuredStoreService.saveRawAndLines("COLLECT",
-                    change ? "group_change" : "group_text", conversationType,
-                    conversationId, staffId, message.getMsgId(), "TEXT", "", text, true);
+            orderGroupMentionCollector.collectMentionedText(
+                    conversationId, staffId, text, message.getMsgId(), false);
             log.info("collect silent group order cid={} orderGroup={} change={}", conversationId, orderGroup, change);
             return;
         }

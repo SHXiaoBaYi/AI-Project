@@ -1456,7 +1456,7 @@ public class OrderShipDraftService {
         if (!StringUtils.hasText(raw)) {
             return false;
         }
-        return raw.contains("积分") || raw.contains("会员");
+        return raw.contains("积分") || raw.contains("会员") || raw.contains("扣款") || raw.contains("款扣肉票");
     }
 
     static boolean phoneOk(String value) {

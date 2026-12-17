@@ -139,7 +139,25 @@ class OrderImportP0Test {
         assertEquals("蒋同焕", batch.getLines().get(0).getReceiverName());
         assertEquals("18851113499", batch.getLines().get(0).getReceiverMobile());
         assertTrue(batch.getLines().get(0).getRawAddress().contains("双拜巷101号"));
+        assertEquals(1, batch.getLines().size());
         assertEquals("乳羔羊全羊", batch.getLines().get(0).getProductName());
+        assertEquals("25001368", batch.getMemberMobile());
+        assertTrue(batch.getLines().stream().noneMatch(line -> line.getProductName() != null
+                && line.getProductName().contains("扣款")));
+
+        String meatTicket = """
+                发货人：小巴依4000005181
+                收货人：蒋同焕18851113499
+                地址：江苏省南京市玄武区孝陵卫双拜巷101号3幢103室；
+                乳羔羊全羊1件
+                款扣肉票22175447
+                """;
+        OrderBatch meat = parser.parse(meatTicket);
+        assertEquals(1, meat.getLines().size());
+        assertEquals("乳羔羊全羊", meat.getLines().get(0).getProductName());
+        assertEquals("22175447", meat.getMemberMobile());
+        assertTrue(meat.getLines().stream().noneMatch(line -> line.getProductName() != null
+                && line.getProductName().contains("款扣")));
     }
 
     @Test

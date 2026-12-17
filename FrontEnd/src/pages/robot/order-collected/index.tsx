@@ -1,12 +1,15 @@
-import { useRef } from 'react';
-import type { ActionType, ProColumnType } from '@ant-design/pro-components';
+import { useRef, useState } from 'react';
+import { ProFormSelect, ProFormTextArea, type ActionType, type ProColumnType } from '@ant-design/pro-components';
 import { App, Popconfirm, Tag } from 'antd';
 import BaseProTable from '@/components/BaseProTable';
+import BaseModalForm from '@/components/BaseModalForm';
 import ActionButtons from '@/components/Buttons/ActionButtons';
 import PermissionButton from '@/components/Buttons/PermissionButton';
 import {
   deleteRobotOrderCollectedApi,
+  listRobotOrderCollectGroupsApi,
   listRobotOrderCollectedApi,
+  manualCollectRobotOrderApi,
   purgeEmptyRobotOrderCollectedApi,
   type RobotOrderCollected,
 } from '@/api/robot';
@@ -20,6 +23,7 @@ const AGENT_COLOR: Record<string, string> = {
 export default function RobotOrderCollectedPage() {
   const actionRef = useRef<ActionType>(null);
   const { message } = App.useApp();
+  const [manualOpen, setManualOpen] = useState(false);
 
   const columns: ProColumnType<RobotOrderCollected>[] = [
     {
@@ -80,40 +84,88 @@ export default function RobotOrderCollectedPage() {
   ];
 
   return (
-    <BaseProTable<RobotOrderCollected>
-      actionRef={actionRef}
-      rowKey='id'
-      columns={columns}
-      scroll={{ x: 1600 }}
-      headerTitle='三个机器人收集的订单'
-      toolBarRender={() => [
-        <Popconfirm
-          key='purge'
-          title='删除没有收件人、商品和地址的收集记录？'
-          onConfirm={() => {
-            void purgeEmptyRobotOrderCollectedApi().then((res) => {
-              message.success(res.message || '已处理');
-              actionRef.current?.reload();
-            });
-          }}
-        >
+    <>
+      <BaseProTable<RobotOrderCollected>
+        actionRef={actionRef}
+        rowKey='id'
+        columns={columns}
+        scroll={{ x: 1600 }}
+        headerTitle='三个机器人收集的订单'
+        toolBarRender={() => [
           <PermissionButton
-            perm='robot:collect:purge'
-            danger
+            key='manual'
+            perm='robot:collect:add'
+            type='primary'
+            onClick={() => setManualOpen(true)}
           >
-            删除没有内容的收集
-          </PermissionButton>
-        </Popconfirm>,
-      ]}
-      request={async (params) => {
-        const res = await listRobotOrderCollectedApi({
-          pageNum: params.current,
-          pageSize: params.pageSize,
-          agentCode: params.agentCode ? String(params.agentCode) : undefined,
-          keyword: params.keyword ? String(params.keyword) : undefined,
-        });
-        return { data: res.rows || [], success: true, total: res.total || 0 };
-      }}
-    />
+            手动收录
+          </PermissionButton>,
+          <Popconfirm
+            key='purge'
+            title='删除没有收件人、商品和地址的收集记录？'
+            onConfirm={() => {
+              void purgeEmptyRobotOrderCollectedApi().then((res) => {
+                message.success(res.message || '已处理');
+                actionRef.current?.reload();
+              });
+            }}
+          >
+            <PermissionButton
+              perm='robot:collect:purge'
+              danger
+            >
+              删除没有内容的收集
+            </PermissionButton>
+          </Popconfirm>,
+        ]}
+        request={async (params) => {
+          const res = await listRobotOrderCollectedApi({
+            pageNum: params.current,
+            pageSize: params.pageSize,
+            agentCode: params.agentCode ? String(params.agentCode) : undefined,
+            keyword: params.keyword ? String(params.keyword) : undefined,
+          });
+          return { data: res.rows || [], success: true, total: res.total || 0 };
+        }}
+      />
+      <BaseModalForm
+        title='手动收录'
+        open={manualOpen}
+        onOpenChange={setManualOpen}
+        width={640}
+        onFinish={async (values) => {
+          const res = await manualCollectRobotOrderApi({
+            openConversationId: String(values.openConversationId),
+            content: String(values.content),
+          });
+          message.success(res.message || '已收录');
+          actionRef.current?.reload();
+          return true;
+        }}
+      >
+        <p className='mb-3 text-sm text-neutral-500'>
+          把前台没识别到的订单原文贴进来。写入方式和在这个群里 @小灵通
+          发送这段文字一样，按现在的时间记入该群，下一次报单、审单、下载 ERP 会带上。
+        </p>
+        <ProFormSelect
+          name='openConversationId'
+          label='群'
+          rules={[{ required: true, message: '请选择群' }]}
+          request={async () => {
+            const rows = await listRobotOrderCollectGroupsApi();
+            return (rows || []).map((group) => ({
+              label: group.title || group.openConversationId,
+              value: group.openConversationId,
+            }));
+          }}
+        />
+        <ProFormTextArea
+          name='content'
+          label='订单原文'
+          rules={[{ required: true, message: '请粘贴订单原文' }]}
+          fieldProps={{ rows: 12 }}
+        />
+      </BaseModalForm>
+    </>
   );
 }

@@ -308,6 +308,24 @@ export function deleteRobotOrderCollectedApi(id: number) {
   return request.delete(`/robot/order-collected/${id}`);
 }
 
+export type RobotOrderCollectGroup = {
+  openConversationId: string;
+  title?: string;
+};
+
+export type RobotOrderManualCollect = {
+  lineCount?: number;
+  message?: string;
+};
+
+export function listRobotOrderCollectGroupsApi() {
+  return request.get<unknown, RobotOrderCollectGroup[]>('/robot/order-collected/groups');
+}
+
+export function manualCollectRobotOrderApi(data: { openConversationId: string; content: string }) {
+  return request.post<unknown, RobotOrderManualCollect>('/robot/order-collected/manual', data);
+}
+
 export type RobotOrderDebaoLookup = {
   orderNo?: string;
   found?: boolean;

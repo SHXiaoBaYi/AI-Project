@@ -1,8 +1,11 @@
 package com.base.admin.robot.order;
 
 import com.base.admin.common.PageResult;
+import com.base.admin.domain.vo.RobotOrderCollectGroupVO;
 import com.base.admin.domain.vo.RobotOrderCollectedPurgeVO;
 import com.base.admin.domain.vo.RobotOrderCollectedVO;
+import com.base.admin.domain.vo.RobotOrderManualCollectVO;
+import com.base.admin.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -25,6 +28,7 @@ public class OrderCollectedAdminService {
     private static final String AGENTS = "'SHIP','COLLECT','ERP'";
 
     private final JdbcTemplate jdbc;
+    private final OrderGroupMentionCollector groupMentionCollector;
 
     public PageResult<RobotOrderCollectedVO> page(String agentCode, String keyword, int pageNum, int pageSize) {
         int size = Math.min(Math.max(pageSize, 1), 100);
@@ -90,6 +94,57 @@ public class OrderCollectedAdminService {
         vo.setMessage(n == 0
                 ? "没有缺少收件人、商品和地址的收集记录。"
                 : "已删除空订单 " + lines + " 条，空批次 " + batches + " 个，空原文 " + raws + " 条。");
+        return vo;
+    }
+
+    public List<RobotOrderCollectGroupVO> groups() {
+        return jdbc.query("""
+                SELECT open_conversation_id, IFNULL(title, '') AS title
+                  FROM robot_group_profile
+                 WHERE is_active = 1
+                 ORDER BY title, open_conversation_id
+                """, (rs, i) -> {
+            RobotOrderCollectGroupVO vo = new RobotOrderCollectGroupVO();
+            vo.setOpenConversationId(rs.getString(1));
+            String title = rs.getString(2);
+            vo.setTitle(StringUtils.hasText(title) ? title.trim() : rs.getString(1));
+            return vo;
+        });
+    }
+
+    /** 与下单群 @小灵通 发送这段文字的收录相同。 */
+    public RobotOrderManualCollectVO manualCollect(String openConversationId, String content, String staffId) {
+        if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
+            throw new BusinessException("请选择群并粘贴订单原文。");
+        }
+        String cid = openConversationId.trim();
+        String text = content.trim();
+        String title = jdbc.query("""
+                SELECT title FROM robot_group_profile
+                 WHERE open_conversation_id = ? AND is_active = 1
+                """, rs -> rs.next() ? rs.getString(1) : null, cid);
+        if (title == null) {
+            throw new BusinessException("这个群还没有建档，机器人进群后再补录。");
+        }
+        if (OrderAddonIntent.isDoneCommand(text)
+                || OrderImportRobotHandler.isTriggerOnly(text)
+                || StringUtils.hasText(OrderErpAssistRobotHandler.groupWakeAction(text))) {
+            throw new BusinessException("这是群指令，不会当订单收录。");
+        }
+        boolean change = OrderWindowMerger.isCorrectionMessage(text)
+                || OrderWindowMerger.looksLikeCorrection(text);
+        int lines = groupMentionCollector.collectMentionedText(
+                cid, staffId == null ? "" : staffId, text, "manual-" + System.currentTimeMillis(), true);
+        String groupName = StringUtils.hasText(title) ? title.trim() : cid;
+        RobotOrderManualCollectVO vo = new RobotOrderManualCollectVO();
+        vo.setLineCount(lines);
+        if (change) {
+            vo.setMessage("已按群内 @ 把改单写入「" + groupName + "」。报单、审单、下载ERP会按修改后的订单生成。");
+        } else if (lines > 0) {
+            vo.setMessage("已收录到「" + groupName + "」，解析出 " + lines + " 条订单。下一次报单、审单、下载ERP会带上。");
+        } else {
+            vo.setMessage("原文已按群内 @ 写入「" + groupName + "」，但当前规则没有解析出订单行，请核对原文。");
+        }
         return vo;
     }
 

@@ -27,10 +27,11 @@ public class OrderTextParser {
             "^(.+?)\\s*(\\d+(?:\\.\\d+)?)\\s*件\\s*$");
     private static final Pattern PAY = Pattern.compile(
             "款已付\\s*[:：]?\\s*(.+)");
-    private static final Pattern MEAT_TICKET = Pattern.compile(
-            "^款扣\\S*\\s*[:：]\\s*(.+)$");
     private static final Pattern MEMBER = Pattern.compile(
             "积分到\\s*[:：]?\\s*(.+)");
+    /** 「扣款25001368」「款扣肉票22175447」都是会员号，不是商品，也不是付款说明。 */
+    private static final Pattern MEMBER_NO = Pattern.compile(
+            "^(?:扣款(?:会员号|会员)?|款扣肉票)\\s*[:：]?\\s*(\\d{4,})\\s*[；;。.]?\\s*(.*)$");
     private static final Pattern SALES = Pattern.compile(
             "^(?:营业员|销售员)\\s*[:：]?\\s*(.+)$|^销售\\s*[:：]\\s*(.+)$");
     private static final Pattern REMARK = Pattern.compile(
@@ -72,12 +73,14 @@ public class OrderTextParser {
                 batch.setPayTime(pay.group(1).trim());
                 continue;
             }
-            Matcher meat = MEAT_TICKET.matcher(line);
-            if (meat.find()) {
-                flush(drafts, draft);
-                draft = null;
+            Matcher memberNo = MEMBER_NO.matcher(line);
+            if (memberNo.matches()) {
+                batch.setMemberMobile(memberNo.group(1));
+                String rest = memberNo.group(2) == null ? "" : memberNo.group(2).trim();
+                if (StringUtils.hasText(rest) && !StringUtils.hasText(batch.getFooterRemark())) {
+                    batch.setFooterRemark(rest);
+                }
                 inProducts = false;
-                batch.setPayTime("款扣肉票：" + meat.group(1).trim());
                 continue;
             }
             Matcher member = MEMBER.matcher(line);
