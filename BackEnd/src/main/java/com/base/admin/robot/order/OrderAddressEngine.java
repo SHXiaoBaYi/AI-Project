@@ -30,7 +30,7 @@ public class OrderAddressEngine {
             "^([\\u4e00-\\u9fa5]{2,12}?(?:自治县|林区|新区|(?<![小社校园])区|县|市|旗))");
     /** 详细地址需含可派送粒度 */
     private static final Pattern DETAIL_OK = Pattern.compile(
-            "[0-9０-９]+\\s*号|[0-9０-９]+\\s*[-－]\\s*[0-9０-９]+|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|校区|山庄|园|大厦|广场|花园|院|巷|道\\d|路\\d|镇[\u4e00-\u9fa5]{2,}");
+            "[0-9０-９]+\\s*号|[0-9０-９]+\\s*[-－]\\s*[0-9０-９]+|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|校区|山庄|园|苑|大厦|广场|花园|院|巷|道\\d|路\\d|镇[\u4e00-\u9fa5]{2,}");
     private static final java.util.Set<String> PROVINCE_STEMS = java.util.Set.of(
             "北京", "天津", "上海", "重庆", "内蒙古", "黑龙江", "新疆", "广西", "宁夏", "西藏",
             "河北", "山西", "辽宁", "吉林", "江苏", "浙江", "安徽", "福建", "江西", "山东",
@@ -156,6 +156,7 @@ public class OrderAddressEngine {
             String county = OrderCountyCities.findContained(p.province, p.city, detail);
             if (StringUtils.hasText(county) && !county.equals(p.city)) {
                 p.district = county;
+                detail = stripLeadingDistrict(detail, county);
                 fixed = true;
                 fixedNote.append("已按区县名补全区/县「").append(county).append("」；");
             }
@@ -312,6 +313,22 @@ public class OrderAddressEngine {
             parsed.detail = stripReplacedAdmin(parsed.detail, parsed.district);
         }
         return changed;
+    }
+
+    /** 区县名写在详细地址开头、又没带「区/县」时，补上正式区县后不再重复这一截。 */
+    private static String stripLeadingDistrict(String detail, String county) {
+        if (!StringUtils.hasText(detail) || !StringUtils.hasText(county)) {
+            return detail == null ? "" : detail;
+        }
+        String rest = detail.trim();
+        if (rest.startsWith(county)) {
+            return rest.substring(county.length());
+        }
+        if ((county.endsWith("区") || county.endsWith("县") || county.endsWith("市") || county.endsWith("旗"))
+                && county.length() > 1 && rest.startsWith(county.substring(0, county.length() - 1))) {
+            return rest.substring(county.length() - 1);
+        }
+        return rest;
     }
 
     /** 去掉详细地址开头已被 AI 换成正式区县名的简称，例如「沙区」换成「沙依巴克区」后不再重复。 */

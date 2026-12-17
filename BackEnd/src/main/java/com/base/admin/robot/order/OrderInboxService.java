@@ -48,7 +48,8 @@ public class OrderInboxService {
         boolean orderLike = textParser.looksLikeOrderText(content)
                 || (content.contains("收件人") && content.contains("地址"))
                 || OrderWindowMerger.isCorrectionMessage(content)
-                || OrderWindowMerger.looksLikeCorrection(content);
+                || OrderWindowMerger.looksLikeCorrection(content)
+                || addonBody(content);
         if (!orderLike) {
             return;
         }
@@ -220,6 +221,127 @@ public class OrderInboxService {
         return loadRange(conversationId, range);
     }
 
+    /** 加单完毕要核对的时段：结束后 1 小时内对上一段，其后对当前段。 */
+    public OrderShipPeriod.Range addonCommandPeriod(String conversationId, LocalDateTime now) {
+        return OrderAddonIntent.targetPeriod(now, listPeriods(conversationId));
+    }
+
+    /** 这一段里还没出过表的加单。普通时段导出不会读这些正文。 */
+    public PeriodLoad loadPendingAddon(String conversationId, OrderShipPeriod.Range period) {
+        if (!StringUtils.hasText(conversationId) || period == null) {
+            return new PeriodLoad(List.of(), period);
+        }
+        OrderShipPeriod.Range window = addonWindow(conversationId, period);
+        java.util.Set<String> consumed = consumedAddonKeys(conversationId, window);
+        List<String> chron = new ArrayList<>();
+        Timestamp startTs = Timestamp.valueOf(window.start());
+        Timestamp endTs = Timestamp.valueOf(window.endExclusive());
+        try {
+            if (groupMessageStore != null) {
+                for (String stored : groupMessageStore.listRangeContents(
+                        conversationId, window.start(), window.endExclusive())) {
+                    addAddonText(chron, stored, consumed);
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("load addon group messages failed: {}", ex.getMessage());
+        }
+        try {
+            List<String> inbox = jdbc.query("""
+                    SELECT content FROM robot_order_inbox
+                     WHERE open_conversation_id = ? AND is_active = 1
+                       AND create_time >= ? AND create_time < ?
+                     ORDER BY id ASC
+                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
+            for (String content : inbox) {
+                addAddonText(chron, content, consumed);
+            }
+        } catch (Exception ex) {
+            log.warn("load addon inbox failed: {}", ex.getMessage());
+        }
+        try {
+            List<String> logs = jdbc.query("""
+                    SELECT content FROM robot_message_log
+                     WHERE open_conversation_id = ? AND direction = 'IN'
+                       AND create_time >= ? AND create_time < ?
+                     ORDER BY id ASC
+                    """, (rs, i) -> rs.getString(1), conversationId, startTs, endTs);
+            for (String content : logs) {
+                addAddonText(chron, content, consumed);
+            }
+        } catch (Exception ex) {
+            log.warn("load addon message log failed: {}", ex.getMessage());
+        }
+        return new PeriodLoad(chron, period);
+    }
+
+    /** 加单资料已经发出去之后，才把这些加单标成已消费，避免定时任务再出一次。 */
+    public void markAddonConsumed(String conversationId, OrderShipPeriod.Range period) {
+        if (!StringUtils.hasText(conversationId) || period == null) {
+            return;
+        }
+        OrderShipPeriod.Range window = addonWindow(conversationId, period);
+        jdbc.update("""
+                UPDATE robot_order_inbox SET consumed = 1
+                 WHERE open_conversation_id = ? AND consumed = 0 AND is_active = 1
+                   AND content LIKE '%加单%'
+                   AND create_time >= ? AND create_time < ?
+                """, conversationId.trim(),
+                Timestamp.valueOf(window.start()), Timestamp.valueOf(window.endExclusive()));
+    }
+
+    private OrderShipPeriod.Range addonWindow(String conversationId, OrderShipPeriod.Range period) {
+        List<com.base.admin.domain.vo.RobotOrderTradePeriodVO> periods = listPeriods(conversationId);
+        boolean prior = OrderAddonIntent.previousPeriodEndsAt(periods, period.start().toLocalTime());
+        return OrderAddonIntent.window(period, prior);
+    }
+
+    private java.util.Set<String> consumedAddonKeys(String conversationId, OrderShipPeriod.Range window) {
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        try {
+            List<String> rows = jdbc.query("""
+                    SELECT content FROM robot_order_inbox
+                     WHERE open_conversation_id = ? AND is_active = 1 AND consumed = 1
+                       AND content LIKE '%加单%'
+                       AND create_time >= ? AND create_time < ?
+                    """, (rs, i) -> rs.getString(1), conversationId,
+                    Timestamp.valueOf(window.start()), Timestamp.valueOf(window.endExclusive()));
+            for (String content : rows) {
+                if (StringUtils.hasText(content)) {
+                    keys.add(content.replaceAll("\\s+", ""));
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("load consumed addon keys failed: {}", ex.getMessage());
+        }
+        return keys;
+    }
+
+    private void addAddonText(List<String> chron, String content, java.util.Set<String> consumed) {
+        if (!addonBody(content)) {
+            return;
+        }
+        String text = content.trim();
+        String key = text.replaceAll("\\s+", "");
+        if (consumed.contains(key)) {
+            return;
+        }
+        for (String existing : chron) {
+            if (existing != null && key.equals(existing.replaceAll("\\s+", ""))) {
+                return;
+            }
+        }
+        chron.add(text);
+    }
+
+    private boolean addonBody(String content) {
+        if (!OrderAddonIntent.isAddonOrder(content)) {
+            return false;
+        }
+        return textParser.looksLikeOrderText(content)
+                || ((content.contains("收件人") || content.contains("收货人")) && content.contains("地址"));
+    }
+
     private List<com.base.admin.domain.vo.RobotOrderTradePeriodVO> listPeriods(String conversationId) {
         if (orderImportConfigService == null) {
             return List.of();
@@ -343,6 +465,7 @@ public class OrderInboxService {
                 UPDATE robot_order_inbox SET consumed = 1
                  WHERE open_conversation_id = ? AND consumed = 0 AND is_active = 1
                    AND create_time >= ? AND create_time < ?
+                   AND content NOT LIKE '%加单%'
                 """, conversationId, Timestamp.valueOf(start), Timestamp.valueOf(endExclusive));
         jdbc.update("""
                 INSERT INTO robot_order_group_state
@@ -488,6 +611,9 @@ public class OrderInboxService {
             return;
         }
         String text = content.trim();
+        if (OrderAddonIntent.isAddonOrder(text)) {
+            return;
+        }
         boolean keep = text.startsWith(OrderCorrectionAiAssist.MARK)
                 || textParser.looksLikeOrderText(text)
                 || (text.contains("收件人") && text.contains("地址"))

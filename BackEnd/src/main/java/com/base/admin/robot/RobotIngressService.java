@@ -1,5 +1,6 @@
 package com.base.admin.robot;
 
+import com.base.admin.robot.order.OrderAddonIntent;
 import com.base.admin.robot.order.OrderErpAssistRobotHandler;
 import com.base.admin.robot.order.OrderErpImportRobotHandler;
 import com.base.admin.robot.order.OrderErpRobotService;
@@ -338,9 +339,7 @@ public class RobotIngressService {
                     log.info("bare @ backfill cid={} staff={} collected={} note={}",
                             conversationId, staffId, caught.collected(), caught.note());
                     if (caught.collected() <= 0) {
-                        assistant.replyPlain(webhook, StringUtils.hasText(caught.note())
-                                ? caught.note()
-                                : "没有收录到你刚发的文件。请先把文件发到本群，再单独 @ 我。");
+                        log.info("bare @ collected nothing cid={} staff={}", conversationId, staffId);
                     }
                 }
                 return;
@@ -356,6 +355,34 @@ public class RobotIngressService {
         }
 
         messageLogService.logIn(staffId, conversationId, conversationType, "", text);
+
+        // 下单群 @「加单完毕」：有加单就出下载ERP、报单、审单，没有就说明没有。
+        if (orderGroup && mentioned && OrderAddonIntent.isDoneCommand(text)) {
+            String wakeCid = conversationId;
+            String wakeStaff = staffId;
+            String wakeType = conversationType;
+            String wakeWebhook = webhook;
+            String wakeRobot = robotCode;
+            worker.execute(() -> {
+                RobotCallContext.set(wakeRobot);
+                DingTalkRobotAssistantService asst = dingTalkRobotAssistantService.getObject();
+                try {
+                    RobotReply reply = orderImportRobotHandler.replyAddonDone(wakeCid);
+                    if (reply != null && StringUtils.hasText(reply.markdown())) {
+                        asst.replyRobot(wakeWebhook, reply);
+                        messageLogService.logOut(wakeStaff, wakeCid, wakeType, "",
+                                reply.markdown(), true, "");
+                    }
+                } catch (Exception ex) {
+                    log.warn("addon done failed cid={}: {}", wakeCid, ex.getMessage());
+                    asst.replyPlain(wakeWebhook,
+                            "处理失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
+                } finally {
+                    RobotCallContext.clear();
+                }
+            });
+            return;
+        }
 
         // 下单群 @「下载ERP / 报单 / 审单」：按本群直接回复，不把这句话当成订单收录。
         if (orderGroup && mentioned && StringUtils.hasText(OrderErpAssistRobotHandler.groupWakeAction(text))) {
@@ -387,10 +414,15 @@ public class RobotIngressService {
         }
 
         // 下单群：@ 一律当导单（文字/文件说明都入库，不进闲忙）。其它群仍只收像订单的话术。
+        // 文字后面附了图片时，图片解析失败不能盖住已经写明的订单。
         boolean orderUtterance = isOrderCollectUtterance(text);
+        boolean textIsOrder = orderImportService.looksLikeOrderText(text)
+                || OrderWindowMerger.isCorrectionMessage(text)
+                || OrderWindowMerger.looksLikeCorrection(text)
+                || OrderAddonIntent.isAddonOrder(text);
         if (agent == RobotAgentCode.COLLECT && "2".equals(conversationType) && mentioned
                 && (orderGroup || orderUtterance)) {
-            if (fileBlocks > 0 || (orderGroup && StringUtils.hasText(fileError))) {
+            if (fileBlocks > 0 || (orderGroup && StringUtils.hasText(fileError) && !textIsOrder)) {
                 messageLogService.logIn(staffId, conversationId, conversationType, "", text);
                 if (fileBlocks > 0) {
                     orderStructuredStoreService.saveRawAndLines("COLLECT", "group_file", conversationType,
@@ -406,7 +438,7 @@ public class RobotIngressService {
             }
             boolean change = OrderWindowMerger.isCorrectionMessage(text)
                     || OrderWindowMerger.looksLikeCorrection(text);
-            if (!OrderImportRobotHandler.isTriggerOnly(text)) {
+            if (!OrderImportRobotHandler.isTriggerOnly(text) && !OrderAddonIntent.isDoneCommand(text)) {
                 orderInboxService.collect(conversationId, staffId, text);
             }
             if (change) {
@@ -517,6 +549,7 @@ public class RobotIngressService {
         return orderImportService.looksLikeOrderText(text)
                 || OrderWindowMerger.isCorrectionMessage(text)
                 || OrderWindowMerger.looksLikeCorrection(text)
+                || OrderAddonIntent.isAddonOrder(text)
                 || OrderImportRobotHandler.isTriggerOnly(text);
     }
 
@@ -776,6 +809,9 @@ public class RobotIngressService {
         }
         sb.append("\n下单群：须 @我 发送已确认订单文字/发货单文件/改单（平时不回复）。")
                 .append("\n@我 发送「下载ERP」「报单」「审单」，我按本群把对应文件发回群里。报单上的产品名取企得宝当前商品。")
+                .append("\n只有写明「加单」的才单独收集，没写的仍算当前时段。")
+                .append("\n下午段 20:00 结束，21:00 只出下午段加单；上午段 14:00 结束，15:00 只出上午段加单。结束后这一小时里新的加单也算刚结束的那一段。")
+                .append("\n@我 发送「加单完毕」：只出对应这一段的加单；没有就回复没有。")
                 .append("\n发货单请在发货单机器人单聊；物流请在 ERP 订单助手单聊。")
                 .append("\n其它能力请 @ 我发起；添加链接监控后请点卡片填写。")
                 .append("群内添加的监控，告警会推回该群。每天 09:30 探测。");
@@ -791,6 +827,7 @@ public class RobotIngressService {
                    请 @我 发送已确认订单文字；平时不回复。
                    发货单表格请单聊发给 ERP 订单助手，本群下载、报单、审单和定时出表都会带上。
                    @我 发送「下载ERP」「报单」「审单」，我会把对应文件发回本群。
+                   只有写明「加单」的才单独出表，没写的仍算当前时段。下午段 21:00 只出下午段加单，上午段 15:00 只出上午段加单。@我 发送「加单完毕」可提前要这一段；没有就回复没有。
 
                 2）闲忙 / 链接监控
                    查闲忙、添加或查询监控链接。
@@ -1018,52 +1055,74 @@ public class RobotIngressService {
     }
 
     private static String extractText(ChatbotMessage message) {
-        try {
-            Object text = message.getText();
-            if (text == null) {
-                return "";
-            }
-            Method content = text.getClass().getMethod("getContent");
-            Object v = content.invoke(text);
-            String main = v == null ? "" : String.valueOf(v);
-            StringBuilder sb = new StringBuilder(main == null ? "" : main);
-            try {
-                Method rich = text.getClass().getMethod("getRichText");
-                Object parts = rich.invoke(text);
-                if (parts instanceof java.util.List<?> list) {
-                    for (Object part : list) {
-                        if (part == null) {
-                            continue;
-                        }
-                        String piece = "";
-                        try {
-                            Object pv = part.getClass().getMethod("getText").invoke(part);
-                            piece = pv == null ? "" : String.valueOf(pv);
-                        } catch (Exception ignored) {
-                            // ignore
-                        }
-                        if (!StringUtils.hasText(piece)) {
-                            try {
-                                Object pv = part.getClass().getMethod("getContent").invoke(part);
-                                piece = pv == null ? "" : String.valueOf(pv);
-                            } catch (Exception ignored) {
-                                // ignore
-                            }
-                        }
-                        if (StringUtils.hasText(piece) && !sb.toString().contains(piece)) {
-                            if (!sb.isEmpty()) {
-                                sb.append('\n');
-                            }
-                            sb.append(piece.trim());
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-                // 无富文本时只使用正文
-            }
-            return sb.toString();
-        } catch (Exception ex) {
+        if (message == null) {
             return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        appendContentText(sb, message.getText());
+        appendContentText(sb, message.getContent());
+        return sb.toString();
+    }
+
+    /** 纯文本和富文本里的文字都要。图片块没有文字，不能把整条消息当成空文件。 */
+    private static void appendContentText(StringBuilder sb, Object node) {
+        if (node == null) {
+            return;
+        }
+        appendPiece(sb, invokeString(node, "getContent"));
+        Object parts = invoke(node, "getRichText");
+        if (!(parts instanceof java.util.List<?> list)) {
+            return;
+        }
+        for (Object part : list) {
+            if (part == null) {
+                continue;
+            }
+            String piece = invokeString(part, "getText");
+            if (!StringUtils.hasText(piece)) {
+                piece = invokeString(part, "getContent");
+            }
+            if (!StringUtils.hasText(piece)) {
+                continue;
+            }
+            String code = invokeString(part, "getDownloadCode");
+            if (!StringUtils.hasText(code)) {
+                code = invokeString(part, "getPictureDownloadCode");
+            }
+            if (StringUtils.hasText(code) && piece.trim().equals(code.trim())) {
+                continue;
+            }
+            appendPiece(sb, piece);
+        }
+    }
+
+    private static void appendPiece(StringBuilder sb, String piece) {
+        if (!StringUtils.hasText(piece)) {
+            return;
+        }
+        String text = piece.trim();
+        if (sb.indexOf(text) >= 0) {
+            return;
+        }
+        if (!sb.isEmpty()) {
+            sb.append('\n');
+        }
+        sb.append(text);
+    }
+
+    private static String invokeString(Object target, String getter) {
+        Object value = invoke(target, getter);
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private static Object invoke(Object target, String getter) {
+        if (target == null || !StringUtils.hasText(getter)) {
+            return null;
+        }
+        try {
+            return target.getClass().getMethod(getter).invoke(target);
+        } catch (Exception ignored) {
+            return null;
         }
     }
 

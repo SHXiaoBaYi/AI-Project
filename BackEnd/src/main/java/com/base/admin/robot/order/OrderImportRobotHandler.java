@@ -249,6 +249,76 @@ public class OrderImportRobotHandler {
         }
     }
 
+    /**
+     * 下单群 @加单完毕：有加单就回下载ERP、报单、审单；没有就说明没有。
+     * 时段结束后的 1 小时内核对刚结束的那一段，过了这 1 小时核对当前段。
+     */
+    public RobotReply replyAddonDone(String openConversationId) {
+        OrderShipPeriod.Range period = orderInboxService.addonCommandPeriod(
+                openConversationId, LocalDateTime.now(OrderPeriodExportScheduler.ZONE));
+        String result = exportAddon(openConversationId, period);
+        String which = addonPeriodName(period);
+        if (result != null && result.startsWith("窗口内无加单")) {
+            return RobotReply.text(which + "没有加单。");
+        }
+        if (result != null && result.startsWith("失败")) {
+            return RobotReply.text(which + "加单资料发送失败：" + result.substring("失败：".length()));
+        }
+        return RobotReply.text("已发出" + which + "加单的下载ERP、报单、审单。");
+    }
+
+    /** 只点明这一段，避免和另一段加单混在一起。 */
+    private static String addonPeriodName(OrderShipPeriod.Range period) {
+        if (period == null || !StringUtils.hasText(period.code())) {
+            return "这个时间段";
+        }
+        String code = period.code().trim();
+        if ("B".equalsIgnoreCase(code)) {
+            return "下午段";
+        }
+        if ("A".equalsIgnoreCase(code)) {
+            return "上午段";
+        }
+        return code + "段";
+    }
+
+    /**
+     * 把这一段尚未出表的加单生成下载ERP、报单、审单。没有加单时返回「窗口内无加单」，不往群里发消息。
+     * 发出成功后才标记已消费。
+     */
+    public String exportAddon(String openConversationId, OrderShipPeriod.Range period) {
+        if (!StringUtils.hasText(openConversationId) || period == null) {
+            return "窗口内无加单";
+        }
+        try {
+            OrderInboxService.PeriodLoad loaded = orderInboxService.loadPendingAddon(openConversationId, period);
+            if (loaded.texts().isEmpty()) {
+                return "窗口内无加单";
+            }
+            OrderImportService.GeneratedFiles generated = orderImportService.generateFromWindow(
+                    loaded.texts(), period.code());
+            if (generated.batch().getLines().isEmpty()) {
+                return "窗口内无加单";
+            }
+            String bizDate = period.start().toLocalDate().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
+            String reportFail = deliverPeriodReports(generated, openConversationId, bizDate, period.code());
+            if (generated.hasBoutique() || generated.hasCold()) {
+                Delivery delivery = deliverFiles(generated, "2", openConversationId, "", true);
+                if (!delivery.ok()) {
+                    return "失败：" + delivery.message();
+                }
+            }
+            if (StringUtils.hasText(reportFail)) {
+                return "失败：" + reportFail;
+            }
+            orderInboxService.markAddonConsumed(openConversationId, period);
+            return "已回群推送加单的下载ERP、报单、审单";
+        } catch (Exception ex) {
+            log.warn("addon export failed cid={}: {}", openConversationId, ex.getMessage(), ex);
+            return "失败：" + (ex.getMessage() == null ? "unknown" : ex.getMessage());
+        }
+    }
+
     /** 时段任务：发货单单聊上一段订单推给归属员工。发文件失败不消费，可重试。 */
     public String exportPrivatePeriod(String conversationId, String staffId) {
         try {

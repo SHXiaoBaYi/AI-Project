@@ -12,8 +12,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 下单群里发文件不能 @ 机器人。先记下没 @ 的消息；对方只 @、没有正文时，
- * 回看这个人最近 2 条，文件或订单马上入库，供 ERP 订单助手下载。
+ * 下单群里没 @ 的订单文字先记下。对方只 @、没有正文时，回看这个人最近 2 条并入库。
+ * 不再按「先发文件、再单独 @」去群文件空间补解析。
  */
 @Slf4j
 @Service
@@ -28,7 +28,6 @@ public class OrderUnmentionedCatchService {
     private final OrderGroupMessageStore orderGroupMessageStore;
     private final OrderStructuredStoreService orderStructuredStoreService;
     private final OrderTextParser textParser;
-    private final OrderGroupFilePullService groupFilePullService;
 
     public void holdSeen(String openConversationId, String msgId, String staffId, String senderNick,
                          Long createAt, boolean file, String fileName, List<String> blocks, String rawText) {
@@ -90,8 +89,7 @@ public class OrderUnmentionedCatchService {
     }
 
     /**
-     * 纯 @、没有正文。回看该发送人最近 {@link #LOOKBACK} 条没 @ 的消息并收录。
-     * 回调里没收到文件时，再按创建者从群文件空间补，仍不超过 2 条。
+     * 纯 @、没有正文。只回看该发送人最近 {@link #LOOKBACK} 条已经收到的消息并收录。
      */
     public record BareAtResult(int collected, String note) {
     }
@@ -102,45 +100,14 @@ public class OrderUnmentionedCatchService {
         }
         List<Held> held = loadLatest(openConversationId, staffId, senderNick, LOOKBACK);
         int collected = 0;
-        int occupied = 0;
         for (Held row : held) {
             collected += commitHeld(openConversationId, row);
             markConsumed(row.id());
-            if (blocksSpaceBackfill(row.kind(), row.content())) {
-                occupied++;
-            }
-        }
-        int slots = spaceSlots(occupied);
-        String note = "";
-        if (slots > 0 && groupFilePullService != null && StringUtils.hasText(staffId)) {
-            OrderGroupFilePullService.SenderPull pulled =
-                    groupFilePullService.latestSenderFiles(openConversationId, staffId, LOOKBACK);
-            note = pulled.note() == null ? "" : pulled.note();
-            int added = 0;
-            for (OrderGroupFilePullService.CaughtFile file : pulled.files()) {
-                if (added >= slots || file == null || !StringUtils.hasText(file.fileId())) {
-                    continue;
-                }
-                if (!StringUtils.hasText(file.orderText())) {
-                    continue;
-                }
-                if (heldFileAlreadyParsed(held, file.name()) || alreadyCaughtFile(openConversationId, file.name())) {
-                    continue;
-                }
-                String msgId = "space:" + file.fileId();
-                hold(openConversationId, msgId, staffId, senderNick, System.currentTimeMillis(),
-                        "FILE", file.name(), file.orderText());
-                collected += commitText(openConversationId, staffId, senderNick, msgId, "FILE",
-                        file.name(), file.orderText(), true);
-                markConsumedByMsg(openConversationId, msgId);
-                added++;
-            }
         }
         if (collected > 0) {
             log.info("bare @ collected unmentioned cid={} staff={} rows={}", openConversationId, staffId, collected);
-            return new BareAtResult(collected, "");
         }
-        return new BareAtResult(0, note);
+        return new BareAtResult(collected, "");
     }
 
     static int spaceSlots(int heldCount) {
@@ -282,18 +249,6 @@ public class OrderUnmentionedCatchService {
         } catch (Exception ex) {
             return false;
         }
-    }
-
-    private static boolean heldFileAlreadyParsed(List<Held> held, String fileName) {
-        if (!StringUtils.hasText(fileName)) {
-            return false;
-        }
-        for (Held row : held) {
-            if (fileName.trim().equals(row.fileName()) && blocksSpaceBackfill(row.kind(), row.content())) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private record Held(long id, String msgId, String staffId, String senderNick, String kind,

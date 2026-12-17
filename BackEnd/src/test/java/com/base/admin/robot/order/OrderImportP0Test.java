@@ -19,6 +19,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -61,6 +62,85 @@ class OrderImportP0Test {
             积分到：4000005181
             营业员：小雪
             """;
+
+    @Test
+    void addonOrderIsKeptApartAndDoneCommandClosesThePeriod() {
+        String text = """
+                此单申请加单
+
+                发货人：小巴依4000005181
+                收货人：何文13923476640
+                地址：湖南省长沙市长沙县环球世纪未来城  长沙施柏阁大观酒店（长沙国际会议中心）
+                冰碴驹俐全羊2件
+                12月18日15:00之前到货
+                款已付21:12  新办会员何文13923476640
+                """;
+        assertTrue(OrderAddonIntent.isAddonOrder(text));
+        assertFalse(OrderAddonIntent.isDoneCommand(text));
+        assertTrue(OrderAddonIntent.isDoneCommand("加单完毕"));
+        assertTrue(OrderAddonIntent.isDoneCommand("加单完成"));
+        assertFalse(OrderAddonIntent.isAddonOrder("加单完毕"));
+        assertFalse(OrderAddonIntent.isAddonOrder("此单不加单"));
+        String plain = """
+                发货人：小巴依4000005181
+                收货人：蒋同焕18851113499
+                地址：江苏省南京市玄武区孝陵卫双拜巷101号
+                乳羔羊全羊1件
+                """;
+        assertFalse(OrderAddonIntent.isAddonOrder(plain));
+        OrderBatch batch = new OrderTextParser().parse(text);
+        assertEquals(1, batch.getLines().size());
+        assertEquals("何文", batch.getLines().get(0).getReceiverName());
+        assertEquals("13923476640", batch.getLines().get(0).getReceiverMobile());
+        assertTrue(batch.getLines().get(0).getRawAddress().contains("长沙县"));
+        assertEquals("冰碴驹俐全羊", batch.getLines().get(0).getProductName());
+        assertEquals(0, new BigDecimal("2").compareTo(batch.getLines().get(0).getQuantity()));
+
+        LocalDateTime duringGrace = LocalDateTime.of(2026, 12, 17, 20, 30);
+        OrderShipPeriod.Range afternoon = OrderAddonIntent.targetPeriod(duringGrace, List.of());
+        assertEquals("B", afternoon.code());
+        OrderShipPeriod.Range afternoonAddon = OrderAddonIntent.window(afternoon,
+                OrderAddonIntent.previousPeriodEndsAt(List.of(), afternoon.start().toLocalTime()));
+        assertEquals(LocalDateTime.of(2026, 12, 17, 15, 0), afternoonAddon.start());
+        assertEquals(LocalDateTime.of(2026, 12, 17, 21, 0), afternoonAddon.endExclusive());
+
+        OrderShipPeriod.Range morning = OrderShipPeriod.previous(
+                LocalDateTime.of(2026, 12, 17, 15, 0), List.of());
+        assertEquals("A", morning.code());
+        OrderShipPeriod.Range morningAddon = OrderAddonIntent.window(morning,
+                OrderAddonIntent.previousPeriodEndsAt(List.of(), morning.start().toLocalTime()));
+        assertEquals(LocalDateTime.of(2026, 12, 16, 21, 0), morningAddon.start());
+        assertEquals(LocalDateTime.of(2026, 12, 17, 15, 0), morningAddon.endExclusive());
+
+        LocalDateTime afternoonGrace = LocalDateTime.of(2026, 12, 17, 20, 30);
+        LocalDateTime morningGrace = LocalDateTime.of(2026, 12, 17, 14, 30);
+        assertTrue(OrderAddonIntent.contains(afternoonAddon, afternoonGrace));
+        assertFalse(OrderAddonIntent.contains(morningAddon, afternoonGrace));
+        assertTrue(OrderAddonIntent.contains(morningAddon, morningGrace));
+        assertFalse(OrderAddonIntent.contains(afternoonAddon, morningGrace));
+        OrderShipPeriod.Range currentAtGrace = OrderShipPeriod.current(afternoonGrace, List.of());
+        assertEquals("A", currentAtGrace.code());
+        assertTrue(OrderAddonIntent.contains(currentAtGrace, afternoonGrace));
+        assertFalse(OrderAddonIntent.contains(afternoon, afternoonGrace));
+    }
+
+    @Test
+    void retailTextWithTrailingPicturesStillLooksLikeAnOrder() {
+        String text = """
+                发货人：小巴依4000005181
+                收货人：蒋同焕18851113499
+                地址：江苏省南京市玄武区孝陵卫双拜巷101号3幢103室；
+                乳羔羊全羊1件
+                扣款25001368
+                """;
+        OrderTextParser parser = new OrderTextParser();
+        assertTrue(parser.looksLikeOrderText(text));
+        OrderBatch batch = parser.parse(text);
+        assertEquals("蒋同焕", batch.getLines().get(0).getReceiverName());
+        assertEquals("18851113499", batch.getLines().get(0).getReceiverMobile());
+        assertTrue(batch.getLines().get(0).getRawAddress().contains("双拜巷101号"));
+        assertEquals("乳羔羊全羊", batch.getLines().get(0).getProductName());
+    }
 
     @Test
     void parseYangSampleIntoTwoReceivers() {
@@ -928,6 +1008,28 @@ class OrderImportP0Test {
         assertEquals("湘乡市", line.getDistrict());
         assertEquals("金石镇东江亭", line.getDetailAddress());
         assertTrue(line.getAddressStatus() != OrderAddressStatus.BLOCK, line.getAddressNote());
+    }
+
+    @Test
+    void chongqingShortDistrictAndBareDistrictGetCity() {
+        OrderAddressEngine engine = new OrderAddressEngine();
+        OrderLine shapingba = new OrderLine();
+        shapingba.setRawAddress("重庆市沙坪坝电力小区附97号14");
+        engine.enrich(shapingba);
+        assertEquals("重庆市", shapingba.getProvince());
+        assertEquals("重庆市", shapingba.getCity());
+        assertEquals("沙坪坝区", shapingba.getDistrict());
+        assertEquals("重庆市沙坪坝区电力小区附97号14", shapingba.getFullAddress());
+        assertTrue(shapingba.getAddressStatus() != OrderAddressStatus.BLOCK, shapingba.getAddressNote());
+
+        OrderLine jiulongpo = new OrderLine();
+        jiulongpo.setRawAddress("九龙坡区黄桷坪处美林苑D120");
+        engine.enrich(jiulongpo);
+        assertEquals("重庆市", jiulongpo.getProvince());
+        assertEquals("重庆市", jiulongpo.getCity());
+        assertEquals("九龙坡区", jiulongpo.getDistrict());
+        assertEquals("重庆市九龙坡区黄桷坪处美林苑D120", jiulongpo.getFullAddress());
+        assertTrue(jiulongpo.getAddressStatus() != OrderAddressStatus.BLOCK, jiulongpo.getAddressNote());
     }
 
     @Test

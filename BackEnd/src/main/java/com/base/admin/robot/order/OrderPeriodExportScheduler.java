@@ -65,6 +65,7 @@ public class OrderPeriodExportScheduler {
         if (now.isBefore(previous.endExclusive())) {
             return;
         }
+        fireGroupAddon(now, rule, previous);
         String fireKey = "R" + rule.getId() + "|" + FIRE.format(previous.endExclusive());
         if (!tryClaimFire(fireKey, previous)) {
             runGroupErpExports(rule);
@@ -211,12 +212,45 @@ public class OrderPeriodExportScheduler {
         }
     }
 
+    /** 时段结束后 1 小时，把这一段的加单回群推送下载ERP、报单、审单。没有加单不发消息。 */
+    private void fireGroupAddon(LocalDateTime now, RobotOrderImportRuleVO rule, OrderShipPeriod.Range previous) {
+        if (previous == null || now.isBefore(previous.endExclusive().plusHours(OrderAddonIntent.GRACE_HOURS))) {
+            return;
+        }
+        String keyword = rule.getGroupTitleKeyword();
+        List<Map<String, Object>> groups = configService.listMatchedGroups(keyword);
+        String bizDate = previous.start().toLocalDate().format(DAY);
+        String periodCode = previous.code() + "加单";
+        for (Map<String, Object> g : groups) {
+            String cid = str(g.get("open_conversation_id"));
+            if (!StringUtils.hasText(cid) || !rule.getId().equals(configService.matchRuleId(cid))) {
+                continue;
+            }
+            if (structuredStoreService.artifactAlreadySent("ERP_ADDON_PUSH", cid, "", bizDate, periodCode)) {
+                continue;
+            }
+            try {
+                String result = orderImportRobotHandler.exportAddon(cid, previous);
+                if (result != null && result.startsWith("失败")) {
+                    log.warn("addon period export failed cid={}: {}", cid, result);
+                    continue;
+                }
+                structuredStoreService.saveArtifact("ERP_ADDON_PUSH", cid, "", bizDate, periodCode,
+                        "ERP-addon-push.marker", "text/plain", new byte[0], cid);
+                structuredStoreService.markArtifactPushed("ERP_ADDON_PUSH", cid, "", bizDate, periodCode,
+                        true, isEmptyWindow(result) ? "empty" : "");
+            } catch (Exception ex) {
+                log.warn("addon period export failed cid={}: {}", cid, ex.getMessage());
+            }
+        }
+    }
+
     private OrderInboxService.PeriodLoad orderImportServicePeriod(String cid) {
         return orderImportRobotHandler.previousPeriod(cid);
     }
 
     static boolean isEmptyWindow(String result) {
-        return result != null && result.startsWith("窗口内无订单");
+        return result != null && (result.startsWith("窗口内无订单") || result.startsWith("窗口内无加单"));
     }
 
     static boolean isExportSuccess(String result) {
