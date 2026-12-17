@@ -166,16 +166,21 @@ public class OrderImportService {
             return "";
         }
         StringBuilder sb = new StringBuilder();
-        OrderLine head = batch.getLines().get(0);
-        if (StringUtils.hasText(head.getSenderName()) || StringUtils.hasText(head.getSenderMobile())) {
-            sb.append("发件人：").append(nullToEmpty(head.getSenderName()))
-                    .append(nullToEmpty(head.getSenderMobile())).append('\n');
-        }
+        String lastSender = null;
         String lastReceiver = null;
         int idx = 0;
         for (OrderLine line : batch.getLines()) {
             if (line == null) {
                 continue;
+            }
+            String senderKey = nullToEmpty(line.getSenderName()) + "|" + nullToEmpty(line.getSenderMobile());
+            if (!senderKey.equals(lastSender)) {
+                if (StringUtils.hasText(line.getSenderName()) || StringUtils.hasText(line.getSenderMobile())) {
+                    sb.append("发件人：").append(nullToEmpty(line.getSenderName()))
+                            .append(nullToEmpty(line.getSenderMobile())).append('\n');
+                }
+                lastSender = senderKey;
+                lastReceiver = null;
             }
             String address = StringUtils.hasText(line.getFullAddress())
                     ? line.getFullAddress() : nullToEmpty(line.getRawAddress());
@@ -419,8 +424,16 @@ public class OrderImportService {
                 OrderBatch parsed = ai.get();
                 if (textParser != null && textParser.looksLikeOrderText(text)) {
                     OrderBatch rules = textParser.parse(text);
+                    int ruleLines = rules.getLines() == null ? 0 : rules.getLines().size();
+                    if (keepLabeledMultiOrder(textParser.senderBlockCount(text), ruleLines, parsed.getLines().size())) {
+                        return rules;
+                    }
                     copyRemarks(rules, parsed);
+                    copyBlankSender(rules, parsed);
                     copyBlankMember(rules, parsed);
+                    for (OrderLine line : parsed.getLines()) {
+                        OrderTextParser.fillMemberNameFromSender(line);
+                    }
                 }
                 if (addressEngine != null) {
                     addressEngine.fillDroppedByModel(parsed, text);
@@ -437,6 +450,60 @@ public class OrderImportService {
     /** 群拉与按时段出 ERP 同一条路径：订单模型拆字段，漏掉的地址交给补地址模型。 */
     OrderBatch parseOnePreferAi(String text) {
         return parseOne(text);
+    }
+
+    /**
+     * 一条消息里已经有多段发件人，或规则拆出的订单比模型多。
+     * 末尾共用的款已付、积分到、营业员必须留在原文规则结果里。
+     */
+    static boolean keepLabeledMultiOrder(int senderBlocks, int ruleLines, int aiLines) {
+        return senderBlocks >= 2 && ruleLines >= 2
+                || (ruleLines >= 2 && ruleLines > aiLines);
+    }
+
+    /** 模型没带出发货人时，用规则拆出的发货人，避免 ERP 会员名称空着。 */
+    static void copyBlankSender(OrderBatch from, OrderBatch to) {
+        if (from == null || to == null || from.getLines() == null || to.getLines() == null) {
+            return;
+        }
+        String sharedName = "";
+        String sharedMobile = "";
+        boolean shared = true;
+        boolean seen = false;
+        for (OrderLine src : from.getLines()) {
+            if (src == null) {
+                continue;
+            }
+            String name = nullToEmpty(src.getSenderName());
+            String mobile = nullToEmpty(src.getSenderMobile());
+            if (!seen) {
+                sharedName = name;
+                sharedMobile = mobile;
+                seen = true;
+            } else if (!sharedName.equals(name) || !sharedMobile.equals(mobile)) {
+                shared = false;
+            }
+        }
+        for (OrderLine target : to.getLines()) {
+            if (target == null) {
+                continue;
+            }
+            OrderLine src = null;
+            for (OrderLine candidate : from.getLines()) {
+                if (candidate != null && sameReceiver(candidate, target)) {
+                    src = candidate;
+                    break;
+                }
+            }
+            String name = src != null ? nullToEmpty(src.getSenderName()) : (shared ? sharedName : "");
+            String mobile = src != null ? nullToEmpty(src.getSenderMobile()) : (shared ? sharedMobile : "");
+            if (!StringUtils.hasText(target.getSenderName()) && StringUtils.hasText(name)) {
+                target.setSenderName(name);
+            }
+            if (!StringUtils.hasText(target.getSenderMobile()) && StringUtils.hasText(mobile)) {
+                target.setSenderMobile(mobile);
+            }
+        }
     }
 
     /** 订单模型没写出会员时，沿用规则已经认出的新办会员、积分到。 */

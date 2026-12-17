@@ -82,10 +82,11 @@ public class OrderGroupMentionCollector {
                     if (textParser != null && textParser.looksLikeOrderText(body)) {
                         OrderBatch rule = textParser.parse(body);
                         ruleLines = rule.getLines() == null ? 0 : rule.getLines().size();
+                        if (OrderImportService.keepLabeledMultiOrder(
+                                textParser.senderBlockCount(body), ruleLines, parsed.getLines().size())) {
+                            return body;
+                        }
                         OrderImportService.copyBlankMember(rule, parsed);
-                    }
-                    if (ruleLines >= 2 && ruleLines > parsed.getLines().size()) {
-                        return body;
                     }
                     String formatted = OrderImportService.formatCopyText(parsed);
                     if (StringUtils.hasText(formatted)) {

@@ -62,6 +62,21 @@ public class OrderTextParser {
         }
     }
 
+    /** 一条消息里有几段「发件人」。末尾的款已付、积分到、营业员是这几段共用的。 */
+    public int senderBlockCount(String text) {
+        if (!StringUtils.hasText(text)) {
+            return 0;
+        }
+        int count = 0;
+        for (String raw : text.replace("\r\n", "\n").replace('\r', '\n').split("\n")) {
+            String line = raw == null ? "" : raw.trim();
+            if (SENDER_HEAD.matcher(line).find()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     public boolean looksLikeOrderText(String text) {
         if (!StringUtils.hasText(text)) {
             return false;
@@ -359,9 +374,27 @@ public class OrderTextParser {
         }
     }
 
-    /** 没识别到积分到、新办会员、扣款时，发货人就是会员。 */
+    /** 没识别到会员姓名时，用发货人姓名。已有会员号时不改会员号。 */
     static void fillSenderAsMember(OrderLine line) {
-        if (line == null || StringUtils.hasText(line.getMemberName()) || StringUtils.hasText(line.getBuyerNick())) {
+        if (line == null) {
+            return;
+        }
+        fillMemberNameFromSender(line);
+        if (StringUtils.hasText(line.getBuyerNick())) {
+            return;
+        }
+        String senderName = line.getSenderName() == null ? "" : line.getSenderName().trim();
+        String senderMobile = line.getSenderMobile() == null ? "" : line.getSenderMobile().trim();
+        String[] glued = OrderAddressEngine.splitNameMobile(senderName + senderMobile);
+        String mobile = StringUtils.hasText(senderMobile) ? senderMobile : glued[1];
+        if (StringUtils.hasText(mobile)) {
+            line.setBuyerNick(mobile.trim());
+        }
+    }
+
+    /** 会员名称空着、这一行又有发货人时，ERP 会员名称用发货人。 */
+    static void fillMemberNameFromSender(OrderLine line) {
+        if (line == null || StringUtils.hasText(line.getMemberName())) {
             return;
         }
         String senderName = line.getSenderName() == null ? "" : line.getSenderName().trim();
@@ -372,11 +405,9 @@ public class OrderTextParser {
         if (StringUtils.hasText(mobile) && name.contains(mobile)) {
             name = OrderAddressEngine.splitNameMobile(name)[0];
         }
-        if (StringUtils.hasText(name)) {
-            line.setMemberName(name.trim());
-        }
-        if (StringUtils.hasText(mobile)) {
-            line.setBuyerNick(mobile.trim());
+        name = name.trim();
+        if (StringUtils.hasText(name) && !name.equals(mobile)) {
+            line.setMemberName(name);
         }
     }
 

@@ -686,6 +686,36 @@ class OrderImportP0Test {
     }
 
     @Test
+    void erpMemberNameUsesSenderWhenMemberNameMissing() throws Exception {
+        OrderLine line = new OrderLine();
+        line.setSenderName("小巴依");
+        line.setSenderMobile("4000005181");
+        line.setBuyerNick("17780659293");
+        line.setReceiverName("罗先生");
+        line.setReceiverMobile("17780659293");
+        line.setRawAddress("四川省成都市青羊区贝双街111号");
+        line.setFullAddress("四川省成都市青羊区贝双街111号");
+        line.setProductName("小羯羊全羊");
+        line.setQuantity(new BigDecimal("2"));
+        line.setAddressStatus(OrderAddressStatus.OK);
+        OrderBatch batch = new OrderBatch();
+        batch.getLines().add(line);
+        byte[] erp = new OrderExcelWriter().writeBoutiqueErp(batch, List.of(line));
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(erp))) {
+            Sheet sheet = wb.getSheet("导入模板");
+            assertEquals("小巴依", sheet.getRow(1).getCell(1).getStringCellValue());
+            assertEquals("4000005181", sheet.getRow(1).getCell(2).getStringCellValue());
+        }
+        OrderLine named = new OrderLine();
+        named.setSenderName("小巴依");
+        named.setSenderMobile("4000005181");
+        named.setMemberName("罗彦鹏");
+        named.setBuyerNick("17780659293");
+        OrderTextParser.fillMemberNameFromSender(named);
+        assertEquals("罗彦鹏", named.getMemberName());
+    }
+
+    @Test
     void erpPayTimeValueIsOrderCollectedAtAndHeaderStays() throws Exception {
         String sample = """
                 发件人：杨继军13970080919
@@ -801,6 +831,63 @@ class OrderImportP0Test {
         OrderLine kept = new OrderTextParser().parse(withMember).getLines().get(0);
         assertEquals("韦女士", kept.getMemberName());
         assertEquals("15309911525", kept.getBuyerNick());
+    }
+
+    @Test
+    void severalSenderBlocksSharePayMemberAndSales() {
+        String sample = """
+                发件人：小巴依4000005181
+                收件人：罗先生17780659293
+                地址：四川省成都市青羊区贝双街111号二十一世纪花园四期世纪城
+                产品：小羯羊全羊2件
+                备注：从新疆发货，最新日期
+
+                发件人：小巴依4000005181
+                收件人：黄杨13808007422
+                地址：四川省成都市天府新区华阳新希望大道2段府河音乐花园
+                产品：小羯羊全羊1件
+                备注：从新疆发货，最新日期
+
+                发件人：小巴依4000005181
+                收件人：樊先生18117908988
+                地址：四川省成都市锦江区大观街158号花香苑四区8-3-206
+                产品：小羯羊全羊1件
+                备注：从新疆发货，最新日期
+
+                款已付：17:58
+                积分到：罗彦鹏17780659293
+                营业员：小巴依丹丹
+                """;
+        OrderBatch batch = new OrderTextParser().parse(sample);
+        assertEquals(3, batch.getLines().size());
+        assertEquals("17:58", batch.getPayTime());
+        assertEquals("罗先生", batch.getLines().get(0).getReceiverName());
+        assertEquals("17780659293", batch.getLines().get(0).getReceiverMobile());
+        assertEquals("小羯羊全羊", batch.getLines().get(0).getProductName());
+        assertEquals(new BigDecimal("2"), batch.getLines().get(0).getQuantity());
+        assertEquals("黄杨", batch.getLines().get(1).getReceiverName());
+        assertEquals(new BigDecimal("1"), batch.getLines().get(1).getQuantity());
+        assertEquals("樊先生", batch.getLines().get(2).getReceiverName());
+        assertEquals("18117908988", batch.getLines().get(2).getReceiverMobile());
+        for (OrderLine line : batch.getLines()) {
+            assertEquals("小巴依", line.getSenderName());
+            assertEquals("4000005181", line.getSenderMobile());
+            assertEquals("从新疆发货，最新日期", line.getRemark());
+            assertEquals("罗彦鹏", line.getMemberName());
+            assertEquals("17780659293", line.getBuyerNick());
+            assertEquals("小巴依丹丹", line.getSalesperson());
+            assertTrue(line.getRawAddress().contains("四川省成都市"));
+        }
+        assertTrue(OrderImportService.keepLabeledMultiOrder(3, 3, 3));
+        assertTrue(OrderImportService.keepLabeledMultiOrder(3, 3, 1));
+        String copied = OrderImportService.formatCopyText(batch);
+        OrderBatch again = new OrderTextParser().parse(copied);
+        assertEquals(3, again.getLines().size());
+        assertEquals("罗彦鹏", again.getLines().get(2).getMemberName());
+        assertEquals("17780659293", again.getLines().get(2).getBuyerNick());
+        assertEquals("小巴依丹丹", again.getLines().get(0).getSalesperson());
+        assertEquals("17:58", again.getPayTime());
+        assertEquals("樊先生", again.getLines().get(2).getReceiverName());
     }
 
     private static com.base.admin.domain.vo.RobotOrderTradePeriodVO period(String code, String start, String end) {

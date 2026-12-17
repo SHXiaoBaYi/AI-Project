@@ -232,15 +232,9 @@ public class OrderExcelWriter {
                         : OrderTradeNoService.format(prefix, java.time.LocalDate.now(),
                         OrderTradeNoService.defaultPeriod(java.time.LocalTime.now()), fallbackSeq++);
                 setString(row.getCell(0), tradeNo);
+                OrderTextParser.fillMemberNameFromSender(line);
                 String memberName = nullToEmpty(line.getMemberName()).trim();
-                String storedNick = nullToEmpty(line.getBuyerNick()).trim();
-                if (!StringUtils.hasText(memberName) && !StringUtils.hasText(storedNick)) {
-                    memberName = nullToEmpty(batch.getMemberName()).trim();
-                }
-                if (!StringUtils.hasText(memberName) && !StringUtils.hasText(storedNick)) {
-                    memberName = personName(stripGluedMobile(line.getSenderName()));
-                }
-                if (!StringUtils.hasText(memberName) && sameMobile(storedNick, line.getSenderMobile())) {
+                if (!StringUtils.hasText(memberName)) {
                     memberName = personName(stripGluedMobile(line.getSenderName()));
                 }
                 String buyerNick = firstNonBlank(line.getSenderMobile(), mobileIn(line.getSenderName()));
@@ -434,12 +428,6 @@ public class OrderExcelWriter {
         }
         java.util.regex.Matcher matcher = GLUED_MOBILE.matcher(text);
         return matcher.find() ? matcher.group() : "";
-    }
-
-    private static boolean sameMobile(String left, String right) {
-        String a = digits(left);
-        String b = digits(right);
-        return StringUtils.hasText(a) && a.equals(b);
     }
 
     private static String digits(String text) {
