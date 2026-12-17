@@ -5,6 +5,7 @@ import com.base.admin.annotation.RequiresPermission;
 import com.base.admin.common.PageResult;
 import com.base.admin.common.Result;
 import com.base.admin.domain.dto.RobotOrderDebaoLookupDTO;
+import com.base.admin.domain.dto.RobotOrderCollectedUpdateDTO;
 import com.base.admin.domain.dto.RobotOrderManualCollectDTO;
 import com.base.admin.domain.dto.RobotOrderImportHintDTO;
 import com.base.admin.domain.dto.RobotOrderImportRuleDTO;
@@ -380,6 +381,15 @@ public class RobotAdminController {
     @Log(title = "删除空收集", businessType = 3)
     public Result<RobotOrderCollectedPurgeVO> purgeEmptyCollected() {
         return Result.ok(orderCollectedAdminService.purgeEmpty());
+    }
+
+    @Operation(summary = "改正一条收集记录，并改写对应原文")
+    @PutMapping("/order-collected/{id}")
+    @RequiresPermission("robot:collect:edit")
+    @Log(title = "改正收集记录", businessType = 2)
+    public Result<Void> updateCollected(@PathVariable Long id, @RequestBody RobotOrderCollectedUpdateDTO dto) {
+        orderCollectedAdminService.updateLine(id, dto == null ? new RobotOrderCollectedUpdateDTO() : dto);
+        return Result.ok();
     }
 
     @Operation(summary = "删除一条收集记录")

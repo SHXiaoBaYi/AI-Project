@@ -1,5 +1,12 @@
 import { useRef, useState } from 'react';
-import { ProFormSelect, ProFormTextArea, type ActionType, type ProColumnType } from '@ant-design/pro-components';
+import {
+  ProFormDigit,
+  ProFormSelect,
+  ProFormText,
+  ProFormTextArea,
+  type ActionType,
+  type ProColumnType,
+} from '@ant-design/pro-components';
 import { App, Popconfirm, Tag } from 'antd';
 import BaseProTable from '@/components/BaseProTable';
 import BaseModalForm from '@/components/BaseModalForm';
@@ -11,6 +18,7 @@ import {
   listRobotOrderCollectedApi,
   manualCollectRobotOrderApi,
   purgeEmptyRobotOrderCollectedApi,
+  updateRobotOrderCollectedApi,
   type RobotOrderCollected,
 } from '@/api/robot';
 
@@ -24,17 +32,24 @@ export default function RobotOrderCollectedPage() {
   const actionRef = useRef<ActionType>(null);
   const { message } = App.useApp();
   const [manualOpen, setManualOpen] = useState(false);
+  const [editing, setEditing] = useState<RobotOrderCollected | null>(null);
 
   const columns: ProColumnType<RobotOrderCollected>[] = [
     {
       title: '操作',
       valueType: 'option',
-      width: 80,
+      width: 120,
       fixed: 'left',
       search: false,
       render: (_, row) => (
         <ActionButtons
           items={[
+            {
+              key: 'edit',
+              perm: 'robot:collect:edit',
+              label: '修改',
+              onClick: () => setEditing(row),
+            },
             {
               key: 'delete',
               perm: 'robot:collect:purge',
@@ -82,6 +97,7 @@ export default function RobotOrderCollectedPage() {
     { title: '数量', dataIndex: 'quantity', width: 70, search: false },
     { title: '营业员', dataIndex: 'salesperson', width: 90, search: false },
     { title: '会员', dataIndex: 'memberName', width: 90, search: false },
+    { title: '会员号', dataIndex: 'memberMobile', width: 120, search: false },
     { title: '收集时间', dataIndex: 'createTime', width: 170, search: false },
     {
       title: '关键字',
@@ -97,7 +113,7 @@ export default function RobotOrderCollectedPage() {
         actionRef={actionRef}
         rowKey='id'
         columns={columns}
-        scroll={{ x: 1880 }}
+        scroll={{ x: 2100 }}
         headerTitle='三个机器人收集的订单'
         toolBarRender={() => [
           <PermissionButton
@@ -172,6 +188,95 @@ export default function RobotOrderCollectedPage() {
           label='订单原文'
           rules={[{ required: true, message: '请粘贴订单原文' }]}
           fieldProps={{ rows: 12 }}
+        />
+      </BaseModalForm>
+      <BaseModalForm
+        title='修改收集'
+        open={editing != null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setEditing(null);
+          }
+        }}
+        width={640}
+        initialValues={editing || undefined}
+        onFinish={async (values) => {
+          if (!editing) {
+            return false;
+          }
+          await updateRobotOrderCollectedApi(editing.id, {
+            senderName: String(values.senderName ?? ''),
+            senderMobile: String(values.senderMobile ?? ''),
+            receiverName: String(values.receiverName ?? ''),
+            receiverMobile: String(values.receiverMobile ?? ''),
+            address: String(values.address ?? ''),
+            productName: String(values.productName ?? ''),
+            quantity: values.quantity == null || values.quantity === '' ? undefined : Number(values.quantity),
+            salesperson: String(values.salesperson ?? ''),
+            memberName: String(values.memberName ?? ''),
+            memberMobile: String(values.memberMobile ?? ''),
+            remark: String(values.remark ?? ''),
+          });
+          message.success('已改正');
+          setEditing(null);
+          actionRef.current?.reload();
+          return true;
+        }}
+      >
+        <p className='mb-3 text-sm text-neutral-500'>
+          只改这一条收货人。原文里对应的姓名、电话、地址、商品和数量会一起改，还没出的报单、审单、下载 ERP
+          用改后的内容。发货人、营业员、会员号写在整段原文上，同一条消息里的其他行也会跟着变。
+        </p>
+        <div className='grid grid-cols-2 gap-x-3'>
+          <ProFormText
+            name='senderName'
+            label='发货人'
+          />
+          <ProFormText
+            name='senderMobile'
+            label='发货电话'
+          />
+          <ProFormText
+            name='receiverName'
+            label='收货人'
+          />
+          <ProFormText
+            name='receiverMobile'
+            label='收货电话'
+          />
+          <ProFormText
+            name='productName'
+            label='商品'
+            rules={[{ required: true, message: '请填写商品' }]}
+          />
+          <ProFormDigit
+            name='quantity'
+            label='数量'
+            min={0}
+            fieldProps={{ precision: 3 }}
+          />
+          <ProFormText
+            name='salesperson'
+            label='营业员'
+          />
+          <ProFormText
+            name='memberName'
+            label='会员'
+          />
+          <ProFormText
+            name='memberMobile'
+            label='会员号'
+          />
+        </div>
+        <ProFormTextArea
+          name='address'
+          label='地址'
+          fieldProps={{ rows: 2 }}
+        />
+        <ProFormTextArea
+          name='remark'
+          label='备注'
+          fieldProps={{ rows: 2 }}
         />
       </BaseModalForm>
     </>

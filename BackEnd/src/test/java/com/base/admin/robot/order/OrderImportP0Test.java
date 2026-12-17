@@ -1332,6 +1332,44 @@ class OrderImportP0Test {
     }
 
     @Test
+    void correctingOneCollectedReceiverRewritesOnlyThatBlock() {
+        OrderCollectedTextRewriter.Snapshot before = new OrderCollectedTextRewriter.Snapshot(
+                "小巴依", "4000005181", "邹敏", "15873356997",
+                "湖南省株洲市荷塘区月塘街道财富世家一栋二单元一楼",
+                "乳羔羊全羊", "3", "初儿", "", "3999989429", "收件人：王丽");
+        OrderCollectedTextRewriter.Snapshot after = new OrderCollectedTextRewriter.Snapshot(
+                "小巴依", "4000005181", "邹敏", "15873356998",
+                "湖南省株洲市荷塘区月塘街道财富世家二栋",
+                "草饲牛精选", "2", "初儿", "", "3999989429", "改后备注");
+        String text = """
+                发件人：小巴依4000005181
+                收件人1：郭兴元15991856206
+                地址：陕西省西安市雁塔区
+                产品：
+                草饲牛精选 1件
+                收件人2：邹敏15873356997
+                地址：湖南省株洲市荷塘区月塘街道财富世家一栋二单元一楼
+                产品：
+                乳羔羊全羊 3件
+                备注：收件人：王丽
+                营业员：初儿
+                积分到：3999989429
+                """;
+        String rewritten = OrderCollectedTextRewriter.rewrite(text, before, after);
+        assertTrue(rewritten.contains("收件人1：郭兴元15991856206"));
+        assertTrue(rewritten.contains("陕西省西安市雁塔区"));
+        assertTrue(rewritten.contains("草饲牛精选 1件"));
+        assertTrue(rewritten.contains("收件人2：邹敏15873356998"));
+        assertTrue(rewritten.contains("财富世家二栋"));
+        assertTrue(rewritten.contains("草饲牛精选 2件"));
+        assertTrue(rewritten.contains("备注：改后备注"));
+        assertFalse(rewritten.contains("乳羔羊全羊"));
+        assertFalse(rewritten.contains("15873356997"));
+        assertTrue(rewritten.contains("营业员：初儿"));
+        assertTrue(rewritten.contains("积分到：3999989429"));
+    }
+
+    @Test
     void offlineKeFuShipSheetScreenshotParsesRowsNotTheSummary() {
         OrderFileContentParser parser = new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser());
         String grid = """

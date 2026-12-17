@@ -1,12 +1,14 @@
 package com.base.admin.robot.order;
 
 import com.base.admin.common.PageResult;
+import com.base.admin.domain.dto.RobotOrderCollectedUpdateDTO;
 import com.base.admin.domain.vo.RobotOrderCollectGroupVO;
 import com.base.admin.domain.vo.RobotOrderCollectedPurgeVO;
 import com.base.admin.domain.vo.RobotOrderCollectedVO;
 import com.base.admin.domain.vo.RobotOrderManualCollectVO;
 import com.base.admin.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -149,6 +151,65 @@ public class OrderCollectedAdminService {
     }
 
     @Transactional
+    public void updateLine(long id, RobotOrderCollectedUpdateDTO dto) {
+        List<Map<String, Object>> found = jdbc.queryForList("""
+                SELECT l.open_conversation_id AS cid, l.source_msg_id AS msgId,
+                       l.sender_name AS senderName, l.sender_mobile AS senderMobile,
+                       l.receiver_name AS receiverName, l.receiver_mobile AS receiverMobile,
+                       CASE WHEN TRIM(IFNULL(l.full_address, '')) <> '' THEN l.full_address ELSE l.raw_address END AS address,
+                       l.product_name AS productName, l.quantity, l.salesperson,
+                       l.member_name AS memberName, l.member_mobile AS memberMobile, l.remark
+                  FROM robot_order_line l
+                  JOIN robot_order_batch b ON b.id = l.batch_id
+                 WHERE l.id = ? AND l.is_active = 1
+                   AND b.agent_code IN (%s)
+                """.formatted(AGENTS), id);
+        if (found.isEmpty()) {
+            throw new BusinessException("这条收集记录不在了。");
+        }
+        Map<String, Object> row = found.get(0);
+        OrderCollectedTextRewriter.Snapshot before = snapshot(row);
+        OrderCollectedTextRewriter.Snapshot after = edited(before, dto);
+        if (!StringUtils.hasText(after.receiverName()) && !StringUtils.hasText(after.receiverMobile())) {
+            throw new BusinessException("请填写收货人或收货电话。");
+        }
+        if (!StringUtils.hasText(after.productName())) {
+            throw new BusinessException("请填写商品。");
+        }
+        BigDecimal quantity = parseQuantity(after.quantity());
+        String lineKey = truncate(after.receiverName() + "|" + after.receiverMobile() + "|" + after.productName(), 190);
+        try {
+            jdbc.update("""
+                    UPDATE robot_order_line
+                       SET sender_name = ?, sender_mobile = ?, receiver_name = ?, receiver_mobile = ?,
+                           raw_address = ?, full_address = ?, product_name = ?, quantity = ?,
+                           salesperson = ?, member_name = ?, member_mobile = ?, remark = ?,
+                           line_key = ?, update_time = NOW()
+                     WHERE id = ? AND is_active = 1
+                    """,
+                    after.senderName(), after.senderMobile(), after.receiverName(), after.receiverMobile(),
+                    after.address(), after.address(), after.productName(), quantity,
+                    after.salesperson(), after.memberName(), after.memberMobile(), after.remark(),
+                    lineKey, id);
+        } catch (DuplicateKeyException ex) {
+            throw new BusinessException("同一条消息里已经有相同的收货人和商品。");
+        }
+        String cid = str(row.get("cid"));
+        String msgId = str(row.get("msgId"));
+        if (StringUtils.hasText(msgId) && sharedChanged(before, after)) {
+            jdbc.update("""
+                    UPDATE robot_order_line
+                       SET sender_name = ?, sender_mobile = ?, salesperson = ?,
+                           member_name = ?, member_mobile = ?, update_time = NOW()
+                     WHERE is_active = 1 AND open_conversation_id = ? AND source_msg_id = ? AND id <> ?
+                    """,
+                    after.senderName(), after.senderMobile(), after.salesperson(),
+                    after.memberName(), after.memberMobile(), cid, msgId, id);
+        }
+        rewriteStoredText(cid, before, after);
+    }
+
+    @Transactional
     public void deleteLine(long id) {
         List<Map<String, Object>> found = jdbc.queryForList("""
                 SELECT l.batch_id AS batchId
@@ -206,6 +267,7 @@ public class OrderCollectedAdminService {
                        l.salesperson,
                        l.member_name AS memberName,
                        l.member_mobile AS memberMobile,
+                       l.remark,
                        l.biz_date AS bizDate,
                        l.period_code AS periodCode,
                        l.staff_id AS staffId,
@@ -308,6 +370,7 @@ public class OrderCollectedAdminService {
         vo.setSalesperson(str(row.get("salesperson")));
         vo.setMemberName(str(row.get("memberName")));
         vo.setMemberMobile(str(row.get("memberMobile")));
+        vo.setRemark(str(row.get("remark")));
         vo.setBizDate(str(row.get("bizDate")));
         vo.setPeriodCode(str(row.get("periodCode")));
         vo.setStaffId(str(row.get("staffId")));
@@ -323,6 +386,101 @@ public class OrderCollectedAdminService {
             case "ERP" -> "ERP订单助手";
             default -> code;
         };
+    }
+
+    private void rewriteStoredText(String cid, OrderCollectedTextRewriter.Snapshot before,
+                                   OrderCollectedTextRewriter.Snapshot after) {
+        if (!StringUtils.hasText(cid)) {
+            return;
+        }
+        String needle = before.receiverMobile() == null ? "" : before.receiverMobile().replaceAll("\\D", "");
+        if (needle.length() < 7) {
+            needle = before.receiverName() == null ? "" : before.receiverName().trim();
+        }
+        if (needle.length() < 2) {
+            return;
+        }
+        String like = "%" + needle + "%";
+        rewriteColumn("robot_order_inbox", true, cid, like, before, after);
+        rewriteColumn("robot_order_group_msg", true, cid, like, before, after);
+        rewriteColumn("robot_order_raw", true, cid, like, before, after);
+        rewriteColumn("robot_message_log", false, cid, like, before, after);
+    }
+
+    private void rewriteColumn(String table, boolean activeOnly, String cid, String like,
+                               OrderCollectedTextRewriter.Snapshot before,
+                               OrderCollectedTextRewriter.Snapshot after) {
+        String where = activeOnly ? " AND is_active = 1 " : "";
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, content FROM " + table
+                        + " WHERE open_conversation_id = ? " + where + " AND content LIKE ? ORDER BY id DESC LIMIT 30",
+                cid, like);
+        for (Map<String, Object> row : rows) {
+            String content = str(row.get("content"));
+            String rewritten = OrderCollectedTextRewriter.rewrite(content, before, after);
+            if (rewritten.equals(content)) {
+                continue;
+            }
+            if ("robot_message_log".equals(table) && rewritten.length() > 2000) {
+                continue;
+            }
+            jdbc.update("UPDATE " + table + " SET content = ? WHERE id = ?", rewritten, row.get("id"));
+        }
+    }
+
+    private static OrderCollectedTextRewriter.Snapshot snapshot(Map<String, Object> row) {
+        return new OrderCollectedTextRewriter.Snapshot(
+                str(row.get("senderName")), str(row.get("senderMobile")),
+                str(row.get("receiverName")), str(row.get("receiverMobile")),
+                str(row.get("address")), str(row.get("productName")),
+                str(row.get("quantity")), str(row.get("salesperson")),
+                str(row.get("memberName")), str(row.get("memberMobile")),
+                str(row.get("remark")));
+    }
+
+    private static OrderCollectedTextRewriter.Snapshot edited(OrderCollectedTextRewriter.Snapshot before,
+                                                              RobotOrderCollectedUpdateDTO dto) {
+        return new OrderCollectedTextRewriter.Snapshot(
+                pick(dto.getSenderName(), before.senderName()),
+                pick(dto.getSenderMobile(), before.senderMobile()),
+                pick(dto.getReceiverName(), before.receiverName()),
+                pick(dto.getReceiverMobile(), before.receiverMobile()),
+                pick(dto.getAddress(), before.address()),
+                pick(dto.getProductName(), before.productName()),
+                dto.getQuantity() == null ? before.quantity() : dto.getQuantity().stripTrailingZeros().toPlainString(),
+                pick(dto.getSalesperson(), before.salesperson()),
+                pick(dto.getMemberName(), before.memberName()),
+                pick(dto.getMemberMobile(), before.memberMobile()),
+                pick(dto.getRemark(), before.remark()));
+    }
+
+    private static boolean sharedChanged(OrderCollectedTextRewriter.Snapshot before,
+                                         OrderCollectedTextRewriter.Snapshot after) {
+        return !before.senderName().equals(after.senderName())
+                || !before.senderMobile().equals(after.senderMobile())
+                || !before.salesperson().equals(after.salesperson())
+                || !before.memberName().equals(after.memberName())
+                || !before.memberMobile().equals(after.memberMobile());
+    }
+
+    private static String pick(String incoming, String previous) {
+        return incoming == null ? previous : incoming.trim();
+    }
+
+    private static BigDecimal parseQuantity(String quantity) {
+        if (!StringUtils.hasText(quantity)) {
+            return BigDecimal.ONE;
+        }
+        try {
+            return new BigDecimal(quantity.trim());
+        } catch (NumberFormatException ex) {
+            return BigDecimal.ONE;
+        }
+    }
+
+    private static String truncate(String text, int max) {
+        String value = text == null ? "" : text.trim();
+        return value.length() <= max ? value : value.substring(0, max);
     }
 
     private static String str(Object value) {

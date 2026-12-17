@@ -279,6 +279,7 @@ export type RobotOrderCollected = {
   salesperson?: string;
   memberName?: string;
   memberMobile?: string;
+  remark?: string;
   bizDate?: string;
   periodCode?: string;
   staffId?: string;
@@ -308,6 +309,25 @@ export function purgeEmptyRobotOrderCollectedApi() {
 
 export function deleteRobotOrderCollectedApi(id: number) {
   return request.delete(`/robot/order-collected/${id}`);
+}
+
+export function updateRobotOrderCollectedApi(
+  id: number,
+  data: {
+    senderName?: string;
+    senderMobile?: string;
+    receiverName?: string;
+    receiverMobile?: string;
+    address?: string;
+    productName?: string;
+    quantity?: number;
+    salesperson?: string;
+    memberName?: string;
+    memberMobile?: string;
+    remark?: string;
+  },
+) {
+  return request.put(`/robot/order-collected/${id}`, data);
 }
 
 export type RobotOrderCollectGroup = {

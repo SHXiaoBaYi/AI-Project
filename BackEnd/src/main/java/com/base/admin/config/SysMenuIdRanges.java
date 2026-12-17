@@ -37,8 +37,9 @@ public final class SysMenuIdRanges {
                     || (menuId >= 355 && menuId <= 369);
             case BOARD -> menuId >= 160 && menuId <= 169;
             case HR -> (menuId >= 200 && menuId <= 249) || (menuId >= 261 && menuId <= 279);
-            // 250–260 核心；290–295 导单配置与收集列表；350 手动收录。296–299 仍预留，不要占用。
-            case ROBOT -> (menuId >= 250 && menuId <= 260) || (menuId >= 290 && menuId <= 295) || menuId == 350;
+            // 250–260 核心；290–295 导单配置与收集列表；350 手动收录；351 改正收集。296–299 仍预留，不要占用。
+            case ROBOT -> (menuId >= 250 && menuId <= 260) || (menuId >= 290 && menuId <= 295)
+                    || menuId == 350 || menuId == 351;
             case TRAIN -> (menuId >= 300 && menuId <= 309) || (menuId >= 320 && menuId <= 349);
             case RESERVED -> false;
         };

@@ -54,6 +54,9 @@ public class RobotOrderCollectedVO {
     @Schema(description = "会员电话")
     private String memberMobile;
 
+    @Schema(description = "备注")
+    private String remark;
+
     @Schema(description = "业务日", example = "2026-12-16")
     private String bizDate;
 
