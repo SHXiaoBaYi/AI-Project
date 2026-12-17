@@ -270,8 +270,13 @@ public class OrderImportService {
 
     GeneratedFiles generateFromWindow(List<String> texts, List<java.time.LocalDateTime> collectedAt, String periodCode)
             throws Exception {
+        return generateFromWindow(texts, collectedAt, periodCode, null);
+    }
+
+    GeneratedFiles generateFromWindow(List<String> texts, List<java.time.LocalDateTime> collectedAt, String periodCode,
+                                      java.time.LocalDate tradeDate) throws Exception {
         OrderBatch merged = OrderWindowMerger.merge(texts, collectedAt, this::parseOnePreferAi);
-        return finish(merged, periodCode);
+        return finish(merged, periodCode, tradeDate);
     }
 
     public GeneratedFiles generateFromShipSheet(byte[] xlsxBytes) throws Exception {
@@ -303,7 +308,8 @@ public class OrderImportService {
         if (current.range() != null) {
             GeneratedFiles files = shipOnly
                     ? generateShipFromTexts(current.texts())
-                    : generateFromWindow(current.texts(), current.collectedAt(), current.range().code());
+                    : generateFromWindow(current.texts(), current.collectedAt(), current.range().code(),
+                    current.range().start().toLocalDate());
             if (!files.batch().getLines().isEmpty()) {
                 return new PeriodGeneration(attachFileNote(files, current.fileNote()), current.range(), true);
             }
@@ -313,7 +319,8 @@ public class OrderImportService {
         String previousCode = previous.range() == null ? "" : previous.range().code();
         GeneratedFiles files = shipOnly
                 ? generateShipFromTexts(previous.texts())
-                : generateFromWindow(previous.texts(), previous.collectedAt(), previousCode);
+                : generateFromWindow(previous.texts(), previous.collectedAt(), previousCode,
+                previous.range() == null ? null : previous.range().start().toLocalDate());
         if (files.batch().getLines().isEmpty()) {
             files = new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
                     files.hasBoutique(), files.hasCold(),
@@ -384,7 +391,8 @@ public class OrderImportService {
     public GeneratedFiles generateForGroupWindow(String openConversationId) throws Exception {
         OrderInboxService.PeriodLoad loaded = orderInboxService.loadPreviousPeriodTexts(openConversationId);
         String periodCode = loaded.range() == null ? "" : loaded.range().code();
-        GeneratedFiles files = generateFromWindow(loaded.texts(), loaded.collectedAt(), periodCode);
+        GeneratedFiles files = generateFromWindow(loaded.texts(), loaded.collectedAt(), periodCode,
+                loaded.range() == null ? null : loaded.range().start().toLocalDate());
         if (files.batch().getLines().isEmpty()) {
             String note = "上个时间段（" + loaded.range().label() + "）内没有已记录的订单。";
             return new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
@@ -492,6 +500,10 @@ public class OrderImportService {
     }
 
     private GeneratedFiles finish(OrderBatch batch, String periodCode) throws Exception {
+        return finish(batch, periodCode, null);
+    }
+
+    private GeneratedFiles finish(OrderBatch batch, String periodCode, java.time.LocalDate tradeDate) throws Exception {
         addressEngine.enrichAll(batch);
         try {
             goodsCodeService.enrich(batch);
@@ -511,7 +523,7 @@ public class OrderImportService {
             }
         }
         if (tradeNoService != null) {
-            tradeNoService.assign(boutique, cold, periodCode);
+            tradeNoService.assign(boutique, cold, periodCode, tradeDate);
         } else {
             OrderTradeNoService.assignLocal(boutique, cold);
         }

@@ -33,23 +33,23 @@ public class OrderTradeNoService {
         assign(boutique, cold, "");
     }
 
-    /** periodCode 有值时按该时段编号，否则按当前时刻落在的时段。 */
+    /** periodCode 有值时按该时段编号，否则按当前时刻落在的时段。每个时段的文件都从 001 起。 */
     public void assign(List<OrderLine> boutique, List<OrderLine> cold, String periodCode) {
-        LocalDate today = LocalDate.now();
+        assign(boutique, cold, periodCode, null);
+    }
+
+    public void assign(List<OrderLine> boutique, List<OrderLine> cold, String periodCode, LocalDate tradeDate) {
+        LocalDate date = tradeDate == null ? LocalDate.now() : tradeDate;
         String period = StringUtils.hasText(periodCode) ? periodCode.trim() : currentPeriod(LocalTime.now());
-        int groups = countGroups(boutique) + countGroups(cold);
-        int start = allocate(today.toString(), period, Math.max(groups, 0));
-        int seq = start;
-        seq = assignLines(boutique, BOUTIQUE_PREFIX, today, period, seq);
-        assignLines(cold, COLD_PREFIX, today, period, seq);
+        assignLines(boutique, BOUTIQUE_PREFIX, date, period, 1);
+        assignLines(cold, COLD_PREFIX, date, period, 1);
     }
 
     public static void assignLocal(List<OrderLine> boutique, List<OrderLine> cold) {
         LocalDate today = LocalDate.now();
         String period = defaultPeriod(LocalTime.now());
-        int seq = 1;
-        seq = assignLines(boutique, BOUTIQUE_PREFIX, today, period, seq);
-        assignLines(cold, COLD_PREFIX, today, period, seq);
+        assignLines(boutique, BOUTIQUE_PREFIX, today, period, 1);
+        assignLines(cold, COLD_PREFIX, today, period, 1);
     }
 
     public String currentPeriod(LocalTime now) {
@@ -90,37 +90,6 @@ public class OrderTradeNoService {
         return prefix + date + period + "-" + String.format("%03d", seq);
     }
 
-    private int allocate(String date, String period, int count) {
-        if (count <= 0 || jdbc == null) {
-            return 1;
-        }
-        synchronized (this) {
-            try {
-                Integer next = jdbc.query("""
-                        SELECT next_seq FROM robot_order_trade_seq
-                         WHERE biz_date = ? AND period_code = ?
-                        """, rs -> rs.next() ? rs.getInt(1) : null, date, period);
-                if (next == null || next < 1) {
-                    jdbc.update("""
-                            INSERT INTO robot_order_trade_seq (biz_date, period_code, next_seq)
-                            VALUES (?, ?, ?)
-                            ON DUPLICATE KEY UPDATE next_seq = next_seq
-                            """, date, period, 1 + count);
-                    return 1;
-                }
-                jdbc.update("""
-                        UPDATE robot_order_trade_seq
-                           SET next_seq = ?
-                         WHERE biz_date = ? AND period_code = ?
-                        """, next + count, date, period);
-                return next;
-            } catch (Exception ex) {
-                log.warn("allocate trade seq failed: {}", ex.getMessage());
-                return 1;
-            }
-        }
-    }
-
     private static int assignLines(List<OrderLine> lines, String prefix, LocalDate date, String period, int seq) {
         if (lines == null || lines.isEmpty()) {
             return seq;
@@ -139,19 +108,6 @@ public class OrderTradeNoService {
             line.setTradeNo(tradeNo);
         }
         return seq;
-    }
-
-    private static int countGroups(List<OrderLine> lines) {
-        if (lines == null || lines.isEmpty()) {
-            return 0;
-        }
-        Map<String, Boolean> seen = new LinkedHashMap<>();
-        for (OrderLine line : lines) {
-            if (line != null) {
-                seen.put(groupKey(line), Boolean.TRUE);
-            }
-        }
-        return seen.size();
     }
 
     private static String groupKey(OrderLine line) {

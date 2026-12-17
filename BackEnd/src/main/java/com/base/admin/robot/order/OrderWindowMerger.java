@@ -198,6 +198,7 @@ public final class OrderWindowMerger {
             if (!StringUtils.hasText(line.getBuyerNick()) && StringUtils.hasText(memberMobile)) {
                 line.setBuyerNick(memberMobile);
             }
+            OrderTextParser.fillSenderAsMember(line);
         }
     }
 

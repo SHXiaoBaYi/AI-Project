@@ -23,7 +23,7 @@ public class OrderAddressEngine {
 
     private static final Pattern MOBILE = Pattern.compile("(?:1\\d{10}|400\\d{7})");
     /** 地址末尾的「收件人：王丽彩」是地址的一部分，不交给补地址模型。 */
-    private static final Pattern ADDRESS_TAIL = Pattern.compile("((?:收件人|收货人)(?:姓名)?[:：][^:：]{1,24})$");
+    private static final Pattern ADDRESS_TAIL = Pattern.compile("((?:收件人|收货人)(?:姓名)?[:：][^:：]{1,40})$");
     /** 详细地址需含可派送粒度 */
     private static final Pattern DETAIL_OK = Pattern.compile(
             "[0-9０-９]+\\s*号|[0-9０-９]+\\s*[-－]\\s*[0-9０-９]+|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|校区|山庄|园|苑|大厦|广场|花园|院|巷|道\\d|路\\d|镇[\u4e00-\u9fa5]{2,}");

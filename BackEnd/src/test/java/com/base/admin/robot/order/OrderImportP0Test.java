@@ -679,7 +679,7 @@ class OrderImportP0Test {
             assertEquals("15578870101", sheet.getRow(1).getCell(2).getStringCellValue());
             assertEquals("苏先生", sheet.getRow(1).getCell(3).getStringCellValue());
             assertEquals("韦女士", sheet.getRow(2).getCell(1).getStringCellValue());
-            assertEquals("15309911525", sheet.getRow(2).getCell(2).getStringCellValue());
+            assertEquals("4000005181", sheet.getRow(2).getCell(2).getStringCellValue());
             assertEquals("小隐", sheet.getRow(2).getCell(3).getStringCellValue());
             assertEquals("4000005181", sheet.getRow(2).getCell(7).getStringCellValue());
         }
@@ -751,7 +751,56 @@ class OrderImportP0Test {
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), curAtSplit.start());
         assertEquals("kfb2026-12-11B-001",
                 OrderTradeNoService.format("kfb", java.time.LocalDate.of(2026, 12, 11), "B", 1));
+        OrderLine afternoon1 = tradeLine("甲", "13800000001");
+        OrderLine afternoon2 = tradeLine("乙", "13800000002");
+        OrderLine overnight = tradeLine("丙", "13800000003");
+        OrderTradeNoService numbers = new OrderTradeNoService(null, null);
+        numbers.assign(List.of(afternoon1, afternoon2), List.of(), "B", java.time.LocalDate.of(2026, 12, 17));
+        numbers.assign(List.of(overnight), List.of(), "A", java.time.LocalDate.of(2026, 12, 17));
+        assertEquals("kfb2026-12-17B-001", afternoon1.getTradeNo());
+        assertEquals("kfb2026-12-17B-002", afternoon2.getTradeNo());
+        assertEquals("kfb2026-12-17A-001", overnight.getTradeNo());
+        numbers.assign(List.of(afternoon1), List.of(), "B", java.time.LocalDate.of(2026, 12, 17));
+        assertEquals("kfb2026-12-17B-001", afternoon1.getTradeNo());
         assertEquals("G001", OrderGoodsCodeService.parseGoodsCode("{\"goodsCode\":\"G001\"}"));
+    }
+
+    private static OrderLine tradeLine(String receiver, String mobile) {
+        OrderLine line = new OrderLine();
+        line.setReceiverName(receiver);
+        line.setReceiverMobile(mobile);
+        line.setRawAddress(receiver + "地址");
+        return line;
+    }
+
+    @Test
+    void senderIsMemberWhenNoneWasRecognized() throws Exception {
+        String sample = """
+                发件人：小巴依4000005181
+                收件人：王丽彩13900001111
+                地址：浙江省-杭州市-萧山区瓜沥镇党山路182号
+                产品：乳羔羊全羊1件
+                """;
+        OrderLine collected = new OrderTextParser().parse(sample).getLines().get(0);
+        assertEquals("小巴依", collected.getMemberName());
+        assertEquals("4000005181", collected.getBuyerNick());
+        OrderImportService.GeneratedFiles files = newService().generateFromWindow(List.of(sample), "B");
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(files.boutiqueErp()))) {
+            Sheet sheet = wb.getSheet("导入模板");
+            assertTrue(sheet.getRow(1).getCell(0).getStringCellValue().endsWith("B-001"));
+            assertEquals("小巴依", sheet.getRow(1).getCell(1).getStringCellValue());
+            assertEquals("4000005181", sheet.getRow(1).getCell(2).getStringCellValue());
+        }
+        String withMember = """
+                发件人：小巴依4000005181
+                收件人：小隐18210441828
+                地址：北京市怀柔区九渡河镇黄花镇村226号
+                产品：乳羔羊全羊1件
+                新办会员：韦女士15309911525
+                """;
+        OrderLine kept = new OrderTextParser().parse(withMember).getLines().get(0);
+        assertEquals("韦女士", kept.getMemberName());
+        assertEquals("15309911525", kept.getBuyerNick());
     }
 
     private static com.base.admin.domain.vo.RobotOrderTradePeriodVO period(String code, String start, String end) {
@@ -1650,6 +1699,43 @@ class OrderImportP0Test {
         assertFalse(line.getRawAddress().contains("草饲牛精选"), line.getRawAddress());
         assertEquals("初儿", batch.getSalesperson());
         assertEquals("15578870101", batch.getMemberMobile());
+    }
+
+    @Test
+    void receiverNoteStaysInAddressWhenProductAndQuantityAreRemoved() {
+        assertEquals("陕西省西安市雁塔区兰亭南街9号楼10904室 收件人：王丽彩",
+                OrderTextParser.cutProduct(
+                        "陕西省西安市雁塔区兰亭南街9号楼10904室 草饲牛精选 1 收件人：王丽彩",
+                        "草饲牛精选"));
+        OrderFileContentParser parser = new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser());
+        String table = """
+                序号\t发件人\t电话\t收货人\t电话\t收货地址\t产品名称\t单价\t数量\t金额\t备注
+                1\t小巴依\t4000005181\t郭兴元\t15991856206\t陕西省西安市雁塔区兰亭南街9号楼10904室\t草饲牛精选\t899\t1\t899\t收件人：王丽彩
+                2\t小巴依\t4000005181\t王志岐\t15769457887\t新疆喀什\t草饲牛精选\t899\t1\t899\t哈泥提
+                """;
+        OrderBatch batch = OrderWindowMerger.merge(parser.parseRecognizedText(table), new OrderTextParser()::parse);
+        OrderLine first = batch.getLines().get(0);
+        assertTrue(first.getRawAddress().contains("10904室"), first.getRawAddress());
+        assertTrue(first.getRawAddress().contains("收件人：王丽彩"), first.getRawAddress());
+        assertFalse(first.getRawAddress().contains("草饲牛精选"), first.getRawAddress());
+        assertEquals("草饲牛精选", first.getProductName());
+        OrderLine second = batch.getLines().get(1);
+        assertEquals("哈泥提", second.getRemark());
+        assertFalse(second.getRawAddress().contains("收件人"), second.getRawAddress());
+
+        String labeled = """
+                发件人：小巴依4000005181
+                收件人1：郭兴元15991856206
+                地址：陕西省西安市雁塔区兰亭南街9号楼10904室
+                收件人：王丽彩
+                产品：
+                草饲牛精选 1件
+                """;
+        OrderBatch parsed = new OrderTextParser().parse(labeled);
+        assertEquals(1, parsed.getLines().size());
+        assertEquals("郭兴元", parsed.getLines().get(0).getReceiverName());
+        assertTrue(parsed.getLines().get(0).getRawAddress().contains("收件人：王丽彩"),
+                parsed.getLines().get(0).getRawAddress());
     }
 
     @Test

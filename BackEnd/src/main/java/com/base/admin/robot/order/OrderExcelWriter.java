@@ -233,14 +233,17 @@ public class OrderExcelWriter {
                         OrderTradeNoService.defaultPeriod(java.time.LocalTime.now()), fallbackSeq++);
                 setString(row.getCell(0), tradeNo);
                 String memberName = nullToEmpty(line.getMemberName()).trim();
-                String buyerNick = nullToEmpty(line.getBuyerNick()).trim();
-                if (!StringUtils.hasText(memberName) && !StringUtils.hasText(buyerNick)) {
+                String storedNick = nullToEmpty(line.getBuyerNick()).trim();
+                if (!StringUtils.hasText(memberName) && !StringUtils.hasText(storedNick)) {
                     memberName = nullToEmpty(batch.getMemberName()).trim();
-                    buyerNick = nullToEmpty(batch.getMemberMobile()).trim();
                 }
-                if (!StringUtils.hasText(memberName) && sameMobile(buyerNick, line.getSenderMobile())) {
+                if (!StringUtils.hasText(memberName) && !StringUtils.hasText(storedNick)) {
                     memberName = personName(stripGluedMobile(line.getSenderName()));
                 }
+                if (!StringUtils.hasText(memberName) && sameMobile(storedNick, line.getSenderMobile())) {
+                    memberName = personName(stripGluedMobile(line.getSenderName()));
+                }
+                String buyerNick = firstNonBlank(line.getSenderMobile(), mobileIn(line.getSenderName()));
                 setString(row.getCell(1), memberName);
                 setString(row.getCell(2), buyerNick);
                 setString(row.getCell(3), line.getReceiverName());

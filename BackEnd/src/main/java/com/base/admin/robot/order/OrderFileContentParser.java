@@ -489,6 +489,7 @@ public class OrderFileContentParser {
                 continue;
             }
             line.setRawAddress(OrderTextParser.cutProduct(line.getRawAddress(), line.getProductName()));
+            OrderTextParser.keepReceiverNote(line);
             line.setQuantity(StringUtils.hasText(qtyText) ? decimal(qtyText) : BigDecimal.ONE);
             line.setQuantityStated(StringUtils.hasText(qtyText));
             if (!StringUtils.hasText(line.getSenderName()) && !batch.getLines().isEmpty()) {

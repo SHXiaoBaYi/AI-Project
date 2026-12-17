@@ -42,6 +42,9 @@ public class OrderTextParser {
             "^(?:营业员|销售员)\\s*[:：]?\\s*(.+)$|^销售\\s*[:：]\\s*(.+)$");
     private static final Pattern REMARK = Pattern.compile(
             "^备注\\s*[:：]\\s*(.+)$");
+    /** 地址里的「收件人：王丽彩」不是新的一单，要留在地址末尾。 */
+    private static final Pattern ADDRESS_RECEIVER_NOTE = Pattern.compile(
+            "((?:收件人|收货人)(?:姓名)?\\s*[:：]\\s*[\\u4e00-\\u9fa5·]{1,16})");
 
     private static void applyMember(OrderBatch batch, String memberText) {
         String text = memberText == null ? "" : memberText.replaceFirst("^[\\s:：]+", "").trim();
@@ -163,6 +166,19 @@ public class OrderTextParser {
             }
             Matcher receiver = RECEIVER_HEAD.matcher(line);
             if (receiver.find()) {
+                String receiverBody = receiver.group(2).trim();
+                String[] named = OrderAddressEngine.splitNameMobile(receiverBody);
+                boolean addressNote = !StringUtils.hasText(named[1])
+                        && receiverBody.matches("[\\u4e00-\\u9fa5·]{1,16}")
+                        && draft != null
+                        && StringUtils.hasText(draft.receiverMobile);
+                if (addressNote) {
+                    String note = "收件人：" + receiverBody;
+                    if (!draft.address.contains(note)) {
+                        draft.address = (draft.address + " " + note).trim();
+                    }
+                    continue;
+                }
                 flush(drafts, draft);
                 draft = new ReceiverDraft();
                 String[] nm = OrderAddressEngine.splitNameMobile(receiver.group(2).trim());
@@ -175,7 +191,11 @@ public class OrderTextParser {
             }
             Matcher addr = ADDRESS_LINE.matcher(line);
             if (addr.find() && draft != null) {
+                String previousNote = receiverNote(draft.address);
                 draft.address = addr.group(1).trim().replaceAll("[；;]+$", "");
+                if (StringUtils.hasText(previousNote) && !draft.address.contains(previousNote)) {
+                    draft.address = (draft.address + " " + previousNote).trim();
+                }
                 inProducts = false;
                 continue;
             }
@@ -220,9 +240,10 @@ public class OrderTextParser {
                 batch.getLines().add(line);
             }
         }
-        if (!StringUtils.hasText(batch.getMemberMobile()) && StringUtils.hasText(senderMobile)) {
-            batch.setMemberMobile(senderMobile);
+        if (!StringUtils.hasText(batch.getMemberName()) && !StringUtils.hasText(batch.getMemberMobile())
+                && (StringUtils.hasText(senderName) || StringUtils.hasText(senderMobile))) {
             batch.setMemberName(senderName);
+            batch.setMemberMobile(senderMobile);
         }
         stampIdentity(batch);
         return batch;
@@ -241,8 +262,65 @@ public class OrderTextParser {
     }
 
     public static String cutProduct(String address, String product) {
+        if (!StringUtils.hasText(address)) {
+            return "";
+        }
+        String note = receiverNote(address);
+        String working = StringUtils.hasText(note) ? removeNote(address) : address;
+        String kept = stripProductQty(working, product);
+        if (StringUtils.hasText(note) && !kept.contains(note)) {
+            kept = (kept + " " + note).trim();
+        }
+        return kept;
+    }
+
+    /** 备注或商品格里的「收件人：姓名」挪回地址，真正的备注留在备注。 */
+    public static void keepReceiverNote(OrderLine line) {
+        if (line == null) {
+            return;
+        }
+        boolean fromRemark = StringUtils.hasText(receiverNote(line.getRemark()));
+        String note = fromRemark ? receiverNote(line.getRemark()) : receiverNote(line.getProductName());
+        if (!StringUtils.hasText(note)) {
+            return;
+        }
+        String address = line.getRawAddress() == null ? "" : line.getRawAddress();
+        if (!address.contains(note)) {
+            line.setRawAddress((address + " " + note).trim());
+        }
+        if (fromRemark) {
+            line.setRemark(removeNote(line.getRemark()));
+        } else if (StringUtils.hasText(removeNote(line.getProductName()))) {
+            line.setProductName(removeNote(line.getProductName()));
+        }
+    }
+
+    private static String removeNote(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        Matcher matcher = ADDRESS_RECEIVER_NOTE.matcher(text);
+        if (!matcher.find()) {
+            return text.trim();
+        }
+        return (text.substring(0, matcher.start()) + " " + text.substring(matcher.end()))
+                .replaceAll("\\s+", " ").trim();
+    }
+
+    static String receiverNote(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        Matcher matcher = ADDRESS_RECEIVER_NOTE.matcher(text);
+        if (!matcher.find()) {
+            return "";
+        }
+        return matcher.group(1).replaceAll("\\s+", "").replace(":", "：");
+    }
+
+    private static String stripProductQty(String address, String product) {
         if (!StringUtils.hasText(address) || !StringUtils.hasText(product)) {
-            return address == null ? "" : address;
+            return address == null ? "" : address.trim();
         }
         String name = product.trim();
         int at = address.lastIndexOf(name);
@@ -277,6 +355,28 @@ public class OrderTextParser {
             if (!StringUtils.hasText(line.getSalesperson()) && StringUtils.hasText(sales)) {
                 line.setSalesperson(sales);
             }
+            fillSenderAsMember(line);
+        }
+    }
+
+    /** 没识别到积分到、新办会员、扣款时，发货人就是会员。 */
+    static void fillSenderAsMember(OrderLine line) {
+        if (line == null || StringUtils.hasText(line.getMemberName()) || StringUtils.hasText(line.getBuyerNick())) {
+            return;
+        }
+        String senderName = line.getSenderName() == null ? "" : line.getSenderName().trim();
+        String senderMobile = line.getSenderMobile() == null ? "" : line.getSenderMobile().trim();
+        String[] glued = OrderAddressEngine.splitNameMobile(senderName + senderMobile);
+        String name = StringUtils.hasText(senderName) ? senderName : glued[0];
+        String mobile = StringUtils.hasText(senderMobile) ? senderMobile : glued[1];
+        if (StringUtils.hasText(mobile) && name.contains(mobile)) {
+            name = OrderAddressEngine.splitNameMobile(name)[0];
+        }
+        if (StringUtils.hasText(name)) {
+            line.setMemberName(name.trim());
+        }
+        if (StringUtils.hasText(mobile)) {
+            line.setBuyerNick(mobile.trim());
         }
     }
 
