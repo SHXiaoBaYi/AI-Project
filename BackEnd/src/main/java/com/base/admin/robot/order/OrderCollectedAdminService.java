@@ -183,6 +183,19 @@ public class OrderCollectedAdminService {
         return """
                 SELECT l.id,
                        b.agent_code AS agentCode,
+                       COALESCE(
+                         NULLIF(TRIM(gm.sender_nick), ''),
+                         NULLIF(TRIM(um.sender_nick), ''),
+                         NULLIF(TRIM(ding.display_name), ''),
+                         NULLIF(TRIM(su2.nickname), ''),
+                         NULLIF(TRIM(su2.username), ''),
+                         NULLIF(TRIM(l.staff_id), '')
+                       ) AS chatName,
+                       CASE
+                         WHEN b.conversation_type = '2'
+                           THEN IFNULL(NULLIF(TRIM(gp.title), ''), '群聊')
+                         ELSE '单聊'
+                       END AS chatPlace,
                        l.sender_name AS senderName,
                        l.sender_mobile AS senderMobile,
                        l.receiver_name AS receiverName,
@@ -209,6 +222,31 @@ public class OrderCollectedAdminService {
                       SELECT MAX(x.id) FROM robot_order_raw x
                        WHERE x.batch_id = l.batch_id AND x.is_active = 1
                  )
+                 LEFT JOIN robot_order_group_msg gm
+                   ON gm.is_active = 1
+                  AND gm.open_conversation_id = l.open_conversation_id
+                  AND gm.msg_id = l.source_msg_id
+                  AND l.source_msg_id <> ''
+                 LEFT JOIN robot_order_unmentioned um
+                   ON um.is_active = 1
+                  AND um.open_conversation_id = l.open_conversation_id
+                  AND um.msg_id = l.source_msg_id
+                  AND l.source_msg_id <> ''
+                 LEFT JOIN (
+                      SELECT d.dingtalk_user_id,
+                             MAX(COALESCE(NULLIF(TRIM(u.nickname), ''), NULLIF(TRIM(u.username), ''))) AS display_name
+                        FROM hr_user_dingtalk d
+                        JOIN sys_user u ON u.user_id = d.user_id AND u.is_active = 1
+                       WHERE d.is_active = 1 AND d.dingtalk_user_id <> ''
+                       GROUP BY d.dingtalk_user_id
+                 ) ding ON ding.dingtalk_user_id = l.staff_id AND l.staff_id <> ''
+                 LEFT JOIN sys_user su2
+                   ON su2.is_active = 1
+                  AND ding.display_name IS NULL
+                  AND l.staff_id REGEXP '^[0-9]{1,9}$'
+                  AND su2.user_id = CAST(l.staff_id AS UNSIGNED)
+                 LEFT JOIN robot_group_profile gp
+                   ON gp.is_active = 1 AND gp.open_conversation_id = l.open_conversation_id
                  WHERE l.is_active = 1
                    AND b.agent_code IN (%s)
                 """.formatted(AGENTS);
@@ -229,9 +267,12 @@ public class OrderCollectedAdminService {
                        OR l.receiver_name LIKE ? OR l.receiver_mobile LIKE ?
                        OR l.product_name LIKE ? OR l.raw_address LIKE ? OR l.full_address LIKE ?
                        OR l.salesperson LIKE ? OR l.member_name LIKE ? OR IFNULL(r.content, '') LIKE ?
+                       OR IFNULL(gm.sender_nick, '') LIKE ? OR IFNULL(um.sender_nick, '') LIKE ?
+                       OR IFNULL(gp.title, '') LIKE ? OR IFNULL(ding.display_name, '') LIKE ?
+                       OR IFNULL(su2.nickname, '') LIKE ? OR IFNULL(su2.username, '') LIKE ?
                      )
                     """);
-            for (int i = 0; i < 10; i++) {
+            for (int i = 0; i < 16; i++) {
                 args.add(like);
             }
         }
@@ -255,6 +296,8 @@ public class OrderCollectedAdminService {
         String code = str(row.get("agentCode"));
         vo.setAgentCode(code);
         vo.setAgentName(agentName(code));
+        vo.setChatName(str(row.get("chatName")));
+        vo.setChatPlace(str(row.get("chatPlace")));
         vo.setSenderName(str(row.get("senderName")));
         vo.setSenderMobile(str(row.get("senderMobile")));
         vo.setReceiverName(str(row.get("receiverName")));

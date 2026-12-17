@@ -174,19 +174,26 @@ public class AiChatService {
      * 识别截图中的订单文字，按原文逐行返回，不补充图里没有的内容。
      */
     public String transcribeOrderImage(byte[] image, String mimeType) {
-        String prompt = "这是下单群里的发货单或订单截图。请只输出图中看得见的文字，不要解释，不要编造。没有文字就输出空。"
-                + "如果是发货单全图（有发件人、收件人、地址、产品、数量），表里每一行货品都要写出来，不要合并，不要省略靠下的行。"
-                + "每一行货品单独成段，段与段之间空一行，格式固定为："
+        String prompt = "这是下单群里的发货单或订单截图。只输出图中看得见的文字，不要解释，不要编造，没有文字就输出空。"
+                + "如果图上有表头（序号、发件人、电话、收件人、收货地址、产品名称、单价、数量、金额、备注这类列），必须按表格逐行转写："
+                + "第一行是表头，之后每一行货品单独一行，列与列之间只能用制表符，空单元格也要留出制表符。"
+                + "有多少行货品就写多少行，不要合并，不要省略靠下的行，不要写成发件人/收件人段落，不要输出 markdown，不要输出共计、应付、总件数。"
+                + "地址格末尾如果写了「收件人：某某」，原样留在地址末尾。备注列原样保留。"
+                + "标题里的客服或营业员单独最后写一行：营业员：姓名。底部的积分到或会员号单独一行：积分到：数字。"
+                + "如果没有表头，而是发件人、收件人、地址、产品都写在正文里，每一行货品单独成段，段与段之间空一行，格式固定为："
                 + "发件人：姓名电话\\n收件人：姓名电话\\n地址：完整地址\\n产品：\\n商品名 数量件。"
-                + "同一收件人的多种商品写在同一段的产品下面，每种一行。"
-                + "图里如果有营业员、积分到、款已付，写在最后一段。"
-                + "如果图里没有发件人、收件人这几个字，而是很多行姓名、电话、地址、商品、数量，这是大客户名单，不要改写成发件人/收件人。"
-                + "一行一个人，列与列之间用制表符：姓名\\t电话\\t地址\\t商品\\t数量。不要合并行，不要省略靠下的行。"
-                + "如果不是这种发货单，也不是这种名单，而是无表头清单，则一行一个收货人：地址 姓名电话 商品 单独或送 数量。同一格里的多种商品写在同一行。";
-        return describeImage(image, mimeType, "tongyi", prompt, 8_000_000);
+                + "同一收件人的多种商品写在同一段的产品下面。营业员、积分到、款已付写在最后一段。"
+                + "如果图里没有这些表头，而是很多行姓名、电话、地址、商品、数量，不要改写成发件人/收件人，一行一个人，用制表符：姓名\\t电话\\t地址\\t商品\\t数量。"
+                + "如果是无表头清单，则一行一个收货人：地址 姓名电话 商品 单独或送 数量。";
+        return describeImage(image, mimeType, "tongyi", prompt, 8_000_000, 8192);
     }
 
     private String describeImage(byte[] image, String mimeType, String visionProvider, String prompt, int maxBytes) {
+        return describeImage(image, mimeType, visionProvider, prompt, maxBytes, null);
+    }
+
+    private String describeImage(byte[] image, String mimeType, String visionProvider, String prompt, int maxBytes,
+                                 Integer maxTokens) {
         if (image == null || image.length < 32 || image.length > maxBytes) {
             return "";
         }
@@ -210,7 +217,7 @@ public class AiChatService {
             }
             try {
                 ResolvedEndpoint ep = resolveEndpoint(target[0]);
-                String text = visionOnce(ep, target[1], dataUrl, prompt);
+                String text = visionOnce(ep, target[1], dataUrl, prompt, maxTokens);
                 if (StringUtils.hasText(text) && !text.contains("没有可转写的文字")) {
                     return text.trim();
                 }
@@ -226,6 +233,10 @@ public class AiChatService {
     }
 
     private String visionOnce(ResolvedEndpoint ep, String model, String dataUrl, String prompt) {
+        return visionOnce(ep, model, dataUrl, prompt, null);
+    }
+
+    private String visionOnce(ResolvedEndpoint ep, String model, String dataUrl, String prompt, Integer maxTokens) {
         int timeoutSec = Math.max(30, aiProperties.getTimeoutSeconds());
         Duration timeout = Duration.ofSeconds(timeoutSec);
         HttpClient httpClient = HttpClient.newBuilder().connectTimeout(timeout).build();
@@ -260,6 +271,9 @@ public class AiChatService {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
         body.put("temperature", 0.3);
+        if (maxTokens != null && maxTokens > 0) {
+            body.put("max_tokens", maxTokens);
+        }
         body.put("messages", List.of(user));
         String raw;
         try {

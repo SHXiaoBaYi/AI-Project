@@ -25,6 +25,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 把群里发来的订单文件解析成标准订单文本，供后续生成发货单和 ERP 导入表。
@@ -379,17 +381,28 @@ public class OrderFileContentParser {
      * 视觉模型把发货单全图转成表格时，按表头把每一行货品收成标准订单。
      * 报单、审单、生成 ERP 都读这些标准订单。
      */
+    private static final Pattern SHEET_POINTS = Pattern.compile("积分到?\\s*[:：]?\\s*(\\d{4,})");
+    private static final Pattern SHEET_SALES = Pattern.compile(
+            "(?:营业员|销售员|客服(?!部))\\s*[:：\\-]?\\s*([\\u4e00-\\u9fa5A-Za-z0-9]{1,12})");
+    private static final Pattern ADDRESS_NOTE = Pattern.compile(
+            "((?:收件人|收货人)(?:姓名)?)\\s*[:：]\\s*(\\S+)\\s*$");
+
     private List<String> parseTranscribedShipTable(String text) {
         if (!StringUtils.hasText(text)) {
             return List.of();
         }
-        String[] lines = text.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        String body = text.replace("\r\n", "\n").replace('\r', '\n')
+                .replace("```tsv", "").replace("```markdown", "").replace("```", "");
+        String[] lines = body.split("\n");
         int headerAt = -1;
         String[] header = null;
         for (int i = 0; i < lines.length; i++) {
             String[] cells = splitTableRow(lines[i]);
-            String joined = String.join("", cells);
-            if (joined.contains("收件人") && joined.contains("地址") && (joined.contains("产品") || joined.contains("商品"))) {
+            String joined = String.join("", cells).replace(" ", "");
+            boolean party = joined.contains("收件人") || joined.contains("收货人");
+            boolean address = joined.contains("地址");
+            boolean product = joined.contains("产品") || joined.contains("商品") || joined.contains("品名");
+            if (party && address && product && cells.length >= 4) {
                 headerAt = i;
                 header = cells;
                 break;
@@ -405,8 +418,9 @@ public class OrderFileContentParser {
         int address = -1;
         int product = -1;
         int quantity = -1;
+        int remark = -1;
         for (int i = 0; i < header.length; i++) {
-            String v = header[i] == null ? "" : header[i].replace(" ", "");
+            String v = header[i] == null ? "" : header[i].replaceAll("\\s+", "");
             if (v.contains("发件人") || v.contains("发货人") || v.contains("寄件人")) {
                 sender = i;
             } else if (v.contains("收件人") || v.contains("收货人")) {
@@ -417,6 +431,8 @@ public class OrderFileContentParser {
                 product = i;
             } else if (v.contains("数量")) {
                 quantity = i;
+            } else if (v.contains("备注")) {
+                remark = i;
             } else if (v.contains("电话") || v.contains("手机")) {
                 if (receiver >= 0 && receiverMobile < 0) {
                     receiverMobile = i;
@@ -426,35 +442,18 @@ public class OrderFileContentParser {
             }
         }
         OrderBatch batch = new OrderBatch();
-        String salesperson = "";
+        String salesperson = salespersonOf(lines, 0, headerAt);
         for (int r = headerAt + 1; r < lines.length; r++) {
             String raw = lines[r] == null ? "" : lines[r].trim();
-            if (!StringUtils.hasText(raw)) {
+            if (!StringUtils.hasText(raw) || isTableSeparator(raw)) {
                 continue;
             }
-            if (raw.startsWith("营业员") || raw.startsWith("销售员")) {
-                salesperson = raw.replaceFirst("^(营业员|销售员)\\s*[:：]?\\s*", "").trim();
+            if (absorbSheetMeta(batch, raw)) {
                 continue;
             }
-            if (raw.startsWith("积分")) {
-                String[] nm = OrderAddressEngine.splitNameMobile(raw.replaceFirst("^积分到?\\s*[:：]?\\s*", ""));
-                if (StringUtils.hasText(nm[0])) {
-                    batch.setMemberName(nm[0]);
-                }
-                if (StringUtils.hasText(nm[1])) {
-                    batch.setMemberMobile(nm[1]);
-                }
-                continue;
-            }
-            if (raw.startsWith("款已付") || raw.startsWith("款扣")) {
-                batch.setPayTime(raw.replaceFirst("^款(已付|扣\\S*)\\s*[:：]?\\s*", "").trim());
-                continue;
-            }
-            if (raw.startsWith("合计") || raw.startsWith("总件") || raw.startsWith("备注") || raw.startsWith("付款")) {
-                continue;
-            }
-            String[] cells = splitTableRow(raw);
-            if (cells.length < 2) {
+            String[] cells = fitAddressCells(splitTableRow(raw), header.length, address);
+            if (cells.length < 4) {
+                absorbPoints(batch, raw);
                 continue;
             }
             OrderLine line = new OrderLine();
@@ -464,6 +463,7 @@ public class OrderFileContentParser {
             line.setReceiverMobile(tableCell(cells, receiverMobile));
             line.setRawAddress(tableCell(cells, address));
             line.setProductName(tableCell(cells, product));
+            line.setRemark(tableCell(cells, remark));
             String qtyText = tableCell(cells, quantity);
             if (!StringUtils.hasText(line.getReceiverMobile())) {
                 String[] nm = OrderAddressEngine.splitNameMobile(line.getReceiverName());
@@ -479,7 +479,13 @@ public class OrderFileContentParser {
                     line.setSenderMobile(nm[1]);
                 }
             }
+            pullAddressNote(line);
             if (!StringUtils.hasText(line.getProductName()) || !StringUtils.hasText(line.getRawAddress())) {
+                absorbPoints(batch, raw);
+                continue;
+            }
+            if (isSummaryProduct(line.getProductName()) || raw.contains("共计") || raw.contains("应付")) {
+                absorbPoints(batch, raw);
                 continue;
             }
             line.setQuantity(StringUtils.hasText(qtyText) ? decimal(qtyText) : BigDecimal.ONE);
@@ -491,10 +497,131 @@ public class OrderFileContentParser {
             }
             batch.getLines().add(line);
         }
-        if (StringUtils.hasText(salesperson)) {
+        if (StringUtils.hasText(salesperson) && !StringUtils.hasText(batch.getSalesperson())) {
             batch.setSalesperson(salesperson);
         }
         return batch.getLines().isEmpty() ? List.of() : batchToTexts(batch);
+    }
+
+    private static boolean absorbSheetMeta(OrderBatch batch, String raw) {
+        String t = raw.trim();
+        if (t.startsWith("营业员") || t.startsWith("销售员") || t.startsWith("销售：") || t.startsWith("销售:")) {
+            String name = salespersonOf(t);
+            if (StringUtils.hasText(name)) {
+                batch.setSalesperson(name);
+            }
+            return true;
+        }
+        if (t.startsWith("积分") || t.startsWith("款已付") || t.startsWith("款扣")
+                || t.startsWith("合计") || t.startsWith("总件") || t.startsWith("共计")
+                || t.startsWith("应付") || t.startsWith("付款") || t.startsWith("备注")) {
+            absorbPoints(batch, t);
+            if (t.startsWith("款已付") || t.startsWith("款扣")) {
+                batch.setPayTime(t.replaceFirst("^款(已付|扣\\S*)\\s*[:：]?\\s*", "").trim());
+            }
+            return true;
+        }
+        if (t.contains("共计") || t.contains("应付") || t.contains("积分到")) {
+            absorbPoints(batch, t);
+            return true;
+        }
+        return false;
+    }
+
+    private static void absorbPoints(OrderBatch batch, String raw) {
+        Matcher matcher = SHEET_POINTS.matcher(raw == null ? "" : raw);
+        if (matcher.find()) {
+            batch.setMemberMobile(matcher.group(1));
+        }
+    }
+
+    private static String salespersonOf(String[] lines, int from, int to) {
+        String name = "";
+        int end = Math.min(to, lines.length);
+        for (int i = Math.max(0, from); i < end; i++) {
+            String found = salespersonOf(lines[i]);
+            if (StringUtils.hasText(found)) {
+                name = found;
+            }
+        }
+        return name;
+    }
+
+    private static String salespersonOf(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return "";
+        }
+        Matcher matcher = SHEET_SALES.matcher(raw.trim());
+        if (!matcher.find()) {
+            return "";
+        }
+        return matcher.group(1) == null ? "" : matcher.group(1).trim();
+    }
+
+    private static void pullAddressNote(OrderLine line) {
+        String address = line.getRawAddress() == null ? "" : line.getRawAddress().trim();
+        Matcher matcher = ADDRESS_NOTE.matcher(address);
+        if (!matcher.find()) {
+            return;
+        }
+        String note = matcher.group(1) + "：" + matcher.group(2);
+        line.setRawAddress(address.substring(0, matcher.start()).trim());
+        if (!StringUtils.hasText(line.getRemark())) {
+            line.setRemark(note);
+        } else if (!line.getRemark().contains(matcher.group(2))) {
+            line.setRemark(line.getRemark().trim() + " " + note);
+        }
+    }
+
+    private static boolean isSummaryProduct(String product) {
+        return product.contains(",") || product.contains("，") || product.contains("共计") || product.contains("合计");
+    }
+
+    private static boolean isTableSeparator(String raw) {
+        String t = raw.replace("|", "").replace("-", "").replace(":", "").replace(" ", "").trim();
+        return t.isEmpty() && raw.contains("-");
+    }
+
+    private static boolean looksLikeAddress(String cell) {
+        if (!StringUtils.hasText(cell)) {
+            return false;
+        }
+        return cell.contains("省") || cell.contains("市") || cell.contains("区") || cell.contains("县")
+                || cell.contains("州") || cell.contains("镇") || cell.contains("乡") || cell.contains("村")
+                || cell.contains("路") || cell.contains("街") || cell.contains("号") || cell.contains("小区")
+                || cell.contains("花园") || cell.contains("苑");
+    }
+
+    /** 地址被空格拆开时，把仍像地址的相邻格并回地址列，避免商品列错位。 */
+    private static String[] fitAddressCells(String[] cells, int headerLen, int addressIdx) {
+        if (cells == null || headerLen <= 0 || addressIdx < 0 || addressIdx >= cells.length
+                || cells.length <= headerLen) {
+            return cells == null ? new String[0] : cells;
+        }
+        int end = addressIdx;
+        int extra = cells.length - headerLen;
+        while (end + 1 < cells.length && end - addressIdx < extra && looksLikeAddress(cells[end + 1])) {
+            end++;
+        }
+        if (end == addressIdx) {
+            return cells;
+        }
+        StringBuilder addr = new StringBuilder();
+        for (int i = addressIdx; i <= end; i++) {
+            if (addr.length() > 0) {
+                addr.append(' ');
+            }
+            addr.append(cells[i] == null ? "" : cells[i].trim());
+        }
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < addressIdx; i++) {
+            out.add(cells[i]);
+        }
+        out.add(addr.toString());
+        for (int i = end + 1; i < cells.length; i++) {
+            out.add(cells[i]);
+        }
+        return out.toArray(String[]::new);
     }
 
     private static String[] splitTableRow(String line) {
@@ -509,14 +636,22 @@ public class OrderFileContentParser {
             String[] cells = text.split("\\|", -1);
             List<String> kept = new ArrayList<>();
             for (String cell : cells) {
-                if (StringUtils.hasText(cell)) {
-                    kept.add(cell.trim());
-                }
+                kept.add(cell == null ? "" : cell.trim());
+            }
+            while (!kept.isEmpty() && !StringUtils.hasText(kept.get(0))) {
+                kept.remove(0);
+            }
+            while (!kept.isEmpty() && !StringUtils.hasText(kept.get(kept.size() - 1))) {
+                kept.remove(kept.size() - 1);
             }
             return kept.toArray(String[]::new);
         }
         if (text.matches(".*\\s{2,}.*")) {
             return text.split("\\s{2,}", -1);
+        }
+        String[] bySpace = text.split("\\s+");
+        if (bySpace.length >= 6) {
+            return bySpace;
         }
         return new String[]{text};
     }

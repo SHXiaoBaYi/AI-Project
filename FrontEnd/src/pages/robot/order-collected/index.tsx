@@ -65,6 +65,14 @@ export default function RobotOrderCollectedPage() {
         <Tag color={AGENT_COLOR[row.agentCode || ''] || 'default'}>{row.agentName || row.agentCode}</Tag>
       ),
     },
+    {
+      title: '聊天人',
+      dataIndex: 'chatName',
+      width: 120,
+      search: false,
+      render: (_, row) => row.chatName || row.staffId || '',
+    },
+    { title: '会话', dataIndex: 'chatPlace', width: 160, ellipsis: true, search: false },
     { title: '发货人', dataIndex: 'senderName', width: 90, search: false },
     { title: '发货电话', dataIndex: 'senderMobile', width: 120, search: false },
     { title: '收货人', dataIndex: 'receiverName', width: 90, search: false },
@@ -89,7 +97,7 @@ export default function RobotOrderCollectedPage() {
         actionRef={actionRef}
         rowKey='id'
         columns={columns}
-        scroll={{ x: 1600 }}
+        scroll={{ x: 1880 }}
         headerTitle='三个机器人收集的订单'
         toolBarRender={() => [
           <PermissionButton

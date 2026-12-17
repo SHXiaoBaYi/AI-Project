@@ -58,7 +58,7 @@ public class OrderFileIngestService {
                     downloaded.bytes(), OrderFileContentParser.imageMime(fileName, downloaded.bytes()));
             texts = fileParser.parseRecognizedText(raw);
             if (texts.isEmpty() && StringUtils.hasText(raw)
-                    && raw.contains("收件人") && raw.contains("地址")) {
+                    && (raw.contains("收件人") || raw.contains("收货人")) && raw.contains("地址")) {
                 texts = List.of(raw.trim());
             }
         } else {

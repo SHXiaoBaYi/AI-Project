@@ -1332,6 +1332,59 @@ class OrderImportP0Test {
     }
 
     @Test
+    void offlineKeFuShipSheetScreenshotParsesRowsNotTheSummary() {
+        OrderFileContentParser parser = new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser());
+        String grid = """
+                发货单-线下客服初儿
+                序号\t发件人\t电话\t收件人\t电话\t收货地址\t产品名称\t单价\t数量\t金额\t备注
+                1\t小巴依\t4000005181\t郭兴元\t15991856206\t陕西省西安市雁塔区曲江街道兰亭南街三渔枫丹小区9号楼10904室 收件人：王丽彩\t草饲牛精选\t899\t1\t899\t
+                2\t小巴依\t4000005181\t邹敏\t15873356997\t湖南省株洲市荷塘区月塘街道财富世家一栋二单元一楼 收件人：王丽\t乳羔羊全羊\t899\t3\t2697\t
+                29\t小巴依\t4000005181\t王志岐\t15769457887\t新疆维吾尔自治区昌吉回族自治州准东经济技术开发区彩北产业园北屯路28号华电北\t草饲牛精选\t899\t1\t899\t哈泥提
+                草饲牛精选 34件, 乳羔羊全羊 27件; 共计应付20285, 积分到:3999989429
+                """;
+        assertOfflineSheet(parser, grid);
+
+        String markdown = """
+                发货单-线下客服初儿
+                | 序号 | 发件人 | 电话 | 收件人 | 电话 | 收货地址 | 产品名称 | 单价 | 数量 | 金额 | 备注 |
+                | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+                | 1 | 小巴依 | 4000005181 | 郭兴元 | 15991856206 | 陕西省西安市雁塔区曲江街道兰亭南街三渔枫丹小区9号楼10904室 收件人：王丽彩 | 草饲牛精选 | 899 | 1 | 899 | |
+                | 2 | 小巴依 | 4000005181 | 邹敏 | 15873356997 | 湖南省株洲市荷塘区月塘街道财富世家一栋二单元一楼 收件人：王丽 | 乳羔羊全羊 | 899 | 3 | 2697 | |
+                | 29 | 小巴依 | 4000005181 | 王志岐 | 15769457887 | 新疆维吾尔自治区昌吉回族自治州准东经济技术开发区彩北产业园北屯路28号华电北 | 草饲牛精选 | 899 | 1 | 899 | 哈泥提 |
+                草饲牛精选 34件, 乳羔羊全羊 27件; 共计应付20285, 积分到:3999989429
+                """;
+        assertOfflineSheet(parser, markdown);
+    }
+
+    private static void assertOfflineSheet(OrderFileContentParser parser, String grid) {
+        List<String> texts = parser.parseRecognizedText(grid);
+        assertFalse(texts.isEmpty());
+        assertTrue(texts.stream().anyMatch(text -> text.contains("积分到：3999989429")));
+        assertTrue(texts.stream().anyMatch(text -> text.contains("营业员：初儿")));
+        OrderBatch batch = OrderWindowMerger.merge(texts, new OrderTextParser()::parse);
+        assertEquals("3999989429", batch.getMemberMobile());
+        assertEquals("初儿", batch.getSalesperson());
+        assertEquals(3, batch.getLines().size());
+        assertTrue(batch.getLines().stream().anyMatch(line ->
+                "郭兴元".equals(line.getReceiverName())
+                        && "草饲牛精选".equals(line.getProductName())
+                        && new BigDecimal("1").compareTo(line.getQuantity()) == 0
+                        && line.getRawAddress().contains("雁塔区")
+                        && !line.getRawAddress().contains("王丽彩")
+                        && line.getRemark() != null && line.getRemark().contains("王丽彩")));
+        assertTrue(batch.getLines().stream().anyMatch(line ->
+                "邹敏".equals(line.getReceiverName())
+                        && "乳羔羊全羊".equals(line.getProductName())
+                        && new BigDecimal("3").compareTo(line.getQuantity()) == 0));
+        assertTrue(batch.getLines().stream().anyMatch(line ->
+                "王志岐".equals(line.getReceiverName())
+                        && line.getRemark() != null && line.getRemark().contains("哈泥提")
+                        && new BigDecimal("1").compareTo(line.getQuantity()) == 0));
+        assertTrue(batch.getLines().stream().noneMatch(line ->
+                line.getQuantity() != null && new BigDecimal("34").compareTo(line.getQuantity()) == 0));
+    }
+
+    @Test
     void reportUsesCurrentDebaoGoodsName() {
         OrderLine line = new OrderLine();
         line.setProductName("乳羔羊全羊");

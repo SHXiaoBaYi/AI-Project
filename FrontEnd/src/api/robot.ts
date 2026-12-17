@@ -267,6 +267,8 @@ export type RobotOrderCollected = {
   id: number;
   agentCode?: string;
   agentName?: string;
+  chatName?: string;
+  chatPlace?: string;
   senderName?: string;
   senderMobile?: string;
   receiverName?: string;

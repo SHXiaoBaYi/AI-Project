@@ -18,6 +18,12 @@ public class RobotOrderCollectedVO {
     @Schema(description = "机器人名称", example = "发货单机器人")
     private String agentName;
 
+    @Schema(description = "跟机器人聊天的人", example = "小雪")
+    private String chatName;
+
+    @Schema(description = "会话：单聊，或群名称", example = "单聊")
+    private String chatPlace;
+
     @Schema(description = "发货人")
     private String senderName;
 
