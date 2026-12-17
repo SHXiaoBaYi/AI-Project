@@ -91,6 +91,20 @@ export default function RobotOrderCollectedPage() {
       render: (_, row) => row.chatName || row.staffId || '',
     },
     { title: '会话', dataIndex: 'chatPlace', width: 160, ellipsis: true, search: false },
+    {
+      title: '会话',
+      dataIndex: 'openConversationId',
+      hideInTable: true,
+      valueType: 'select',
+      fieldProps: { showSearch: true, optionFilterProp: 'label' },
+      request: async () => {
+        const rows = await listRobotOrderCollectGroupsApi();
+        return (rows || []).map((group) => ({
+          label: group.title || group.openConversationId,
+          value: group.openConversationId,
+        }));
+      },
+    },
     { title: '发货人', dataIndex: 'senderName', width: 90, search: false },
     { title: '发货电话', dataIndex: 'senderMobile', width: 120, search: false },
     { title: '收货人', dataIndex: 'receiverName', width: 90, search: false },
@@ -151,6 +165,7 @@ export default function RobotOrderCollectedPage() {
             pageSize: params.pageSize,
             agentCode: params.agentCode ? String(params.agentCode) : undefined,
             keyword: params.keyword ? String(params.keyword) : undefined,
+            openConversationId: params.openConversationId ? String(params.openConversationId) : undefined,
           });
           return { data: res.rows || [], success: true, total: res.total || 0 };
         }}

@@ -33,12 +33,15 @@ public class OrderCollectedAdminService {
     private final JdbcTemplate jdbc;
     private final OrderGroupMentionCollector groupMentionCollector;
     private final AiChatService aiChatService;
+    private final OrderTextParser textParser;
+    private final OrderCollectGate collectGate;
 
-    public PageResult<RobotOrderCollectedVO> page(String agentCode, String keyword, int pageNum, int pageSize) {
+    public PageResult<RobotOrderCollectedVO> page(String agentCode, String keyword, String openConversationId,
+                                                  int pageNum, int pageSize) {
         int size = Math.min(Math.max(pageSize, 1), 100);
         int offset = Math.max(0, (Math.max(pageNum, 1) - 1) * size);
         List<Object> args = new ArrayList<>();
-        String where = baseWhere(agentCode, keyword, args);
+        String where = baseWhere(agentCode, keyword, openConversationId, args);
         Integer total = jdbc.queryForObject("SELECT COUNT(1) " + fromSql() + where, Integer.class, args.toArray());
         args.add(size);
         args.add(offset);
@@ -46,7 +49,7 @@ public class OrderCollectedAdminService {
                 selectSql() + fromSql() + where + " ORDER BY l.id DESC LIMIT ? OFFSET ?", args.toArray());
         List<RobotOrderCollectedVO> list = new ArrayList<>();
         for (Map<String, Object> row : rows) {
-            list.add(toVo(row));
+            list.add(fillIdentity(toVo(row), str(row.get("identityText"))));
         }
         return new PageResult<>(total == null ? 0 : total, list);
     }
@@ -137,8 +140,18 @@ public class OrderCollectedAdminService {
         }
         boolean change = OrderWindowMerger.isCorrectionMessage(text)
                 || OrderWindowMerger.looksLikeCorrection(text);
-        int lines = groupMentionCollector.collectMentionedText(
-                cid, staffId == null ? "" : staffId, text, "manual-" + System.currentTimeMillis(), true);
+        if (collectGate != null) {
+            collectGate.begin(cid);
+        }
+        int lines;
+        try {
+            lines = groupMentionCollector.collectMentionedText(
+                    cid, staffId == null ? "" : staffId, text, "manual-" + System.currentTimeMillis(), true);
+        } finally {
+            if (collectGate != null) {
+                collectGate.end(cid);
+            }
+        }
         String groupName = StringUtils.hasText(title) ? title.trim() : cid;
         RobotOrderManualCollectVO vo = new RobotOrderManualCollectVO();
         vo.setLineCount(Math.max(lines, 0));
@@ -163,19 +176,28 @@ public class OrderCollectedAdminService {
         if (image.length > 8_000_000) {
             throw new BusinessException("图片太大，请换一张 8MB 以内的截图。");
         }
-        String text;
+        if (collectGate != null) {
+            collectGate.begin(openConversationId);
+        }
         try {
-            text = aiChatService.transcribeOrderImage(image, StringUtils.hasText(mime) ? mime : "image/jpeg");
-        } catch (Exception ex) {
-            throw new BusinessException("图片没有识别出订单内容。");
+            String text;
+            try {
+                text = aiChatService.transcribeOrderImage(image, StringUtils.hasText(mime) ? mime : "image/jpeg");
+            } catch (Exception ex) {
+                throw new BusinessException("图片没有识别出订单内容。");
+            }
+            if (!StringUtils.hasText(text)) {
+                throw new BusinessException("图片没有识别出订单内容。");
+            }
+            if (StringUtils.hasText(extra)) {
+                text = text.trim() + "\n" + extra.trim();
+            }
+            return manualCollect(openConversationId, text, staffId);
+        } finally {
+            if (collectGate != null) {
+                collectGate.end(openConversationId);
+            }
         }
-        if (!StringUtils.hasText(text)) {
-            throw new BusinessException("图片没有识别出订单内容。");
-        }
-        if (StringUtils.hasText(extra)) {
-            text = text.trim() + "\n" + extra.trim();
-        }
-        return manualCollect(openConversationId, text, staffId);
     }
 
     @Transactional
@@ -295,6 +317,13 @@ public class OrderCollectedAdminService {
                        l.salesperson,
                        l.member_name AS memberName,
                        l.member_mobile AS memberMobile,
+                       CASE
+                         WHEN TRIM(IFNULL(l.salesperson, '')) = ''
+                          AND TRIM(IFNULL(l.member_name, '')) = ''
+                          AND TRIM(IFNULL(l.member_mobile, '')) = ''
+                         THEN IFNULL(l.normalized_text, '')
+                         ELSE ''
+                       END AS identityText,
                        l.remark,
                        l.biz_date AS bizDate,
                        l.period_code AS periodCode,
@@ -342,12 +371,16 @@ public class OrderCollectedAdminService {
                 """.formatted(AGENTS);
     }
 
-    private static String baseWhere(String agentCode, String keyword, List<Object> args) {
+    private static String baseWhere(String agentCode, String keyword, String openConversationId, List<Object> args) {
         StringBuilder where = new StringBuilder();
         String agent = normalizeAgent(agentCode);
         if (StringUtils.hasText(agent)) {
             where.append(" AND b.agent_code = ? ");
             args.add(agent);
+        }
+        if (StringUtils.hasText(openConversationId)) {
+            where.append(" AND l.open_conversation_id = ? ");
+            args.add(openConversationId.trim());
         }
         if (StringUtils.hasText(keyword)) {
             String like = "%" + keyword.trim() + "%";
@@ -404,6 +437,31 @@ public class OrderCollectedAdminService {
         vo.setStaffId(str(row.get("staffId")));
         vo.setContent(str(row.get("content")));
         vo.setCreateTime(str(row.get("createTime")));
+        return vo;
+    }
+
+    /** 旧数据只把营业员和积分到写在原文末尾。列表展示时从原文补上，新数据已经写在行上。 */
+    private RobotOrderCollectedVO fillIdentity(RobotOrderCollectedVO vo, String text) {
+        if (vo == null || textParser == null || !StringUtils.hasText(text)) {
+            return vo;
+        }
+        boolean toldSales = text.contains("营业员") || text.contains("销售员") || text.contains("销售：")
+                || text.contains("销售:");
+        boolean toldMember = text.contains("积分") || text.contains("新办会员") || text.contains("扣款")
+                || text.contains("款扣");
+        if (!toldSales && !toldMember) {
+            return vo;
+        }
+        OrderBatch parsed = textParser.parse(text);
+        if (toldSales && !StringUtils.hasText(vo.getSalesperson())) {
+            vo.setSalesperson(parsed.getSalesperson());
+        }
+        if (toldMember && !StringUtils.hasText(vo.getMemberName())) {
+            vo.setMemberName(parsed.getMemberName());
+        }
+        if (toldMember && !StringUtils.hasText(vo.getMemberMobile())) {
+            vo.setMemberMobile(parsed.getMemberMobile());
+        }
         return vo;
     }
 

@@ -1,9 +1,11 @@
 package com.base.admin.robot;
 
 import com.base.admin.robot.order.OrderAddonIntent;
+import com.base.admin.robot.order.OrderCollectGate;
 import com.base.admin.robot.order.OrderErpAssistRobotHandler;
 import com.base.admin.robot.order.OrderErpImportRobotHandler;
 import com.base.admin.robot.order.OrderErpRobotService;
+import com.base.admin.robot.order.OrderFileContentParser;
 import com.base.admin.robot.order.OrderFileIngestService;
 import com.base.admin.robot.order.OrderGroupMentionCollector;
 import com.base.admin.robot.order.OrderGroupMessageStore;
@@ -56,6 +58,7 @@ public class RobotIngressService {
     private final OrderStructuredStoreService orderStructuredStoreService;
     private final OrderGroupMentionCollector orderGroupMentionCollector;
     private final OrderUnmentionedCatchService orderUnmentionedCatchService;
+    private final OrderCollectGate orderCollectGate;
     private final JdbcTemplate jdbc;
     private final ObjectProvider<DingTalkRobotAssistantService> dingTalkRobotAssistantService;
 
@@ -145,6 +148,12 @@ public class RobotIngressService {
         boolean shipPrivateEarly = shipRobot && "1".equals(conversationType);
         // 下单群文件无法和 @ 放在同一条。先解析暂存，等这个人只 @、没发正文时再入库。
         boolean holdForAt = orderGroup && !mentionedEarly;
+        boolean holdCollect = orderGroup && StringUtils.hasText(conversationId)
+                && !StringUtils.hasText(OrderErpAssistRobotHandler.groupWakeAction(text));
+        if (holdCollect) {
+            orderCollectGate.begin(conversationId);
+        }
+        try {
         if (recordOrders && fileRef != null && StringUtils.hasText(conversationId)
                 && (!"2".equals(conversationType) || mentionedEarly || orderGroupFile)) {
             OrderFileIngestService.IngestResult ingested = orderFileIngestService.ingest(
@@ -530,6 +539,11 @@ public class RobotIngressService {
                 RobotCallContext.clear();
             }
         });
+        } finally {
+            if (holdCollect) {
+                orderCollectGate.end(conversationId);
+            }
+        }
     }
 
     private OrderFileIngestService.IngestResult ingestDownload(String conversationId, String msgId, String staffId,
@@ -564,16 +578,34 @@ public class RobotIngressService {
     private boolean collectOrderGroupPictures(String conversationId, String staffId, String senderNick, String msgId,
                                               Long createAt, java.util.List<String> parsed,
                                               java.util.List<String> raws, boolean writeMessageLog) {
-        String body = recognizedOrderBody(parsed, raws);
-        if (!StringUtils.hasText(conversationId) || !StringUtils.hasText(body)) {
+        java.util.List<String> orders = new java.util.ArrayList<>();
+        if (parsed != null) {
+            for (String text : parsed) {
+                String body = stripFileNameLine(text);
+                if (OrderFileContentParser.isStructuredOrder(body) && !orders.contains(body)) {
+                    orders.add(body);
+                }
+            }
+        }
+        if (!StringUtils.hasText(conversationId) || orders.isEmpty()) {
             return false;
         }
         String id = StringUtils.hasText(msgId) ? msgId.trim() + "-img" : "img-" + System.currentTimeMillis();
-        orderGroupMessageStore.remember(conversationId, id, staffId, senderNick, "user", body, createAt);
-        int collected = orderGroupMentionCollector.collectMentionedText(
-                conversationId, staffId, body, id, writeMessageLog);
-        log.info("collect group picture order cid={} chars={} collected={}", conversationId, body.length(), collected);
-        return collected >= 0;
+        int stored = 0;
+        for (int i = 0; i < orders.size(); i++) {
+            String text = orders.get(i);
+            String pieceId = id + "-" + i;
+            orderGroupMessageStore.remember(conversationId, pieceId, staffId, senderNick, "user", text, createAt);
+            orderInboxService.collectParsed(conversationId, staffId, text);
+            orderStructuredStoreService.saveRawAndLines("COLLECT", "group_image", "2",
+                    conversationId, staffId, pieceId, "IMAGE", "", text, true);
+            stored++;
+        }
+        if (writeMessageLog) {
+            messageLogService.logIn(staffId, conversationId, "2", "", String.join("\n\n", orders));
+        }
+        log.info("collect group picture order cid={} orders={}", conversationId, stored);
+        return stored > 0;
     }
 
     private static void rememberShipRaw(java.util.List<String> pieces, OrderFileIngestService.IngestResult ingested) {

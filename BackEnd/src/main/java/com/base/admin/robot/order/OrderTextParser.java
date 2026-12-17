@@ -198,6 +198,7 @@ public class OrderTextParser {
 
         int seq = 0;
         for (ReceiverDraft d : drafts) {
+            peelProductTail(d);
             if (d.products.isEmpty()) {
                 OrderLine line = baseLine(++seq, d);
                 line.setProductName("");
@@ -223,7 +224,60 @@ public class OrderTextParser {
             batch.setMemberMobile(senderMobile);
             batch.setMemberName(senderName);
         }
+        stampIdentity(batch);
         return batch;
+    }
+
+    /** 地址末尾如果粘了商品和数量，从地址里拿掉，收件人说明留在地址里。 */
+    static void peelProductTail(ReceiverDraft draft) {
+        if (draft == null || draft.products == null || draft.products.isEmpty()) {
+            return;
+        }
+        String address = draft.address == null ? "" : draft.address;
+        for (ProductDraft product : draft.products) {
+            address = cutProduct(address, product.name);
+        }
+        draft.address = address;
+    }
+
+    public static String cutProduct(String address, String product) {
+        if (!StringUtils.hasText(address) || !StringUtils.hasText(product)) {
+            return address == null ? "" : address;
+        }
+        String name = product.trim();
+        int at = address.lastIndexOf(name);
+        if (at <= 0) {
+            return address.trim();
+        }
+        String tail = address.substring(at + name.length()).trim();
+        if (!tail.isEmpty() && !tail.matches("(?:\\d+(?:\\.\\d+)?\\s*){1,6}(?:件|个)?")) {
+            return address.trim();
+        }
+        return address.substring(0, at).replaceAll("[\\s,，;；]+$", "").trim();
+    }
+
+    /** 营业员、积分到、会员写在整单末尾。收集列表按行读取，必须抄到每一行。 */
+    private static void stampIdentity(OrderBatch batch) {
+        if (batch == null || batch.getLines() == null) {
+            return;
+        }
+        String memberName = batch.getMemberName() == null ? "" : batch.getMemberName().trim();
+        String memberMobile = batch.getMemberMobile() == null ? "" : batch.getMemberMobile().trim();
+        String sales = batch.getSalesperson() == null ? "" : batch.getSalesperson().trim();
+        for (OrderLine line : batch.getLines()) {
+            if (line == null) {
+                continue;
+            }
+            if (!StringUtils.hasText(line.getMemberName()) && StringUtils.hasText(memberName)) {
+                line.setMemberName(memberName);
+            }
+            if (!StringUtils.hasText(line.getBuyerNick()) && StringUtils.hasText(memberMobile)) {
+                line.setBuyerNick(memberMobile);
+            }
+            if (!StringUtils.hasText(line.getSalesperson()) && StringUtils.hasText(sales)) {
+                line.setSalesperson(sales);
+            }
+        }
     }
 
     private static OrderLine baseLine(int seq, ReceiverDraft d) {

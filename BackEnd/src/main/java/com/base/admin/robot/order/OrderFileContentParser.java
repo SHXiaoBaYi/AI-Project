@@ -384,8 +384,6 @@ public class OrderFileContentParser {
     private static final Pattern SHEET_POINTS = Pattern.compile("积分到?\\s*[:：]?\\s*(\\d{4,})");
     private static final Pattern SHEET_SALES = Pattern.compile(
             "(?:营业员|销售员|客服(?!部))\\s*[:：\\-]?\\s*([\\u4e00-\\u9fa5A-Za-z0-9]{1,12})");
-    private static final Pattern ADDRESS_NOTE = Pattern.compile(
-            "((?:收件人|收货人)(?:姓名)?)\\s*[:：]\\s*(\\S+)\\s*$");
 
     private List<String> parseTranscribedShipTable(String text) {
         if (!StringUtils.hasText(text)) {
@@ -482,7 +480,6 @@ public class OrderFileContentParser {
                     line.setSenderMobile(nm[1]);
                 }
             }
-            pullAddressNote(line);
             if (!StringUtils.hasText(line.getProductName()) || !StringUtils.hasText(line.getRawAddress())) {
                 absorbPoints(batch, raw);
                 continue;
@@ -491,6 +488,7 @@ public class OrderFileContentParser {
                 absorbPoints(batch, raw);
                 continue;
             }
+            line.setRawAddress(OrderTextParser.cutProduct(line.getRawAddress(), line.getProductName()));
             line.setQuantity(StringUtils.hasText(qtyText) ? decimal(qtyText) : BigDecimal.ONE);
             line.setQuantityStated(StringUtils.hasText(qtyText));
             if (!StringUtils.hasText(line.getSenderName()) && !batch.getLines().isEmpty()) {
@@ -561,19 +559,14 @@ public class OrderFileContentParser {
         return matcher.group(1) == null ? "" : matcher.group(1).trim();
     }
 
-    private static void pullAddressNote(OrderLine line) {
-        String address = line.getRawAddress() == null ? "" : line.getRawAddress().trim();
-        Matcher matcher = ADDRESS_NOTE.matcher(address);
-        if (!matcher.find()) {
-            return;
+    /** 已经写成「收件人 / 地址：」的订单块。图片原文表格不算。 */
+    public static boolean isStructuredOrder(String text) {
+        if (!StringUtils.hasText(text)) {
+            return false;
         }
-        String note = matcher.group(1) + "：" + matcher.group(2);
-        line.setRawAddress(address.substring(0, matcher.start()).trim());
-        if (!StringUtils.hasText(line.getRemark())) {
-            line.setRemark(note);
-        } else if (!line.getRemark().contains(matcher.group(2))) {
-            line.setRemark(line.getRemark().trim() + " " + note);
-        }
+        return text.contains("地址：")
+                && (text.contains("收件人") || text.contains("收货人"))
+                && (text.contains("产品") || text.contains("件"));
     }
 
     private static boolean isSummaryProduct(String product) {
@@ -648,10 +641,10 @@ public class OrderFileContentParser {
         int secondPhone = phones.get(1);
         String[] aligned = new String[headerLen];
         java.util.Arrays.fill(aligned, "");
-        putCell(aligned, sender, joinCells(cells, leadingNameStart(cells, firstPhone), firstPhone));
-        putCell(aligned, senderMobile, cells[firstPhone]);
-        putCell(aligned, receiver, joinCells(cells, firstPhone + 1, secondPhone));
-        putCell(aligned, receiverMobile, cells[secondPhone]);
+        putCell(aligned, sender, stripPhone(joinCells(cells, leadingNameStart(cells, firstPhone), firstPhone + 1)));
+        putCell(aligned, senderMobile, phoneIn(cells[firstPhone]));
+        putCell(aligned, receiver, stripPhone(joinCells(cells, firstPhone + 1, secondPhone + 1)));
+        putCell(aligned, receiverMobile, phoneIn(cells[secondPhone]));
         List<String> tail = new ArrayList<>();
         for (int i = secondPhone + 1; i < cells.length; i++) {
             if (StringUtils.hasText(cells[i])) {
@@ -701,12 +694,34 @@ public class OrderFileContentParser {
         return qty;
     }
 
+    private static final Pattern MOBILE_IN_CELL = Pattern.compile("(?:1\\d{10}|400\\d{7,8})");
+
     private static boolean isMobileCell(String cell) {
+        return StringUtils.hasText(phoneIn(cell));
+    }
+
+    /** 纯手机号，或「小巴依4000005181」这种姓名和电话粘在一起。 */
+    private static String phoneIn(String cell) {
         if (!StringUtils.hasText(cell)) {
-            return false;
+            return "";
         }
-        String compact = cell.replaceAll("[\\s\\-]", "");
-        return compact.matches("1\\d{10}") || compact.matches("400\\d{7,8}");
+        Matcher matcher = MOBILE_IN_CELL.matcher(cell);
+        if (!matcher.find()) {
+            return "";
+        }
+        String phone = matcher.group();
+        String rest = cell.replace(phone, "").replaceAll("[\\s:：\\-]", "");
+        if (!rest.isEmpty() && !rest.matches("[\\u4e00-\\u9fa5A-Za-z·]{1,12}")) {
+            return "";
+        }
+        return phone;
+    }
+
+    private static String stripPhone(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        return MOBILE_IN_CELL.matcher(text).replaceAll("").trim();
     }
 
     private static boolean isPlainNumber(String cell) {
@@ -769,7 +784,7 @@ public class OrderFileContentParser {
         if (!StringUtils.hasText(line)) {
             return new String[0];
         }
-        String text = line.trim();
+        String text = line.trim().replace('\u3000', ' ');
         if (text.contains("\t")) {
             String[] tabbed = text.split("\t", -1);
             if (tabbed.length >= 6) {

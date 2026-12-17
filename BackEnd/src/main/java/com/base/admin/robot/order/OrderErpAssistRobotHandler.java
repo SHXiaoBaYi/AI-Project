@@ -52,6 +52,7 @@ public class OrderErpAssistRobotHandler {
     private final ObjectProvider<DingTalkCalendarClient> dingTalkCalendarClient;
     private final FileStorageService fileStorageService;
     private final JdbcTemplate jdbc;
+    private final OrderCollectGate collectGate;
 
     public RobotReply handle(RobotSessionService.Session session, String text, String intentCode,
                              String staffId) {
@@ -174,6 +175,7 @@ public class OrderErpAssistRobotHandler {
         if (!StringUtils.hasText(conversationId) || !StringUtils.hasText(action)) {
             return RobotReply.text("请 @我 发送：下载ERP、报单，或审单。");
         }
+        collectGate.await(conversationId);
         DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
         if (client == null) {
             return RobotReply.text("钉钉未配置，发不出文件。");
@@ -670,6 +672,7 @@ public class OrderErpAssistRobotHandler {
 
     /** daily=false：各群先当前时段，没有订单再用上一段。daily=true：当前业务日，空则上一业务日。 */
     private Collected collectGroupBatches(List<String> cids, boolean daily) throws Exception {
+        collectGate.awaitAll(cids);
         List<OrderBatch> parts = new ArrayList<>();
         LocalDate day = OrderShipPeriod.businessDayOf(java.time.LocalDateTime.now(OrderPeriodExportScheduler.ZONE));
         if (!daily) {
@@ -715,6 +718,7 @@ public class OrderErpAssistRobotHandler {
     }
 
     private RobotReply downloadGroups(String staffId, List<String> cids, List<String> titles) {
+        collectGate.awaitAll(cids);
         DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
         if (client == null) {
             return RobotReply.text("钉钉未配置，无法发送 ERP 导入表。");

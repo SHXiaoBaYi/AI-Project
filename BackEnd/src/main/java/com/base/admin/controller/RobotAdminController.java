@@ -398,8 +398,9 @@ public class RobotAdminController {
             @RequestParam(defaultValue = "1") int pageNum,
             @RequestParam(defaultValue = "20") int pageSize,
             @RequestParam(required = false) String agentCode,
-            @RequestParam(required = false) String keyword) {
-        return Result.ok(orderCollectedAdminService.page(agentCode, keyword, pageNum, pageSize));
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String openConversationId) {
+        return Result.ok(orderCollectedAdminService.page(agentCode, keyword, openConversationId, pageNum, pageSize));
     }
 
     @Operation(summary = "一键删除没有收件人、商品和地址的收集记录")

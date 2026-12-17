@@ -57,10 +57,7 @@ public class OrderFileIngestService {
             raw = aiChatService.transcribeOrderImage(
                     downloaded.bytes(), OrderFileContentParser.imageMime(fileName, downloaded.bytes()));
             texts = fileParser.parseRecognizedText(raw);
-            if (texts.isEmpty() && StringUtils.hasText(raw)
-                    && (raw.contains("收件人") || raw.contains("收货人")) && raw.contains("地址")) {
-                texts = List.of(raw.trim());
-            }
+            texts = texts.stream().filter(OrderFileContentParser::isStructuredOrder).toList();
         } else {
             raw = fileParser.extractPlain(fileName, downloaded.bytes());
             texts = fileParser.parseToOrderTexts(fileName, downloaded.bytes());

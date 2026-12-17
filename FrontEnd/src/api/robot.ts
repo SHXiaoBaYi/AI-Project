@@ -299,6 +299,7 @@ export function listRobotOrderCollectedApi(params: {
   pageSize?: number;
   agentCode?: string;
   keyword?: string;
+  openConversationId?: string;
 }) {
   return request.get<unknown, PageResult<RobotOrderCollected>>('/robot/order-collected', { params });
 }

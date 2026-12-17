@@ -22,6 +22,8 @@ import java.util.regex.Pattern;
 public class OrderAddressEngine {
 
     private static final Pattern MOBILE = Pattern.compile("(?:1\\d{10}|400\\d{7})");
+    /** 地址末尾的「收件人：王丽彩」是地址的一部分，不交给补地址模型。 */
+    private static final Pattern ADDRESS_TAIL = Pattern.compile("((?:收件人|收货人)(?:姓名)?[:：][^:：]{1,24})$");
     /** 详细地址需含可派送粒度 */
     private static final Pattern DETAIL_OK = Pattern.compile(
             "[0-9０-９]+\\s*号|[0-9０-９]+\\s*[-－]\\s*[0-9０-９]+|号楼|栋|幢|单元|室|层|楼|弄|村|组|小区|校区|山庄|园|苑|大厦|广场|花园|院|巷|道\\d|路\\d|镇[\u4e00-\u9fa5]{2,}");
@@ -72,8 +74,12 @@ public class OrderAddressEngine {
             line.setAddressNote("地址为空");
             return;
         }
+        String[] placeAndTail = splitPlaceAndTail(raw);
+        String place = placeAndTail[0];
+        String tail = placeAndTail[1];
         if (filledByDroppedModel(line)) {
-            applyStatus(line, line.getProvince(), line.getCity(), line.getDistrict(), line.getDetailAddress(), raw);
+            appendTail(line, tail);
+            applyStatus(line, line.getProvince(), line.getCity(), line.getDistrict(), line.getDetailAddress(), place);
             return;
         }
         String province = "";
@@ -81,20 +87,27 @@ public class OrderAddressEngine {
         String district = "";
         OrderAddressAiAssist assist = assist();
         if (assist != null) {
-            Optional<OrderAddressAiAssist.AdminFill> fill = assist.completeAdmin(raw, "", "", "", "");
+            Optional<OrderAddressAiAssist.AdminFill> fill = assist.completeAdmin(place, "", "", "", "");
+            if (fill.isEmpty() && !place.equals(raw)) {
+                fill = assist.completeAdmin(raw, "", "", "", "");
+            }
             if (fill.isPresent()) {
                 province = fill.get().province() == null ? "" : fill.get().province().trim();
                 city = fill.get().city() == null ? "" : fill.get().city().trim();
                 district = fill.get().district() == null ? "" : fill.get().district().trim();
             }
         }
-        String detail = detailAfter(raw, province, city, district);
+        String asked = StringUtils.hasText(district) ? place : raw;
+        String detail = detailAfter(asked, province, city, district);
+        if (StringUtils.hasText(tail) && !detail.contains(tail)) {
+            detail = (detail + " " + tail).trim();
+        }
         line.setProvince(province);
         line.setCity(city);
         line.setDistrict(district);
         line.setDetailAddress(detail);
         line.setFullAddress(joinAddress(province, city, district, detail));
-        applyStatus(line, province, city, district, detail, raw);
+        applyStatus(line, province, city, district, detail, place);
     }
 
     private static boolean filledByDroppedModel(OrderLine line) {
@@ -172,7 +185,7 @@ public class OrderAddressEngine {
                 if (!StringUtils.hasText(raw) || filledByDroppedModel(line)) {
                     continue;
                 }
-                requests.add(new OrderAddressAiAssist.AdminRequest(raw, "", "", "", ""));
+                requests.add(new OrderAddressAiAssist.AdminRequest(splitPlaceAndTail(raw)[0], "", "", "", ""));
             }
             if (!requests.isEmpty()) {
                 assist.completeBatch(requests);
@@ -247,6 +260,30 @@ public class OrderAddressEngine {
             return fills.get(0);
         }
         return null;
+    }
+
+    /** 地理地址在前，末尾「收件人：姓名」单独留下，补完区县后再拼回去。 */
+    static String[] splitPlaceAndTail(String normalized) {
+        String text = normalized == null ? "" : normalized.trim();
+        Matcher matcher = ADDRESS_TAIL.matcher(text);
+        if (!matcher.find() || matcher.start() <= 0) {
+            return new String[]{text, ""};
+        }
+        return new String[]{text.substring(0, matcher.start()).trim(), matcher.group(1).trim()};
+    }
+
+    private static void appendTail(OrderLine line, String tail) {
+        if (line == null || !StringUtils.hasText(tail)) {
+            return;
+        }
+        String detail = line.getDetailAddress() == null ? "" : line.getDetailAddress().trim();
+        if (!detail.contains(tail)) {
+            line.setDetailAddress((detail + " " + tail).trim());
+        }
+        String full = line.getFullAddress() == null ? "" : line.getFullAddress().trim();
+        if (!full.contains(tail)) {
+            line.setFullAddress((full + " " + tail).trim());
+        }
     }
 
     /** 去掉已经被模型认出的省市区，剩下的是详细地址。不猜测区县。 */

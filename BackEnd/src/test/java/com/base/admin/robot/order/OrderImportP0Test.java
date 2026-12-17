@@ -1614,11 +1614,11 @@ class OrderImportP0Test {
                         && "草饲牛精选".equals(line.getProductName())
                         && new BigDecimal("1").compareTo(line.getQuantity()) == 0
                         && line.getRawAddress().contains("雁塔区")
-                        && !line.getRawAddress().contains("王丽彩")
-                        && line.getRemark() != null && line.getRemark().contains("王丽彩")));
+                        && line.getRawAddress().contains("收件人：王丽彩")));
         assertTrue(batch.getLines().stream().anyMatch(line ->
                 "邹敏".equals(line.getReceiverName())
                         && "乳羔羊全羊".equals(line.getProductName())
+                        && line.getRawAddress().contains("收件人：王丽")
                         && new BigDecimal("3").compareTo(line.getQuantity()) == 0));
         assertTrue(batch.getLines().stream().anyMatch(line ->
                 "王志岐".equals(line.getReceiverName())
@@ -1626,6 +1626,81 @@ class OrderImportP0Test {
                         && new BigDecimal("1").compareTo(line.getQuantity()) == 0));
         assertTrue(batch.getLines().stream().noneMatch(line ->
                 line.getQuantity() != null && new BigDecimal("34").compareTo(line.getQuantity()) == 0));
+    }
+
+    @Test
+    void salesAndMemberStayOnEveryCollectedLineAndProductLeavesTheAddress() {
+        String text = """
+                发件人：小巴依4000005181
+                收件人1：郭兴元15991856206
+                地址：陕西省西安市雁塔区曲江街道兰亭南街9号楼10904室 收件人：王丽彩 草饲牛精选 899 1 899
+                产品：
+                草饲牛精选 1件
+                积分到：韩新刚15578870101
+                营业员：初儿
+                """;
+        OrderBatch batch = new OrderTextParser().parse(text);
+        assertEquals(1, batch.getLines().size());
+        OrderLine line = batch.getLines().get(0);
+        assertEquals("初儿", line.getSalesperson());
+        assertEquals("韩新刚", line.getMemberName());
+        assertEquals("15578870101", line.getBuyerNick());
+        assertEquals("草饲牛精选", line.getProductName());
+        assertTrue(line.getRawAddress().contains("收件人：王丽彩"), line.getRawAddress());
+        assertFalse(line.getRawAddress().contains("草饲牛精选"), line.getRawAddress());
+        assertEquals("初儿", batch.getSalesperson());
+        assertEquals("15578870101", batch.getMemberMobile());
+    }
+
+    @Test
+    void addressTailStaysAfterDistrictCompletion() {
+        String[] asked = {""};
+        OrderAddressAiAssist assist = new OrderAddressAiAssist(null, new com.fasterxml.jackson.databind.ObjectMapper()) {
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            public java.util.Optional<AdminFill> completeAdmin(String rawAddress, String province, String city,
+                                                               String district, String detail) {
+                asked[0] = rawAddress == null ? "" : rawAddress;
+                if (asked[0].contains("收件人")) {
+                    return java.util.Optional.empty();
+                }
+                return java.util.Optional.of(new AdminFill("陕西省", "西安市", "雁塔区", "ok"));
+            }
+        };
+        OrderAddressEngine engine = new OrderAddressEngine(assist);
+        OrderLine line = new OrderLine();
+        line.setRawAddress("陕西省西安市雁塔区曲江街道兰亭南街三渔枫丹小区9号楼10904室 收件人：王丽彩");
+        engine.enrich(line);
+        assertFalse(asked[0].contains("收件人"), asked[0]);
+        assertTrue(line.getFullAddress().contains("雁塔区"), line.getFullAddress());
+        assertTrue(line.getFullAddress().contains("收件人：王丽彩"), line.getFullAddress());
+        assertTrue(line.getDetailAddress().contains("收件人：王丽彩"), line.getDetailAddress());
+        assertTrue(line.importable(), line.getAddressNote());
+    }
+
+    @Test
+    void gluedNameAndMobileStillKeepsReceiverNoteInAddress() {
+        OrderFileContentParser parser = new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser());
+        String photo = """
+                发货单-线下客服初儿
+                序号 发件人 电话 收货人 电话 收货地址 产品名称 单价 数量 金额 备注
+                1 小巴依4000005181 郭兴元15991856206 陕西省西安市雁塔区曲江街道兰亭南街9号楼10904室 收件人：王丽彩 草饲牛精选 899 1 899
+                积分到:3999989429
+                """;
+        List<String> texts = parser.parseRecognizedText(photo);
+        assertTrue(texts.stream().allMatch(OrderFileContentParser::isStructuredOrder), texts.toString());
+        OrderBatch batch = OrderWindowMerger.merge(texts, new OrderTextParser()::parse);
+        assertEquals(1, batch.getLines().size());
+        OrderLine line = batch.getLines().get(0);
+        assertEquals("郭兴元", line.getReceiverName());
+        assertEquals("15991856206", line.getReceiverMobile());
+        assertEquals("小巴依", line.getSenderName());
+        assertTrue(line.getRawAddress().contains("收件人：王丽彩"), line.getRawAddress());
+        assertEquals("草饲牛精选", line.getProductName());
     }
 
     @Test

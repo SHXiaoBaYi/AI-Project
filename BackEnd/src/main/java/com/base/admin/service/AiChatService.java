@@ -1,6 +1,7 @@
 package com.base.admin.service;
 
 import com.base.admin.config.AiProperties;
+import com.base.admin.robot.order.OrderSheetVision;
 import com.base.admin.domain.entity.SysAiProvider;
 import com.base.admin.domain.vo.GeoAiProviderOptionVO;
 import com.base.admin.domain.vo.SysAiProviderTestVO;
@@ -174,19 +175,56 @@ public class AiChatService {
      * 识别截图中的订单文字，按原文逐行返回，不补充图里没有的内容。
      */
     public String transcribeOrderImage(byte[] image, String mimeType) {
-        String prompt = "这是下单群里的发货单或订单截图。只输出图中看得见的文字，不要解释，不要编造，没有文字就输出空。"
+        List<OrderSheetVision.Piece> pieces = OrderSheetVision.pieces(image);
+        if (pieces.size() == 1 && "FULL".equals(pieces.get(0).role())) {
+            return describeImage(image, mimeType, "tongyi", orderImagePrompt(false), 8_000_000, 16384, 0.0);
+        }
+        String header = "";
+        List<String> bodies = new ArrayList<>();
+        for (OrderSheetVision.Piece piece : pieces) {
+            boolean title = "HEADER".equals(piece.role());
+            String text = describeImage(piece.png(), "image/png", "tongyi",
+                    title ? orderHeaderPrompt() : orderImagePrompt(true),
+                    8_000_000, title ? 2048 : 8192, 0.0);
+            if (!StringUtils.hasText(text)) {
+                continue;
+            }
+            if (title) {
+                header = text.trim();
+            } else {
+                bodies.add(text.trim());
+            }
+        }
+        String merged = OrderSheetVision.merge(header, bodies);
+        if (!StringUtils.hasText(merged) || (!merged.contains("地址") && !merged.contains("收货人") && !merged.contains("收件人"))) {
+            log.info("order image slices merged empty, fallback to full sheet");
+            return describeImage(image, mimeType, "tongyi", orderImagePrompt(false), 8_000_000, 16384, 0.0);
+        }
+        log.info("order image transcribed in slices header={} bodies={}", StringUtils.hasText(header), bodies.size());
+        return merged;
+    }
+
+    private static String orderHeaderPrompt() {
+        return "这是发货单最上方的标题。只抄看得见的标题和表头，不要解释。"
+                + "汉字按笔画逐字照抄，不要把形近字换成另一个字。"
+                + "标题里「发货单-线下客服」或「营业员」后面的姓名单独写一行：营业员：姓名。"
+                + "如果这一截里有表头，再输出一行表头，列与列之间用制表符。不要编造表里的订单。";
+    }
+
+    private static String orderImagePrompt(boolean slice) {
+        String scope = slice
+                ? "这是发货单表格的一段，不是整张。只转写这一段里能看全的数据行，被裁切的半行不要输出。"
+                : "这是下单群里的发货单或订单截图。";
+        return scope + "只输出图中看得见的文字，不要解释，不要编造，没有文字就输出空。"
+                + "汉字、姓名、路名、小区名按笔画逐字照抄，不要把形近字换成另一个字。"
                 + "拍照拍到的 Excel 发货单也按表格转写。表头可能是序号、发件人、电话、收货人、电话、收货地址、产品名称、单价、数量、金额、备注，两列都叫电话。"
-                + "如果图上有表头（序号、发件人、电话、收件人、收货人、收货地址、产品名称、单价、数量、金额、备注这类列），必须按表格逐行转写："
-                + "第一行是表头，之后每一行货品单独一行，列与列之间只能用制表符，空单元格也要留出制表符。"
+                + "如果图上有表头，必须按表格逐行转写：第一行是表头，之后每一行货品单独一行，列与列之间只能用制表符，空单元格也要留出制表符。"
                 + "有多少行货品就写多少行，不要合并，不要省略靠下的行，不要写成发件人/收件人段落，不要输出 markdown，不要输出共计、应付、总件数。"
                 + "地址格末尾如果写了「收件人：某某」，原样留在地址末尾。备注列原样保留。"
-                + "标题里的客服或营业员单独最后写一行：营业员：姓名。底部的积分到或会员号单独一行：积分到：数字。"
+                + "标题里的客服或营业员单独写一行：营业员：姓名。底部的积分到或会员号单独一行：积分到：数字。"
                 + "如果没有表头，而是发件人、收件人、地址、产品都写在正文里，每一行货品单独成段，段与段之间空一行，格式固定为："
                 + "发件人：姓名电话\\n收件人：姓名电话\\n地址：完整地址\\n产品：\\n商品名 数量件。"
-                + "同一收件人的多种商品写在同一段的产品下面。营业员、积分到、款已付写在最后一段。"
-                + "如果图里没有这些表头，而是很多行姓名、电话、地址、商品、数量，不要改写成发件人/收件人，一行一个人，用制表符：姓名\\t电话\\t地址\\t商品\\t数量。"
-                + "如果是无表头清单，则一行一个收货人：地址 姓名电话 商品 单独或送 数量。";
-        return describeImage(image, mimeType, "tongyi", prompt, 8_000_000, 16384);
+                + "如果图里没有这些表头，而是很多行姓名、电话、地址、商品、数量，不要改写成发件人/收件人，一行一个人，用制表符：姓名\\t电话\\t地址\\t商品\\t数量。";
     }
 
     private String describeImage(byte[] image, String mimeType, String visionProvider, String prompt, int maxBytes) {
@@ -195,6 +233,11 @@ public class AiChatService {
 
     private String describeImage(byte[] image, String mimeType, String visionProvider, String prompt, int maxBytes,
                                  Integer maxTokens) {
+        return describeImage(image, mimeType, visionProvider, prompt, maxBytes, maxTokens, null);
+    }
+
+    private String describeImage(byte[] image, String mimeType, String visionProvider, String prompt, int maxBytes,
+                                 Integer maxTokens, Double temperature) {
         if (image == null || image.length < 32 || image.length > maxBytes) {
             return "";
         }
@@ -218,7 +261,7 @@ public class AiChatService {
             }
             try {
                 ResolvedEndpoint ep = resolveEndpoint(target[0]);
-                String text = visionOnce(ep, target[1], dataUrl, prompt, maxTokens);
+                String text = visionOnce(ep, target[1], dataUrl, prompt, maxTokens, temperature);
                 if (StringUtils.hasText(text) && !text.contains("没有可转写的文字")) {
                     return text.trim();
                 }
@@ -238,6 +281,11 @@ public class AiChatService {
     }
 
     private String visionOnce(ResolvedEndpoint ep, String model, String dataUrl, String prompt, Integer maxTokens) {
+        return visionOnce(ep, model, dataUrl, prompt, maxTokens, null);
+    }
+
+    private String visionOnce(ResolvedEndpoint ep, String model, String dataUrl, String prompt, Integer maxTokens,
+                              Double temperature) {
         int timeoutSec = Math.max(30, aiProperties.getTimeoutSeconds());
         Duration timeout = Duration.ofSeconds(timeoutSec);
         HttpClient httpClient = HttpClient.newBuilder().connectTimeout(timeout).build();
@@ -271,7 +319,7 @@ public class AiChatService {
         user.put("content", List.of(textPart, imagePart));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
-        body.put("temperature", 0.3);
+        body.put("temperature", temperature == null ? 0.3 : temperature);
         if (maxTokens != null && maxTokens > 0) {
             body.put("max_tokens", maxTokens);
         }

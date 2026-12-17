@@ -33,6 +33,7 @@ public class OrderPeriodExportScheduler {
     private final OrderImportRobotHandler orderImportRobotHandler;
     private final OrderStructuredStoreService structuredStoreService;
     private final JdbcTemplate jdbc;
+    private final OrderCollectGate collectGate;
 
     @Scheduled(cron = "${robot.order-import.tick-cron:0 * * * * ?}",
             zone = "${robot.order-import.daily-zone:Asia/Shanghai}")
@@ -107,6 +108,7 @@ public class OrderPeriodExportScheduler {
                 continue;
             }
             try {
+                collectGate.await(cid);
                 String result = orderImportRobotHandler.exportGroupWindowSilent(cid);
                 if (isEmptyWindow(result)) {
                     structuredStoreService.saveArtifact("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
@@ -146,6 +148,7 @@ public class OrderPeriodExportScheduler {
                 continue;
             }
             try {
+                collectGate.await(cid);
                 String result = orderImportRobotHandler.exportAddon(cid, previous);
                 if (result != null && result.startsWith("失败")) {
                     log.warn("addon period export failed cid={}: {}", cid, result);

@@ -183,7 +183,11 @@ public class OrderStructuredStoreService {
                     ON DUPLICATE KEY UPDATE
                       product_name = VALUES(product_name),
                       quantity = VALUES(quantity),
+                      raw_address = VALUES(raw_address),
                       remark = VALUES(remark),
+                      salesperson = VALUES(salesperson),
+                      member_name = VALUES(member_name),
+                      member_mobile = VALUES(member_mobile),
                       status = 'ACTIVE',
                       update_time = NOW()
                     """,
