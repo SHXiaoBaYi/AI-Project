@@ -1,5 +1,6 @@
 package com.base.admin.robot.order;
 
+import com.base.admin.config.AiProperties;
 import com.base.admin.service.AiChatService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -16,8 +17,8 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 用系统已配置的 AI 模型先判断省、地级市、区县，再交给地址引擎补全。
- * 不编造门牌。AI 不可用时由规则兜底，不把失败原因回给业务。
+ * 把完整收货地址交给系统已配置的 DeepSeek，判断省、地级市、区县。
+ * 不先做规则拆分，不编造门牌。模型不可用或判断不了时返回空，由地址引擎记为未补全。
  */
 @Slf4j
 @Component
@@ -25,32 +26,35 @@ import java.util.concurrent.ConcurrentHashMap;
 public class OrderAddressAiAssist {
 
     private static final String SYSTEM = """
-            你是中国大陆收货地址行政区划助手。先阅读原始地址，判断它属于哪个省、地级市、区或县，再给出补全。
+            你是中国大陆收货地址行政区划助手。输入是一条完整收货地址，请直接判断它的省、地级市、区或县。
             硬性规则：
-            1. 县级市、县不能当成地级市。例如「湖南省邵东市华电新苑」应是省=湖南省，市=邵阳市，区县=邵东市。
-            2. 小区、楼盘、新区、商圈能确定区县时必须补上，不要因为原文没写「区」就放弃。例如「襄阳市东津世纪城」区县=东津新区。
-            3. 禁止编造、改写门牌号、弄号、楼栋、室号、路名。
+            1. 只根据这条完整地址判断，不要等待别的拆分结果。县级市、县不能当成地级市。例如「湖南省邵东市华电新苑」省=湖南省，市=邵阳市，区县=邵东市。
+            2. 小区、楼盘、路名、街道、校区能确定区县时必须补上。区县必须带区、县、市或旗后缀。例如「襄阳市东津世纪城」区县=东津新区。
+            3. 禁止编造、改写门牌号、弄号、楼栋、室号、路名。不要输出 detail。
             4. 直辖市：province 与 city 都填「上海市」这类全称。
-            5. 只有地址里完全没有可判断的地名时才返回 ok=false。能判断就必须 ok=true 并填满省、市、区县。
-            6. 只输出一个 JSON 对象，不要 markdown，不要解释。格式：
+            5. 「经区」要还原成该市的经济技术开发区。「某某市区」后面如果直接是路、街、弄、号院，那个「区」不是区县名，仍要选出正式区县。
+            6. 只有地址里完全没有可判断的地名时才返回 ok=false。能判断就必须 ok=true，province、city、district 都不能是空字符串。
+            7. 只输出一个 JSON 对象，不要 markdown，不要解释。格式：
             {"ok":true,"province":"湖北省","city":"襄阳市","district":"东津新区","reason":"东津世纪城位于东津新区"}
             或 {"ok":false,"reason":"无法判断行政区"}
             """;
 
     private static final String BATCH_SYSTEM = """
-            你是中国大陆收货地址行政区划助手。下面有多条原始收货地址，请逐条判断省、地级市、区或县。
+            你是中国大陆收货地址行政区划助手。下面每条都是完整收货地址，请逐条判断省、地级市、区或县。
             硬性规则：
-            1. 以每条「原始地址」为准。县级市、县不能当成地级市。例如「湖南省邵东市华电新苑」省=湖南省，市=邵阳市，区县=邵东市。
+            1. 只看每条完整地址，不要依赖别的拆分。县级市、县不能当成地级市。例如「湖南省邵东市华电新苑」省=湖南省，市=邵阳市，区县=邵东市。
             2. 县级市要补出所属地级市。区县简称（例如「沙区」）要补成正式区县名。路名、街道、小区、楼盘、校区能确定区县时必须补上。区县必须带区、县、市或旗后缀。
             3. 禁止编造、改写门牌号、弄号、楼栋、室号、路名。不要输出 detail。
             4. 直辖市：province 与 city 都填「上海市」这类全称。
-            5. 「中国」开头忽略。「某某市区」后面如果直接是路、街、弄、号院，那个「区」不是区县名。「经区」这类一两个字的简称，要还原成该市正式区县名。
-            6. 原文已经有路、街、巷、弄、大道、号院或小区时，必须选出区县，禁止 ok=false。只有完全没有地名时才 ok=false。
+            5. 「经区」要还原成该市的经济技术开发区。「某某市区」后面如果直接是路、街、弄、号院，那个「区」不是区县名，仍要选出正式区县。
+            6. 原文能看出路、街、小区或县市时，必须选出区县，禁止 ok=false，district 不能是空字符串。只有完全没有地名时才 ok=false。
             7. 只输出一个 JSON 对象，不要 markdown。items 与输入的 i 一一对应，每条都要返回：
             {"items":[{"i":0,"ok":true,"province":"辽宁省","city":"鞍山市","district":"铁东区","reason":"湖南街道位于铁东区"}]}
             """;
 
     private static final int BATCH_SIZE = 30;
+    /** 地址补全只用系统里配置的 DeepSeek，不走其它厂商。 */
+    private static final String ADDRESS_PROVIDER = AiProperties.PROVIDER_DEEPSEEK;
 
     private final AiChatService aiChatService;
     private final ObjectMapper objectMapper;
@@ -65,32 +69,23 @@ public class OrderAddressAiAssist {
 
     public boolean available() {
         try {
-            return aiChatService != null && aiChatService.isEnabled();
+            return aiChatService != null && aiChatService.isProviderConfigured(ADDRESS_PROVIDER);
         } catch (Exception ex) {
             return false;
         }
     }
 
     /**
-     * 尝试补全行政区。失败返回 empty（调用方保持 BLOCK）。
+     * 用完整地址判断省市区。失败返回 empty（调用方记为未补全）。
+     * province/city/district/detail 参数保留给旧调用，不参与判断。
      */
     public Optional<AdminFill> completeAdmin(String rawAddress, String province, String city,
                                              String district, String detail) {
-        if (!available()) {
+        if (!available() || !StringUtils.hasText(rawAddress)) {
             return Optional.empty();
         }
-        String key = normalizeKey(rawAddress, province, city, district, detail);
-        Optional<AdminFill> first = cache.computeIfAbsent(key, k -> callModel(rawAddress, province, city, district, detail));
-        if (first.isPresent() || !placeLike(detail)) {
-            return first;
-        }
-        String retryKey = key + "|place";
-        if (cache.containsKey(retryKey)) {
-            return cache.get(retryKey);
-        }
-        Optional<AdminFill> second = callModelPlace(rawAddress, province, city, district, detail);
-        cache.put(retryKey, second);
-        return second;
+        String key = keyOfRaw(rawAddress);
+        return cache.computeIfAbsent(key, k -> callModel(rawAddress, province, city, district, detail));
     }
 
     /**
@@ -123,22 +118,10 @@ public class OrderAddressAiAssist {
         for (int from = 0; from < pending.size(); from += BATCH_SIZE) {
             List<AdminRequest> chunk = pending.subList(from, Math.min(pending.size(), from + BATCH_SIZE));
             try {
-                String content = aiChatService.chat(BATCH_SYSTEM, batchUser(chunk), null, 0.1);
+                String content = aiChatService.chat(BATCH_SYSTEM, batchUser(chunk), ADDRESS_PROVIDER, 0.1);
                 Map<Integer, Optional<AdminFill>> parsed = parseBatchResponse(content, chunk);
-                List<AdminRequest> again = new ArrayList<>();
                 for (int i = 0; i < chunk.size(); i++) {
-                    Optional<AdminFill> fill = parsed.getOrDefault(i, Optional.empty());
-                    remember(chunk.get(i), fill);
-                    if (fill.isEmpty() && placeLike(chunk.get(i).detail())) {
-                        again.add(chunk.get(i));
-                    }
-                }
-                if (!again.isEmpty()) {
-                    String second = aiChatService.chat(BATCH_SYSTEM, batchPlaceUser(again), null, 0.1);
-                    Map<Integer, Optional<AdminFill>> retried = parseBatchResponse(second, again);
-                    for (int i = 0; i < again.size(); i++) {
-                        cache.put(keyOf(again.get(i)) + "|place", retried.getOrDefault(i, Optional.empty()));
-                    }
+                    remember(chunk.get(i), parsed.getOrDefault(i, Optional.empty()));
                 }
                 log.info("address AI batch done, size={}", chunk.size());
             } catch (Exception ex) {
@@ -152,36 +135,19 @@ public class OrderAddressAiAssist {
     }
 
     private static String keyOf(AdminRequest req) {
-        return normalizeKey(req.raw(), req.province(), req.city(), req.district(), req.detail());
+        return keyOfRaw(req.raw());
+    }
+
+    private static String keyOfRaw(String raw) {
+        return normalizeLoose(raw);
     }
 
     private static String batchUser(List<AdminRequest> chunk) {
         StringBuilder sb = new StringBuilder();
-        sb.append("请逐条判断省、地级市、区县。不要改写道路和门牌。\n");
+        sb.append("请逐条根据完整地址判断省、地级市、区县。不要改写道路和门牌。\n");
         for (int i = 0; i < chunk.size(); i++) {
             AdminRequest req = chunk.get(i);
-            sb.append(i).append(". 原始地址：").append(nullToEmpty(req.raw()))
-                    .append("\n   规则初拆仅供参考：province=").append(nullToEmpty(req.province()))
-                    .append("；city=").append(nullToEmpty(req.city()))
-                    .append("；district=").append(nullToEmpty(req.district()))
-                    .append("；detail=").append(nullToEmpty(req.detail()))
-                    .append('\n');
-        }
-        return sb.toString();
-    }
-
-    private static String batchPlaceUser(List<AdminRequest> chunk) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("这些地址已经有路、街、弄、号院或小区，上一次没有给出区县。必须逐条选出正式区县，禁止 ok=false。\n");
-        for (int i = 0; i < chunk.size(); i++) {
-            AdminRequest req = chunk.get(i);
-            String candidates = String.join("、", OrderCountyCities.districtsOf(req.province(), req.city()));
-            sb.append(i).append(". 原始地址：").append(nullToEmpty(req.raw()))
-                    .append("\n   规则初拆：province=").append(nullToEmpty(req.province()))
-                    .append("；city=").append(nullToEmpty(req.city()))
-                    .append("；detail=").append(nullToEmpty(req.detail()))
-                    .append("\n   该市正式区县：").append(candidates.isEmpty() ? "未列出，仍要填写" : candidates)
-                    .append('\n');
+            sb.append(i).append(". 完整地址：").append(nullToEmpty(req.raw())).append('\n');
         }
         return sb.toString();
     }
@@ -217,56 +183,14 @@ public class OrderAddressAiAssist {
         return out;
     }
 
-    /** 路、街、弄、号院、小区能确定区县，第一次没给出时再问一次，并带上该市正式区县。 */
-    private Optional<AdminFill> callModelPlace(String raw, String province, String city,
-                                               String district, String detail) {
-        String candidates = String.join("、", OrderCountyCities.districtsOf(province, city));
-        String user = """
-                原始地址：%s
-                规则初拆：province=%s；city=%s；district=%s；detail=%s
-                该市正式区县：%s
-                这条地址里已经有路名、街道、弄堂、号院或小区。「市区」里单独的区、以及「经区」这类简称，都不是放弃的理由。
-                必须从正式区县里选出一个，ok=true。不要编造门牌。只输出 JSON。
-                """.formatted(
-                nullToEmpty(raw),
-                nullToEmpty(province),
-                nullToEmpty(city),
-                nullToEmpty(district),
-                candidates.isEmpty() ? "（未列出，仍要按行政区划填写）" : candidates);
-        try {
-            String content = aiChatService.chat(SYSTEM, user, null, 0.1);
-            return parseResponse(content, province, city, district, detail);
-        } catch (Exception ex) {
-            log.warn("address AI place retry failed: {}", ex.getMessage());
-            return Optional.empty();
-        }
-    }
-
-    static boolean placeLike(String detail) {
-        if (!StringUtils.hasText(detail)) {
-            return false;
-        }
-        return detail.contains("路") || detail.contains("街") || detail.contains("巷")
-                || detail.contains("弄") || detail.contains("大道") || detail.contains("号院")
-                || detail.contains("小区") || detail.contains("苑") || detail.contains("园")
-                || detail.contains("校区") || detail.contains("山庄") || detail.contains("大厦")
-                || detail.contains("广场") || detail.contains("社区");
-    }
-
     Optional<AdminFill> callModel(String raw, String province, String city,
                                           String district, String detail) {
         String user = """
-                原始地址：%s
-                规则初拆仅供参考，可能把县级市误当成地级市：province=%s；city=%s；district=%s；detail=%s
-                请以原始地址为准，先判断正确的省、地级市、区县，再输出 JSON。不要改写道路和门牌。
-                """.formatted(
-                nullToEmpty(raw),
-                nullToEmpty(province),
-                nullToEmpty(city),
-                nullToEmpty(district),
-                nullToEmpty(detail));
+                完整地址：%s
+                请直接判断这条地址的省、地级市、区县，再输出 JSON。不要改写道路和门牌。
+                """.formatted(nullToEmpty(raw));
         try {
-            String content = aiChatService.chat(SYSTEM, user, null, 0.1);
+            String content = aiChatService.chat(SYSTEM, user, ADDRESS_PROVIDER, 0.1);
             return parseResponse(content, province, city, district, detail);
         } catch (Exception ex) {
             log.warn("address AI complete failed: {}", ex.getMessage());
@@ -359,11 +283,6 @@ public class OrderAddressAiAssist {
             return "";
         }
         return s.replaceAll("\\D+", "");
-    }
-
-    private static String normalizeKey(String raw, String province, String city, String district, String detail) {
-        return normalizeLoose(raw) + "|" + normalizeLoose(province) + "|" + normalizeLoose(city)
-                + "|" + normalizeLoose(district) + "|" + normalizeLoose(detail);
     }
 
     private static String nullToEmpty(String s) {

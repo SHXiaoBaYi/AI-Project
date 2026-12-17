@@ -26,7 +26,7 @@ class OrderShipDraftTest {
     private final OrderShipDraftService service = new OrderShipDraftService(
             new OrderTextAiAssist(null, new ObjectMapper()),
             new OrderTextParser(),
-            new OrderAddressEngine(),
+            new OrderAddressEngine(new TestAddressAi()),
             new OrderExcelWriter(),
             new OrderShipCompletedImageRenderer(),
             new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser()),
@@ -333,7 +333,7 @@ class OrderShipDraftTest {
 
     @Test
     void countyLevelCityAndLandmarkFillDistrict() {
-        OrderAddressEngine engine = new OrderAddressEngine();
+        OrderAddressEngine engine = new OrderAddressEngine(new TestAddressAi());
         OrderLine shaodong = new OrderLine();
         shaodong.setRawAddress("湖南省邵东市华电新苑15栋2单元");
         engine.enrich(shaodong);
@@ -393,7 +393,7 @@ class OrderShipDraftTest {
         OrderShipDraftService asking = new OrderShipDraftService(
                 new OrderTextAiAssist(null, new com.fasterxml.jackson.databind.ObjectMapper()),
                 new OrderTextParser(),
-                new OrderAddressEngine(),
+                new OrderAddressEngine(new TestAddressAi()),
                 new OrderExcelWriter(),
                 new OrderShipCompletedImageRenderer(),
                 new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser()),
@@ -608,7 +608,7 @@ class OrderShipDraftTest {
                 """;
         OrderTextParser parser = new OrderTextParser();
         OrderBatch merged = OrderWindowMerger.merge(List.of(first, second), parser::parse);
-        new OrderAddressEngine().enrichAll(merged, false);
+        new OrderAddressEngine(new TestAddressAi()).enrichAll(merged);
         byte[] excel = new OrderExcelWriter().writeShipSheet(merged);
         OrderBatch back = new OrderShipSheetParser().parse(excel);
         assertEquals(2, back.getLines().size(), workbookText(excel));
@@ -630,7 +630,7 @@ class OrderShipDraftTest {
         OrderShipDraftService asking = new OrderShipDraftService(
                 new OrderTextAiAssist(null, new ObjectMapper()),
                 new OrderTextParser(),
-                new OrderAddressEngine(),
+                new OrderAddressEngine(new TestAddressAi()),
                 new OrderExcelWriter(),
                 new OrderShipCompletedImageRenderer(),
                 new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser()),
@@ -722,7 +722,7 @@ class OrderShipDraftTest {
         OrderShipDraftService asking = new OrderShipDraftService(
                 new OrderTextAiAssist(null, new ObjectMapper()),
                 new OrderTextParser(),
-                new OrderAddressEngine(),
+                new OrderAddressEngine(new TestAddressAi()),
                 new OrderExcelWriter(),
                 new OrderShipCompletedImageRenderer(),
                 new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser()),

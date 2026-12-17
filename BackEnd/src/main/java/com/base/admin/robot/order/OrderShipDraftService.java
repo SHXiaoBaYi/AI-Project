@@ -126,11 +126,11 @@ public class OrderShipDraftService {
             draft.setLabeledOrder(true);
         }
         shareBigCustomer(next, draft.getCorpus());
-        finish(next, draft.getManualNotes(), false);
+        finish(next, draft.getManualNotes());
         draft.setBatch(next);
         List<String> missing = missingFor(draft, next, spreadsheet);
         if (missing.isEmpty()) {
-            finish(next, draft.getManualNotes(), true);
+            finish(next, draft.getManualNotes());
             missing = missingFor(draft, next, spreadsheet);
             if (missing.isEmpty() && draft.isLabeledOrder() && !draft.isSpreadsheetBacked()) {
                 missing.addAll(unfinishedAddress(next));
@@ -469,7 +469,7 @@ public class OrderShipDraftService {
         return item != null && (item.contains("具体是哪种商品") || item.contains("请发具体商品名称"));
     }
 
-    private void finish(OrderBatch batch, List<String> manualNotes, boolean allowAddressAi) {
+    private void finish(OrderBatch batch, List<String> manualNotes) {
         if (batch.getLines() == null) {
             return;
         }
@@ -480,7 +480,7 @@ public class OrderShipDraftService {
             }
             priceBefore.put(line, line.getUnitPrice());
         }
-        addressEngine.enrichAll(batch, allowAddressAi);
+        addressEngine.enrichAll(batch);
         completeProductShorthand(batch);
         stampSalesperson(batch);
         List<String> sheetNotes = new ArrayList<>();

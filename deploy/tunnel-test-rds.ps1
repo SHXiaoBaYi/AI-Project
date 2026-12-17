@@ -11,19 +11,19 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not (Test-Path $Identity)) {
-  throw "找不到 SSH 私钥: $Identity"
+$bash = 'C:\Program Files\Git\bin\bash.exe'
+if (-not (Test-Path $bash)) {
+  throw "找不到 Git Bash: $bash"
 }
 
 Write-Host "==> 本机 127.0.0.1:${LocalPort} -> ${EcsHost} -> ${RdsInternalHost}:${RdsPort}"
 Write-Host "    保持此窗口运行；BackEnd application-local.yml 已指向该端口"
 Write-Host "    按 Ctrl+C 结束隧道"
-& ssh `
-  -i $Identity `
-  -o BatchMode=yes `
-  -o StrictHostKeyChecking=accept-new `
-  -o IdentitiesOnly=yes `
-  -o ServerAliveInterval=30 `
-  -N `
-  -L "${LocalPort}:${RdsInternalHost}:${RdsPort}" `
-  "${EcsUser}@${EcsHost}"
+$env:ECS_HOST = $EcsHost
+$env:ECS_USER = $EcsUser
+$env:RDS_INTERNAL_HOST = $RdsInternalHost
+$env:LOCAL_PORT = "$LocalPort"
+if (Test-Path $Identity) {
+  $env:ECS_IDENTITY = $Identity
+}
+& $bash -lc "bash '/d/AI-XBY/AI-Project/deploy/tunnel-test-rds.sh'"

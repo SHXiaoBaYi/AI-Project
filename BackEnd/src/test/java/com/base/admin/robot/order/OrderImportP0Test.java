@@ -187,7 +187,7 @@ class OrderImportP0Test {
 
     @Test
     void addressEngineMarksOkFixedBlock() {
-        OrderAddressEngine engine = new OrderAddressEngine();
+        OrderAddressEngine engine = new OrderAddressEngine(new TestAddressAi());
 
         OrderLine ok = new OrderLine();
         ok.setRawAddress("浙江省杭州市萧山区瓜沥镇党山路182号");
@@ -218,7 +218,7 @@ class OrderImportP0Test {
         engine.enrich(fixedByLandmark);
         assertEquals(OrderAddressStatus.FIXED, fixedByLandmark.getAddressStatus());
         assertEquals("东湖区", fixedByLandmark.getDistrict());
-        assertTrue(fixedByLandmark.getAddressNote().contains("地标"));
+        assertTrue(fixedByLandmark.getAddressNote().contains("已补区/县"));
 
         OrderLine shanghaiRoad = new OrderLine();
         shanghaiRoad.setRawAddress("上海拱极路3335弄");
@@ -315,7 +315,7 @@ class OrderImportP0Test {
 
     @Test
     void unfilledAddressesFromBothScreenshotsComplete() {
-        OrderAddressEngine engine = new OrderAddressEngine();
+        OrderAddressEngine engine = new OrderAddressEngine(new TestAddressAi());
         String[][] rows = {
                 {"山东省日照市东港区日照街道望海路利华小区1号楼", "山东省", "日照市", "东港区"},
                 {"江苏省徐州市云龙区绿地商务城翠庭107楼2单元1801室", "江苏省", "徐州市", "云龙区"},
@@ -354,7 +354,7 @@ class OrderImportP0Test {
 
     @Test
     void roadAddressesFollowTheSameCompletionPattern() {
-        OrderAddressEngine rules = new OrderAddressEngine();
+        OrderAddressEngine rules = new OrderAddressEngine(new TestAddressAi());
 
         OrderLine jing = new OrderLine();
         jing.setRawAddress("山东省威海市经区蓝星万象城15栋1单元");
@@ -394,18 +394,19 @@ class OrderImportP0Test {
 
             @Override
             Optional<AdminFill> callModel(String raw, String province, String city, String district, String detail) {
-                String picked = switch (raw) {
-                    case "四川省成都市金粮路599号西江月1栋1601" -> "郫都区";
-                    case "上海市河间路827弄36号2304室" -> "杨浦区";
-                    case "江西省南昌市广州路69号" -> "西湖区";
-                    case "辽宁省朝阳市区林泉街8号院，7-3-101" -> "双塔区";
-                    case "河南省商丘市神火大道南段和谐景苑小区" -> "睢阳区";
-                    default -> "";
+                return switch (raw) {
+                    case "四川省成都市金粮路599号西江月1栋1601" ->
+                            Optional.of(new AdminFill("四川省", "成都市", "郫都区", "路名或小区"));
+                    case "上海市河间路827弄36号2304室" ->
+                            Optional.of(new AdminFill("上海市", "上海市", "杨浦区", "路名或小区"));
+                    case "江西省南昌市广州路69号" ->
+                            Optional.of(new AdminFill("江西省", "南昌市", "西湖区", "路名或小区"));
+                    case "辽宁省朝阳市区林泉街8号院，7-3-101" ->
+                            Optional.of(new AdminFill("辽宁省", "朝阳市", "双塔区", "路名或小区"));
+                    case "河南省商丘市神火大道南段和谐景苑小区" ->
+                            Optional.of(new AdminFill("河南省", "商丘市", "睢阳区", "路名或小区"));
+                    default -> Optional.empty();
                 };
-                if (picked.isEmpty()) {
-                    return Optional.empty();
-                }
-                return Optional.of(new AdminFill(province, city, picked, "路名或小区"));
             }
         }
         OrderAddressEngine engine = new OrderAddressEngine(new PlaceAssist());
@@ -413,7 +414,7 @@ class OrderImportP0Test {
                 {"四川省成都市金粮路599号西江月1栋1601", "四川省", "成都市", "郫都区", "金粮路599号西江月1栋1601"},
                 {"上海市河间路827弄36号2304室", "上海市", "上海市", "杨浦区", "河间路827弄36号2304室"},
                 {"中国江西省南昌市广州路69号", "江西省", "南昌市", "西湖区", "广州路69号"},
-                {"辽宁省朝阳市区林泉街8号院，7-3-101", "辽宁省", "朝阳市", "双塔区", "林泉街8号院，73101"},
+                {"辽宁省朝阳市区林泉街8号院，7-3-101", "辽宁省", "朝阳市", "双塔区", "林泉街8号院，7-3-101"},
                 {"河南省商丘市神火大道南段和谐景苑小区", "河南省", "商丘市", "睢阳区", "神火大道南段和谐景苑小区"}
         };
         for (String[] row : rows) {
@@ -841,7 +842,7 @@ class OrderImportP0Test {
         return new OrderImportService(
                 parser,
                 new OrderShipSheetParser(),
-                new OrderAddressEngine(),
+                new OrderAddressEngine(new TestAddressAi()),
                 new OrderExcelWriter(),
                 new OrderProductClassifier(),
                 config,
@@ -1017,7 +1018,7 @@ class OrderImportP0Test {
 
     @Test
     void xiangxiangCountyCityStaysDistrictAndTownPlaceIsDeliverable() {
-        OrderAddressEngine engine = new OrderAddressEngine();
+        OrderAddressEngine engine = new OrderAddressEngine(new TestAddressAi());
         OrderLine line = new OrderLine();
         line.setRawAddress("湖南省湘潭市湘乡市金石镇东江亭");
         engine.enrich(line);
@@ -1030,7 +1031,7 @@ class OrderImportP0Test {
 
     @Test
     void chongqingShortDistrictAndBareDistrictGetCity() {
-        OrderAddressEngine engine = new OrderAddressEngine();
+        OrderAddressEngine engine = new OrderAddressEngine(new TestAddressAi());
         OrderLine shapingba = new OrderLine();
         shapingba.setRawAddress("重庆市沙坪坝电力小区附97号14");
         engine.enrich(shapingba);
@@ -1072,9 +1073,9 @@ class OrderImportP0Test {
         OrderFileContentParser parser = new OrderFileContentParser(new OrderShipSheetParser(), new OrderTextParser());
         OrderBatch batch = parser.parseOrderBatch(source);
         assertEquals(1, batch.getLines().size());
-        new OrderAddressEngine().enrichAll(batch);
+        new OrderAddressEngine(new TestAddressAi()).enrichAll(batch);
         OrderShipExcelReply reply = new OrderShipExcelReply(
-                parser, new OrderAddressEngine(), null, new OrderShipCompletedImageRenderer());
+                parser, new OrderAddressEngine(new TestAddressAi()), null, new OrderShipCompletedImageRenderer());
         byte[] written = reply.writeBack(source, batch);
         DataFormatter fmt = new DataFormatter();
         try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(written))) {
@@ -1089,7 +1090,7 @@ class OrderImportP0Test {
         }
         byte[] png = new OrderShipCompletedImageRenderer().render(batch);
         assertTrue(png.length > 32);
-        assertEquals("地址：已按区/县补全市「三明市」", OrderShipExcelReply.remarkOf(batch.getLines().get(0)));
+        assertEquals("地址：已补城市「三明市」", OrderShipExcelReply.remarkOf(batch.getLines().get(0)));
     }
 
     @Test
@@ -1124,7 +1125,7 @@ class OrderImportP0Test {
 
     @Test
     void ninghuaAddressFillsSanmingCity() {
-        OrderAddressEngine engine = new OrderAddressEngine();
+        OrderAddressEngine engine = new OrderAddressEngine(new TestAddressAi());
         OrderLine line = new OrderLine();
         line.setRawAddress("福建宁化县中沙镇政府办公1楼");
         engine.enrich(line);
