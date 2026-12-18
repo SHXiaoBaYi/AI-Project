@@ -105,11 +105,13 @@ public class DingTalkStreamListener implements ApplicationRunner {
                 .registerAllEventListener(event -> {
                     try {
                         String type = event.getEventType() == null ? "" : event.getEventType();
-                        if (type.toLowerCase(java.util.Locale.ROOT).contains("recall")) {
-                            Object data = event.getData();
-                            int rows = orderCollectedRecallService.withdrawEvent(
-                                    type, data == null ? "" : data.toString());
+                        Object data = event.getData();
+                        String json = data == null ? "" : data.toString();
+                        if (OrderCollectedRecallService.eventLooksLikeRecall(type, json)) {
+                            int rows = orderCollectedRecallService.withdrawEvent(type, json);
                             log.info("dingtalk recall event type={} withdrawn={}", type, rows);
+                        } else if (StringUtils.hasText(type)) {
+                            log.info("dingtalk event type={}", type);
                         }
                     } catch (Exception ex) {
                         log.warn("dingtalk recall event failed: {}", ex.getMessage());

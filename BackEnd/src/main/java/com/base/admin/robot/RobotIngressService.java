@@ -117,9 +117,13 @@ public class RobotIngressService {
         }
         String conversationId = blank(readString(message, "getConversationId", "getOpenConversationId"));
         String text = extractText(message);
+        String staffId = blank(message.getSenderStaffId());
         if (OrderCollectedRecallService.looksLikeRecall(message.getMsgtype(), recallType(message), text)) {
             String recalled = OrderCollectedRecallService.recalledMessageId(message.getMsgId(), text);
             int n = orderCollectedRecallService.withdraw(conversationId, recalled);
+            if (n == 0 && text != null && text.contains("撤回了一条消息")) {
+                n = orderCollectedRecallService.withdrawLatest(conversationId, staffId);
+            }
             log.info("order message recalled cid={} msgId={} rows={}", conversationId, recalled, n);
             return;
         }
@@ -127,7 +131,6 @@ public class RobotIngressService {
             log.info("robot skip duplicate message msgId={}", message.getMsgId());
             return;
         }
-        String staffId = blank(message.getSenderStaffId());
         String webhook = message.getSessionWebhook();
         text = stripAtMentions(text);
         FileRef fileRef = extractFile(message);

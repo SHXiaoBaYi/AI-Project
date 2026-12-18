@@ -27,8 +27,8 @@ public class OrderCollectedRecallService {
     private static final Pattern MSG_ID = Pattern.compile("msg[A-Za-z0-9+/=_-]{6,}");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final List<String> ID_KEYS = List.of(
-            "msgId", "openMsgId", "messageId", "message_id", "recallMsgId", "open_msg_id",
-            "processQueryKey", "ProcessQueryKey");
+            "msgId", "openMsgId", "openMessageId", "OpenMessageId", "messageId", "message_id",
+            "recallMsgId", "open_msg_id", "processQueryKey", "ProcessQueryKey");
 
     private final JdbcTemplate jdbc;
 
@@ -39,8 +39,12 @@ public class OrderCollectedRecallService {
             return true;
         }
         String body = text == null ? "" : text.trim();
+        if (body.length() > 40) {
+            return false;
+        }
         return body.equals("撤回了一条消息")
                 || body.startsWith("撤回了一条消息")
+                || body.contains("撤回了一条消息")
                 || body.contains("该消息已撤回");
     }
 
@@ -53,8 +57,20 @@ public class OrderCollectedRecallService {
         return callbackMsgId == null ? "" : callbackMsgId.trim();
     }
 
+    public static boolean eventLooksLikeRecall(String eventType, String json) {
+        String type = eventType == null ? "" : eventType.toLowerCase();
+        if (type.contains("recall") || type.contains("withdraw") || type.contains("撤回")) {
+            return true;
+        }
+        if (!StringUtils.hasText(json)) {
+            return false;
+        }
+        String body = json.toLowerCase();
+        return body.contains("撤回") || body.contains("\"recall\"") || body.contains("message_recall");
+    }
+
     public int withdrawEvent(String eventType, String json) {
-        if (!StringUtils.hasText(eventType) || !eventType.toLowerCase().contains("recall")) {
+        if (!eventLooksLikeRecall(eventType, json)) {
             return 0;
         }
         JsonNode root;
@@ -154,6 +170,60 @@ public class OrderCollectedRecallService {
             log.info("withdrew collected order cid={} msgId={} lines={}", cid, id, lines);
         }
         return lines;
+    }
+
+    /** 钉钉撤回通知常常不带原消息 id，就撤这个人在本群最近一笔还有效的收录。 */
+    public int withdrawLatest(String openConversationId, String staffId) {
+        if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(staffId)) {
+            return 0;
+        }
+        String cid = openConversationId.trim();
+        String staff = staffId.trim();
+        List<String> ids = jdbc.query("""
+                SELECT source_msg_id FROM robot_order_line
+                 WHERE is_active = 1 AND open_conversation_id = ? AND staff_id = ?
+                   AND source_msg_id <> ''
+                 ORDER BY id DESC
+                 LIMIT 1
+                """, (rs, i) -> rs.getString(1), cid, staff);
+        if (ids.isEmpty() || !StringUtils.hasText(ids.get(0))) {
+            return 0;
+        }
+        return withdraw(cid, rootMessageId(ids.get(0)));
+    }
+
+    /** 个人撤回事件的消息号和机器人回调 msgId 不一致时，用原文对上那一笔。 */
+    public int withdrawByContent(String openConversationId, String content) {
+        if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
+            return 0;
+        }
+        String body = content.trim();
+        if (body.length() < 20) {
+            return 0;
+        }
+        String cid = openConversationId.trim();
+        List<String> ids = jdbc.query("""
+                SELECT msg_id FROM robot_order_group_msg
+                 WHERE is_active = 1 AND open_conversation_id = ? AND content = ? AND msg_id <> ''
+                 ORDER BY id DESC LIMIT 1
+                """, (rs, i) -> rs.getString(1), cid, body);
+        if (ids.isEmpty() || !StringUtils.hasText(ids.get(0))) {
+            ids = jdbc.query("""
+                    SELECT msg_id FROM robot_order_raw
+                     WHERE is_active = 1 AND open_conversation_id = ? AND content = ? AND msg_id <> ''
+                     ORDER BY id DESC LIMIT 1
+                    """, (rs, i) -> rs.getString(1), cid, body);
+        }
+        if (ids.isEmpty() || !StringUtils.hasText(ids.get(0))) {
+            return 0;
+        }
+        return withdraw(cid, rootMessageId(ids.get(0)));
+    }
+
+    static String rootMessageId(String msgId) {
+        String id = msgId == null ? "" : msgId.trim();
+        int cut = id.indexOf("-img-");
+        return cut > 0 ? id.substring(0, cut) : id;
     }
 
     private void deactivateEmptyBatches(String cid, String msgId, String like) {
