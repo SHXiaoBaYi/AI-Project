@@ -293,6 +293,55 @@ class OrderShipDraftTest {
     }
 
     @Test
+    void retailKeepsPickupStorageAndPaymentWhileFillingAddress() throws Exception {
+        String text = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                产品：
+                冰碴全羊 1件
+                提货：杨继军13970080919；剩余2件
+                寄存：门店2件
+                扣卡：会员卡8866
+                对公支付：已付
+                现金：200
+                积分到：13970080919
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        assertEquals(1, done.draft().getBatch().getLines().size());
+        assertEquals("冰碴全羊", done.draft().getBatch().getLines().get(0).getProductName());
+        String copy = done.copyText();
+        assertTrue(copy.contains("东湖区"), copy);
+        assertTrue(copy.contains("提货：杨继军13970080919；剩余2件"), copy);
+        assertTrue(copy.contains("寄存：门店2件"), copy);
+        assertTrue(copy.contains("扣卡：会员卡8866"), copy);
+        assertTrue(copy.contains("对公支付：已付"), copy);
+        assertTrue(copy.contains("现金：200"), copy);
+        assertEquals(copy.indexOf("积分到"), copy.lastIndexOf("积分到"), copy);
+        assertFalse(copy.contains("该笔订单缺少"), copy);
+
+        String withoutOptional = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                产品：
+                冰碴全羊
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result asked = service.accept(new OrderShipDraftService.Draft(), withoutOptional, null, false);
+        String ask = OrderShipDraftService.askText(asked.missing());
+        assertTrue(ask.contains("数量"), ask);
+        assertFalse(ask.contains("提货"), ask);
+        assertFalse(ask.contains("寄存"), ask);
+        assertFalse(ask.contains("扣卡"), ask);
+        assertFalse(ask.contains("对公"), ask);
+        assertFalse(ask.contains("现金"), ask);
+        assertFalse(ask.contains("积分"), ask);
+    }
+
+    @Test
     void hotlineSenderEntersRetailCopyWithoutAskingPhone() throws Exception {
         String text = """
                 发件人：小巴依4000005181

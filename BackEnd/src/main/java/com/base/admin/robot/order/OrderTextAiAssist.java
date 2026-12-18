@@ -34,7 +34,7 @@ public class OrderTextAiAssist {
             4. 地址保持原文，写入 rawAddress，不要改写门牌，也不要补省市区。品名不要带「产品：」「商品：」前缀。
             5. 数量原文有才写 quantity，没有就省略该字段，不要默认 1。单价、金额原文没有则省略。
             6. 「积分」「积分到」「扣款」「款扣肉票」「新办会员」都是会员，写入 memberName、memberMobile，不要当成商品或备注。新办会员后面是姓名加手机号，例如「新办会员：韦女士15309911525」memberName=韦女士，memberMobile=15309911525。营业员、销售员写入 salesperson。款已付时间写入 payTime，不要把新办会员写进 payTime。
-            7. 「提货：姓名手机号；剩余N件」「自提」「取货」是提货人和库存剩余，不是商品，剩余件数也不是订单数量。商品和数量只认产品下面的品名和件数。不要把提货行写入 lines。
+            7. 「提货：姓名手机号；剩余N件」「自提」「取货」是提货人和库存剩余，不是商品，剩余件数也不是订单数量。商品和数量只认产品下面的品名和件数。不要把提货行写入 lines。「寄存」「扣卡」「对公支付」「现金」同样不是商品，不要写入 lines，也不要编造原文没有的这些信息。
             8. 无法识别任何收件人或产品时返回 {"ok":false,"reason":"..."}。
             成功格式：
             {"ok":true,"kind":"retail","payTime":"","memberName":"","memberMobile":"","salesperson":"",
@@ -115,7 +115,7 @@ public class OrderTextAiAssist {
                     line.setRawAddress(text(n, "address"));
                 }
                 line.setProductName(text(n, "productName"));
-                if (OrderTextParser.isPickupStock(line.getProductName())) {
+                if (OrderRetailExtras.isExtra(line.getProductName())) {
                     continue;
                 }
                 line.setOriginalProductName(line.getProductName());
@@ -221,6 +221,7 @@ public class OrderTextAiAssist {
             if (StringUtils.hasText(part.getFooterRemark())) {
                 merged.setFooterRemark(part.getFooterRemark());
             }
+            OrderRetailExtras.copy(part, merged);
             int maxSeq = 0;
             for (OrderLine line : part.getLines()) {
                 OrderLine copy = copyLine(line);

@@ -130,6 +130,11 @@ public class OrderShipDraftService {
             draft.setCustomerKind(next.getCustomerKind());
         }
         applyCustomerKind(draft, next, text, corpus);
+        if ((spreadsheet == null || spreadsheet.length == 0) && !draft.isSpreadsheetBacked()
+                && ("retail".equals(draft.getCustomerKind()) || draft.isLabeledOrder()
+                || "retail".equals(next.getCustomerKind()))) {
+            OrderRetailExtras.keepFrom(next, corpus);
+        }
         shareBigCustomer(next, draft.getCorpus());
         finish(next, draft.getManualNotes(), draft.getCorpus());
         draft.setBatch(next);
@@ -1329,6 +1334,7 @@ public class OrderShipDraftService {
         copy.setCustomerKind(src.getCustomerKind());
         copy.setFooterRemark(src.getFooterRemark());
         copy.setSheetTitle(src.getSheetTitle());
+        OrderRetailExtras.copy(src, copy);
         if (src.getLines() != null) {
             for (OrderLine line : src.getLines()) {
                 copy.getLines().add(copyLine(line));

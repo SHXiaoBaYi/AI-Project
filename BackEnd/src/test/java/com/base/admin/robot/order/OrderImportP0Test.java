@@ -2256,6 +2256,8 @@ class OrderImportP0Test {
         assertEquals(new BigDecimal("1"), line.getQuantity());
         assertEquals("程女士", line.getReceiverName());
         assertEquals("小巴依丹丹", batch.getSalesperson());
+        assertTrue(batch.getKeptNotes().contains("提货：毛志新18054652286；剩余3件"));
+        assertTrue(OrderImportService.formatCopyText(batch).contains("提货：毛志新18054652286；剩余3件"));
 
         Optional<OrderBatch> onlyPickup = OrderTextAiAssist.parseResponse("""
                 {"ok":true,"kind":"retail","salesperson":"小巴依丹丹",

@@ -21,6 +21,8 @@ public class OrderBatch {
     private String displayCollected = "";
     /** DeepSeek 判定：retail 散客，wholesale 大客户。空表示没走模型。 */
     private String customerKind = "";
+    /** 散客原文里的提货、寄存、扣卡、对公支付、现金。没有就不收集。 */
+    private List<String> keptNotes = new ArrayList<>();
     private final List<OrderLine> lines = new ArrayList<>();
 
     public String getPayTime() {
@@ -93,6 +95,17 @@ public class OrderBatch {
 
     public void setCustomerKind(String customerKind) {
         this.customerKind = customerKind == null ? "" : customerKind.trim();
+    }
+
+    public List<String> getKeptNotes() {
+        if (keptNotes == null) {
+            keptNotes = new ArrayList<>();
+        }
+        return keptNotes;
+    }
+
+    public void setKeptNotes(List<String> keptNotes) {
+        this.keptNotes = keptNotes == null ? new ArrayList<>() : new ArrayList<>(keptNotes);
     }
 
     public List<OrderLine> getLines() {

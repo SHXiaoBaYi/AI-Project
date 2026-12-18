@@ -214,7 +214,8 @@ public class OrderTextParser {
                 inProducts = false;
                 continue;
             }
-            if (isPickupStock(line)) {
+            if (OrderRetailExtras.isExtra(line)) {
+                OrderRetailExtras.add(batch, line);
                 inProducts = false;
                 continue;
             }

@@ -206,6 +206,11 @@ public class OrderImportService {
         if (StringUtils.hasText(batch.getFooterRemark())) {
             sb.append("备注：").append(batch.getFooterRemark().trim()).append('\n');
         }
+        for (String note : batch.getKeptNotes()) {
+            if (StringUtils.hasText(note)) {
+                sb.append(note.trim()).append('\n');
+            }
+        }
         if (StringUtils.hasText(batch.getPayTime())) {
             String pay = batch.getPayTime().trim();
             if (pay.startsWith("款")) {
@@ -438,11 +443,14 @@ public class OrderImportService {
                 if (addressEngine != null) {
                     addressEngine.fillDroppedByModel(parsed, text);
                 }
+                OrderRetailExtras.keepFrom(parsed, text);
                 return parsed;
             }
         }
         if (textParser != null && textParser.looksLikeOrderText(text)) {
-            return textParser.parse(text);
+            OrderBatch labeled = textParser.parse(text);
+            OrderRetailExtras.keepFrom(labeled, text);
+            return labeled;
         }
         return new OrderBatch();
     }

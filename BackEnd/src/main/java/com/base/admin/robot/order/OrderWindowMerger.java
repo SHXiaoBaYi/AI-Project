@@ -855,6 +855,7 @@ public final class OrderWindowMerger {
         if (StringUtils.hasText(part.getSalesperson())) {
             target.setSalesperson(part.getSalesperson());
         }
+        OrderRetailExtras.copy(part, target);
     }
 
     private static String nullToEmpty(String s) {
