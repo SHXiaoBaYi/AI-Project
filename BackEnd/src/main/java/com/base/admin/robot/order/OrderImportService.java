@@ -124,6 +124,7 @@ public class OrderImportService {
         } catch (Exception ex) {
             batch.setGoodsLookupNote("商品主数据暂不可用：" + (ex.getMessage() == null ? "" : ex.getMessage()));
         }
+        OrderProductSummaryCatalog.applyCollectedName(batch);
         OrderRetailExtras.dropConsumed(batch);
         String orderText = formatCopyText(batch);
         List<String> issues = new ArrayList<>();
@@ -602,6 +603,7 @@ public class OrderImportService {
         } catch (Exception ex) {
             batch.setGoodsLookupNote("商品编码回填异常：" + ex.getMessage());
         }
+        OrderProductSummaryCatalog.applyCollectedName(batch);
         List<OrderLine> boutique = new ArrayList<>();
         List<OrderLine> cold = new ArrayList<>();
         for (OrderLine line : batch.getLines()) {

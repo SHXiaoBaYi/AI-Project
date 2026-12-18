@@ -146,6 +146,7 @@ public class OrderGroupMentionCollector {
                         }
                         OrderImportService.copyBlankMember(rule, parsed);
                     }
+                    OrderProductSummaryCatalog.applyCollectedName(parsed);
                     String formatted = OrderImportService.formatCopyText(parsed);
                     if (StringUtils.hasText(formatted)) {
                         if (OrderAddonIntent.isAddonOrder(body) && !formatted.contains("加单")) {

@@ -544,6 +544,7 @@ public class OrderShipDraftService {
         }
         addressEngine.enrichAll(batch);
         completeProductShorthand(batch);
+        OrderProductSummaryCatalog.applyCollectedName(batch);
         OrderRetailExtras.dropConsumed(batch);
         stampSalesperson(batch);
         List<String> sheetNotes = new ArrayList<>();

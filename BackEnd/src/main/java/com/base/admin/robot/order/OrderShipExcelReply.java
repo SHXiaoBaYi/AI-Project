@@ -56,6 +56,7 @@ public class OrderShipExcelReply {
         } catch (Exception ex) {
             batch.setGoodsLookupNote("商品主数据暂不可用：" + (ex.getMessage() == null ? "" : ex.getMessage()));
         }
+        OrderProductSummaryCatalog.applyCollectedName(batch);
         int filled = 0;
         int blocked = 0;
         for (OrderLine line : batch.getLines()) {

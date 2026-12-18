@@ -55,7 +55,7 @@ public final class OrderProductSummaryCatalog {
             def("小羯羊精选", Band.BLUE, "小羯羊·精选"),
             def("小羯羊精品羊腿", Band.BLUE, "小羯羊·精品羊腿"),
             def("小羯羊精选羊排", Band.BLUE, "小羯羊·精选羊排"),
-            def("小羯羊羊腿纯肉", Band.BLUE, "小羯羊·羊腿纯肉", "羊腿纯肉"),
+            def("小羯羊精品羊腿肉", Band.BLUE, "小羯羊·精品羊腿肉", "小羯羊羊腿纯肉", "小羯羊·羊腿纯肉", "羊腿纯肉"),
             def("乳羔羊全羊", Band.BLUE, "乳羔羊·全羊"),
             def("乳羔羊精品", Band.BLUE, "乳羔羊·精品"),
             def("乳羔羊精品羊排", Band.BLUE, "乳羔羊·精品羊排"),
@@ -107,6 +107,42 @@ public final class OrderProductSummaryCatalog {
             }
         }
         return best;
+    }
+
+    /** 小羯羊羊腿纯肉、小羯羊精品羊腿肉都收成小羯羊精品羊腿肉。不是这两种写法时返回 null。 */
+    public static String collectedName(String productName) {
+        String needle = normalize(productName);
+        if (needle.equals(normalize("小羯羊羊腿纯肉")) || needle.equals(normalize("小羯羊精品羊腿肉"))) {
+            return "小羯羊精品羊腿肉";
+        }
+        return null;
+    }
+
+    /** 按原文品名或已写入的品名，把上述两种写法收成同一个品名。 */
+    public static void applyCollectedName(OrderBatch batch) {
+        if (batch == null || batch.getLines() == null) {
+            return;
+        }
+        for (OrderLine line : batch.getLines()) {
+            applyCollectedName(line);
+        }
+    }
+
+    public static void applyCollectedName(OrderLine line) {
+        if (line == null) {
+            return;
+        }
+        String canon = collectedName(line.getOriginalProductName());
+        if (canon == null && !hasText(line.getOriginalProductName())) {
+            canon = collectedName(line.getProductName());
+        }
+        if (canon == null || canon.equals(line.getProductName())) {
+            return;
+        }
+        if (!hasText(line.getOriginalProductName())) {
+            line.setOriginalProductName(line.getProductName());
+        }
+        line.setProductName(canon);
     }
 
     public static Channel detectChannel(OrderLine line) {
@@ -170,5 +206,9 @@ public final class OrderProductSummaryCatalog {
 
     private static String safe(String s) {
         return s == null ? "" : s;
+    }
+
+    private static boolean hasText(String s) {
+        return s != null && !s.isBlank();
     }
 }

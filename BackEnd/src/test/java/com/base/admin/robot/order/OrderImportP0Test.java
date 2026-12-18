@@ -1984,6 +1984,24 @@ class OrderImportP0Test {
         assertEquals("新出的羊排", added.displayName());
         assertEquals(0, new BigDecimal("2").compareTo(added.qty().total()));
         assertTrue(added.extra());
+        OrderLine pure = new OrderLine();
+        pure.setProductName("小羯羊羊腿纯肉");
+        pure.setQuantity(new BigDecimal("1"));
+        OrderLine meat = new OrderLine();
+        meat.setProductName("小羯羊精品羊腿肉");
+        meat.setQuantity(new BigDecimal("2"));
+        OrderLine leg = new OrderLine();
+        leg.setProductName("小羯羊精品羊腿");
+        leg.setQuantity(new BigDecimal("4"));
+        OrderProductSummarySheet sheep = OrderProductSummarySheet.fromLines(
+                List.of(pure, meat, leg), "2026-12-18", "B");
+        assertTrue(sheep.rows().stream().noneMatch(r -> "小羯羊羊腿纯肉".equals(r.displayName())));
+        assertTrue(sheep.rows().stream().anyMatch(r -> "小羯羊精品羊腿肉".equals(r.displayName())
+                && new BigDecimal("3").compareTo(r.qty().total()) == 0));
+        assertTrue(sheep.rows().stream().anyMatch(r -> "小羯羊精品羊腿".equals(r.displayName())
+                && new BigDecimal("4").compareTo(r.qty().total()) == 0));
+        assertEquals("小羯羊精品羊腿肉", OrderProductSummaryCatalog.collectedName("小羯羊·羊腿纯肉"));
+        assertEquals("小羯羊精品羊腿", OrderProductSummaryCatalog.match("小羯羊精品羊腿").displayName());
         assertEquals("download", OrderErpAssistRobotHandler.groupWakeAction("下载ERP"));
         assertEquals("product", OrderErpAssistRobotHandler.groupWakeAction("报单"));
         assertEquals("product", OrderErpAssistRobotHandler.groupWakeAction("时段报单"));

@@ -383,6 +383,43 @@ class OrderShipDraftTest {
     }
 
     @Test
+    void sheepLegPureMeatIsCollectedAsPremiumLegMeat() throws Exception {
+        String pure = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                产品：小羯羊羊腿纯肉 1件
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result pureDone = service.accept(new OrderShipDraftService.Draft(), pure, null, false);
+        assertTrue(pureDone.ready(), OrderShipDraftService.askText(pureDone.missing()));
+        assertEquals("小羯羊精品羊腿肉", pureDone.draft().getBatch().getLines().get(0).getProductName());
+        assertTrue(pureDone.copyText().contains("小羯羊精品羊腿肉"), pureDone.copyText());
+        assertFalse(pureDone.copyText().contains("小羯羊羊腿纯肉"), pureDone.copyText());
+
+        String meat = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                产品：小羯羊精品羊腿肉 1件
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result meatDone = service.accept(new OrderShipDraftService.Draft(), meat, null, false);
+        assertEquals("小羯羊精品羊腿肉", meatDone.draft().getBatch().getLines().get(0).getProductName());
+        assertTrue(meatDone.copyText().contains("小羯羊精品羊腿肉 1件"), meatDone.copyText());
+
+        String other = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                产品：小羯羊精品羊腿 1件
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result otherDone = service.accept(new OrderShipDraftService.Draft(), other, null, false);
+        assertEquals("小羯羊精品羊腿", otherDone.draft().getBatch().getLines().get(0).getProductName());
+    }
+
+    @Test
     void retailUsesCompletedProductAndAddressWithoutEchoingThem() throws Exception {
         String text = """
                 发件人：杨继军13970080919
