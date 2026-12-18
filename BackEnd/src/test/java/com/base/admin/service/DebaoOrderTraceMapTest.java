@@ -144,6 +144,11 @@ class DebaoOrderTraceMapTest {
         var yesterday = DebaoPopClient.orderNoDayRange(now, 1);
         assertEquals("2026-12-14 00:00:00", yesterday[0]);
         assertEquals("2026-12-14 23:59:59", yesterday[1]);
+        assertEquals(90, DebaoPopClient.ORDER_NO_QUARTER_DAYS);
+        var quarterEdge = DebaoPopClient.orderNoDayRange(
+                java.time.LocalDateTime.of(2026, 12, 18, 15, 27, 0), 4);
+        assertEquals("2026-12-14 00:00:00", quarterEdge[0]);
+        assertEquals("2026-12-14 23:59:59", quarterEdge[1]);
         var older = DebaoPopClient.orderNoDayRange(now, 400);
         assertEquals("2025-11-10 00:00:00", older[0]);
         assertEquals("2025-11-10 23:59:59", older[1]);

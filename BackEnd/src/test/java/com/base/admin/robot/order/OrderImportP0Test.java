@@ -800,6 +800,9 @@ class OrderImportP0Test {
         var curAtSplit = OrderShipPeriod.current(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), periods);
         assertEquals("B", curAtSplit.code());
         assertEquals(java.time.LocalDateTime.of(2026, 12, 11, 14, 0), curAtSplit.start());
+        assertEquals(java.time.LocalDate.of(2026, 12, 11), OrderShipPeriod.tradeDate(curAtSplit));
+        assertEquals(java.time.LocalDate.of(2026, 12, 11), OrderShipPeriod.tradeDate(curMorning));
+        assertEquals(java.time.LocalDate.of(2026, 12, 11), OrderShipPeriod.tradeDate(atSplit));
         assertEquals("kfb2026-12-11B-001",
                 OrderTradeNoService.format("kfb", java.time.LocalDate.of(2026, 12, 11), "B", 1));
         OrderLine afternoon1 = tradeLine("甲", "13800000001");

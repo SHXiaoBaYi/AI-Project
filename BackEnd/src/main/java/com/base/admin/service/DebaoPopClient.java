@@ -75,6 +75,8 @@ public class DebaoPopClient {
     public static final int ORDER_NO_DAY_PAGE_SIZE = 500;
     /** 按订单号最多往前查 3 段，每段 30 天，合计近一个季度 */
     public static final int ORDER_NO_QUARTER_WINDOWS = 3;
+    /** 列表接口不认订单号，按创建时间逐日读完再对单号，最多一个季度 */
+    public static final int ORDER_NO_QUARTER_DAYS = ORDER_NO_QUARTER_WINDOWS * 30;
     /** 近一个季度仍未命中时，助手和导单配置原样返回这句话 */
     public static final String ORDER_BEYOND_QUARTER =
             "近一个季度查不到该订单信息，超过1个季度的订单暂不支持工具查询，请联系客服";
@@ -159,7 +161,7 @@ public class DebaoPopClient {
 
     /**
      * 按手机号 / 订单号 / 交易单号查物流（机器人跟单话术用）。
-     * 有订单编号时，助手和导单配置走 {@link #tryWebOrderNo}：状态确认后只按订单号、每 30 天一段往前查，最多一个季度。
+     * 有订单编号时，助手和导单配置走 {@link #tryWebOrderNo}：状态确认后按创建时间逐日读完再对单号，最多一个季度。
      * 没有单号时按修改时间查近 14 天手机号。
      */
     public OnlineKfDebaoTraceVO traceByKeys(Stored stored, String mobile, String orderNo, String tradeNo) {
@@ -254,7 +256,9 @@ public class DebaoPopClient {
     }
 
     /**
-     * 订单号查询：状态接口没有该单就结束。有的话只带订单号，起止时间每 30 天一段往前移，最多 3 段。
+     * 订单号查询：状态接口没有该单就结束。
+     * 有的话按创建时间从今天往前逐日读完订单再对单号。列表接口不认订单号，不能只看每段第一页。
+     * 最多 {@link #ORDER_NO_QUARTER_DAYS} 天。
      */
     public WebOrderNoAttempt tryWebOrderNo(Stored stored, String orderNoRaw) {
         long start = System.currentTimeMillis();
@@ -278,57 +282,25 @@ public class DebaoPopClient {
             OnlineKfDebaoTraceVO miss = emptyTrace(start, null);
             return new WebOrderNoAttempt(miss, 0, 0, false, true, "状态接口未返回该订单，未再按订单号条件查列表");
         }
-        LocalDateTime windowEnd = LocalDateTime.now();
-        String summary = "";
-        for (int window = 0; window < ORDER_NO_QUARTER_WINDOWS; window++) {
-            if (Thread.currentThread().isInterrupted()) {
-                return new WebOrderNoAttempt(emptyTrace(start, "订单号查询被中断"), 0, 0, false, true,
-                        "订单号查询被中断");
-            }
-            LocalDateTime windowBegin = windowEnd.minusDays(30);
-            String beginDate = windowBegin.format(GATEWAY_TIME);
-            String endDate = windowEnd.format(GATEWAY_TIME);
-            Map<String, Object> biz = orderNoWebFilterQuery(beginDate, endDate, orderNo);
-            CallResult call = call(gateway, clientId, secret, partnerId, METHOD_ORDERS_LIST, biz);
-            if (call.error() != null) {
-                String message = "订单号条件查询失败：" + call.error();
-                return new WebOrderNoAttempt(emptyTrace(start, message), 0, 0, false, true, message);
-            }
-            JsonNode root = call.json();
-            if (root == null || !root.path("success").asBoolean(false)) {
-                String msg = root == null ? "空响应"
-                        : root.path("msg").asText(root.path("errorCode").asText("未知错误"));
-                String message = "订单号条件被网关拒绝：" + msg;
-                return new WebOrderNoAttempt(emptyTrace(start, message), 0, 0, false, true, message);
-            }
-            JsonNode list = orderListOf(root);
-            List<JsonNode> matched = new ArrayList<>();
-            int returned = 0;
-            if (list.isArray()) {
-                returned = list.size();
-                for (JsonNode order : list) {
-                    if (orderIdHit(order, orderNo, "")) {
-                        matched.add(order);
-                    }
-                }
-            }
-            int total = root.path("data").has("total") ? root.path("data").path("total").asInt(returned) : returned;
-            summary = "只按订单号查询 " + beginDate + " ~ " + endDate
-                    + "，total=" + total + "，本页 " + returned + " 条，命中 " + matched.size() + " 条";
-            if (!matched.isEmpty()) {
-                OnlineKfDebaoTraceVO vo = new OnlineKfDebaoTraceVO();
-                vo.setBeginDate(beginDate);
-                vo.setEndDate(endDate);
-                vo.setScannedOrders(returned);
-                vo.setMatchedOrders(matched.size());
-                fillWaybills(vo, matched, orderNo, false, gateway, clientId, secret, partnerId);
-                vo.setElapsedMs(System.currentTimeMillis() - start);
-                return new WebOrderNoAttempt(vo, total, returned, true, true, summary);
-            }
-            // 网关时间是开区间，下一段终点叠 1 秒，避免卡在整点上的订单两边都对不上
-            windowEnd = windowBegin.plusSeconds(1);
+        ScanOrders found = scanByOrderNo(gateway, clientId, secret, partnerId, null, "", orderNo, "",
+                ORDER_NO_QUARTER_DAYS);
+        if (found.error() != null) {
+            return new WebOrderNoAttempt(emptyTrace(start, found.error()), 0, 0, false, true, found.error());
         }
-        return new WebOrderNoAttempt(emptyTrace(start, ORDER_BEYOND_QUARTER), 0, 0, false, true, summary);
+        if (found.matched().isEmpty()) {
+            String summary = "按创建时间逐日查询 " + ORDER_NO_QUARTER_DAYS + " 天，扫描 " + found.scanned()
+                    + " 条，未命中 " + orderNo;
+            return new WebOrderNoAttempt(emptyTrace(start, ORDER_BEYOND_QUARTER), 0, found.scanned(), false, true,
+                    summary);
+        }
+        OnlineKfDebaoTraceVO vo = new OnlineKfDebaoTraceVO();
+        vo.setTimeType("0");
+        vo.setScannedOrders(found.scanned());
+        vo.setMatchedOrders(found.matched().size());
+        fillWaybills(vo, found.matched(), orderNo, false, gateway, clientId, secret, partnerId);
+        vo.setElapsedMs(System.currentTimeMillis() - start);
+        String summary = "按创建时间逐日查询，扫描 " + found.scanned() + " 条，命中 " + found.matched().size() + " 条";
+        return new WebOrderNoAttempt(vo, found.matched().size(), found.scanned(), true, true, summary);
     }
 
     /**
@@ -473,16 +445,24 @@ public class DebaoPopClient {
     }
 
     /**
-     * 状态接口已确认订单存在后，从今天起逐天往前查。
-     * 一天先取第 1 页；超过 500 条时其余页并行拉回，聚合后再匹配。匹配到就停，不设回溯天数。
+     * 状态接口已确认订单存在后，从今天起按创建时间逐天往前查。
+     * 一天先取第 1 页；超过 500 条时其余页并行拉回，聚合后再对订单号。匹配到就停。
+     * 最多查 {@code maxDays} 天，避免列表不认订单号时只看第一页就把近单说成超出一个季度。
      */
     private ScanOrders scanByOrderNo(String gateway, String clientId, String secret, String partnerId,
                                      Long shopId, String mobile, String orderNo, String tradeNo) {
+        return scanByOrderNo(gateway, clientId, secret, partnerId, shopId, mobile, orderNo, tradeNo,
+                ORDER_NO_QUARTER_DAYS);
+    }
+
+    private ScanOrders scanByOrderNo(String gateway, String clientId, String secret, String partnerId,
+                                     Long shopId, String mobile, String orderNo, String tradeNo, int maxDays) {
         int scanned = 0;
+        int limit = Math.max(1, maxDays);
         LocalDateTime now = LocalDateTime.now();
         ExecutorService extraPages = Executors.newFixedThreadPool(4);
         try {
-            for (int daysAgo = 0; ; daysAgo++) {
+            for (int daysAgo = 0; daysAgo < limit; daysAgo++) {
                 if (Thread.currentThread().isInterrupted()) {
                     return new ScanOrders(java.util.List.of(), scanned, "订单查询失败：请求被中断", false);
                 }
@@ -501,6 +481,7 @@ public class DebaoPopClient {
                     return new ScanOrders(one.matched(), scanned, null, false);
                 }
             }
+            return new ScanOrders(java.util.List.of(), scanned, null, false);
         } finally {
             extraPages.shutdownNow();
         }

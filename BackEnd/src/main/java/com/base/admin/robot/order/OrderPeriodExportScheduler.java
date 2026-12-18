@@ -77,7 +77,7 @@ public class OrderPeriodExportScheduler {
                       (fire_key, biz_date, period_code, fired_at)
                     VALUES (?, ?, ?, NOW())
                     """, fireKey,
-                    previous.start().toLocalDate().format(DAY),
+                    OrderShipPeriod.tradeDate(previous).format(DAY),
                     previous.code());
             return n > 0;
         } catch (Exception ex) {
@@ -102,7 +102,7 @@ public class OrderPeriodExportScheduler {
             if (period == null || period.range() == null) {
                 continue;
             }
-            String bizDate = period.range().start().toLocalDate().format(DAY);
+            String bizDate = OrderShipPeriod.tradeDate(period.range()).format(DAY);
             String periodCode = period.range().code();
             if (structuredStoreService.artifactAlreadySent("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode)) {
                 continue;
@@ -137,7 +137,7 @@ public class OrderPeriodExportScheduler {
         }
         String keyword = rule.getGroupTitleKeyword();
         List<Map<String, Object>> groups = configService.listMatchedGroups(keyword);
-        String bizDate = previous.start().toLocalDate().format(DAY);
+        String bizDate = OrderShipPeriod.tradeDate(previous).format(DAY);
         String periodCode = previous.code() + "加单";
         for (Map<String, Object> g : groups) {
             String cid = str(g.get("open_conversation_id"));

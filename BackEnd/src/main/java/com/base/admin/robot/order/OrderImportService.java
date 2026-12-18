@@ -212,7 +212,7 @@ public class OrderImportService {
                 sb.append(note.trim()).append('\n');
             }
         }
-        if (StringUtils.hasText(batch.getPayTime())) {
+        if (StringUtils.hasText(batch.getPayTime()) && !OrderRetailExtras.keptOriginalPay(batch)) {
             String pay = batch.getPayTime().trim();
             if (pay.startsWith("款")) {
                 sb.append(pay).append('\n');
@@ -220,7 +220,8 @@ public class OrderImportService {
                 sb.append("款已付：").append(pay).append('\n');
             }
         }
-        if (StringUtils.hasText(batch.getMemberMobile()) || StringUtils.hasText(batch.getMemberName())) {
+        if ((StringUtils.hasText(batch.getMemberMobile()) || StringUtils.hasText(batch.getMemberName()))
+                && !OrderRetailExtras.keptOriginalMemberLabel(batch)) {
             sb.append("积分到：").append(nullToEmpty(batch.getMemberName()))
                     .append(nullToEmpty(batch.getMemberMobile())).append('\n');
         }
@@ -334,7 +335,7 @@ public class OrderImportService {
             GeneratedFiles files = shipOnly
                     ? generateShipFromTexts(current.texts())
                     : generateFromWindow(current.texts(), current.collectedAt(), current.range().code(),
-                    current.range().start().toLocalDate());
+                    OrderShipPeriod.tradeDate(current.range()));
             if (!files.batch().getLines().isEmpty()) {
                 return new PeriodGeneration(attachFileNote(files, current.fileNote()), current.range(), true);
             }
@@ -345,7 +346,7 @@ public class OrderImportService {
         GeneratedFiles files = shipOnly
                 ? generateShipFromTexts(previous.texts())
                 : generateFromWindow(previous.texts(), previous.collectedAt(), previousCode,
-                previous.range() == null ? null : previous.range().start().toLocalDate());
+                previous.range() == null ? null : OrderShipPeriod.tradeDate(previous.range()));
         if (files.batch().getLines().isEmpty()) {
             files = new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),
                     files.hasBoutique(), files.hasCold(),
@@ -417,7 +418,7 @@ public class OrderImportService {
         OrderInboxService.PeriodLoad loaded = orderInboxService.loadPreviousPeriodTexts(openConversationId);
         String periodCode = loaded.range() == null ? "" : loaded.range().code();
         GeneratedFiles files = generateFromWindow(loaded.texts(), loaded.collectedAt(), periodCode,
-                loaded.range() == null ? null : loaded.range().start().toLocalDate());
+                loaded.range() == null ? null : OrderShipPeriod.tradeDate(loaded.range()));
         if (files.batch().getLines().isEmpty()) {
             String note = "上个时间段（" + loaded.range().label() + "）内没有已记录的订单。";
             return new GeneratedFiles(files.batch(), files.shipSheet(), files.boutiqueErp(), files.coldErp(),

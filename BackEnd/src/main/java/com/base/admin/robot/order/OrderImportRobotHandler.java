@@ -216,12 +216,14 @@ public class OrderImportRobotHandler {
             if (generated.batch().getLines().isEmpty()) {
                 return "窗口内无订单";
             }
-            String bizDate = period.range().start().toLocalDate()
+            String bizDate = OrderShipPeriod.tradeDate(period.range())
                     .format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
             String periodCode = period.range().code();
             String reportFail = deliverPeriodReports(generated, openConversationId, bizDate, periodCode);
             if (period.range().endExclusive().toLocalTime().equals(OrderShipPeriod.BUSINESS_DAY_EDGE)) {
-                persistDailyProductSummaryArtifacts(openConversationId, bizDate);
+                String businessDay = period.range().start().toLocalDate()
+                        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
+                persistDailyProductSummaryArtifacts(openConversationId, businessDay);
             }
             String summary = "已回群推送下载ERP、报单、审单";
             if (generated.hasBoutique() || generated.hasCold()) {
@@ -297,11 +299,11 @@ public class OrderImportRobotHandler {
                 return "窗口内无加单";
             }
             OrderImportService.GeneratedFiles generated = orderImportService.generateFromWindow(
-                    loaded.texts(), loaded.collectedAt(), period.code());
+                    loaded.texts(), loaded.collectedAt(), period.code(), OrderShipPeriod.tradeDate(period));
             if (generated.batch().getLines().isEmpty()) {
                 return "窗口内无加单";
             }
-            String bizDate = period.start().toLocalDate().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
+            String bizDate = OrderShipPeriod.tradeDate(period).format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
             String reportFail = deliverPeriodReports(generated, openConversationId, bizDate, period.code());
             if (generated.hasBoutique() || generated.hasCold()) {
                 Delivery delivery = deliverFiles(generated, "2", openConversationId, "", true);

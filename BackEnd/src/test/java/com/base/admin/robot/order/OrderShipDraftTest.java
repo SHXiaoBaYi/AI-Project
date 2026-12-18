@@ -464,6 +464,49 @@ class OrderShipDraftTest {
         assertTrue(after.contains("请放门卫，不要打电话"), after);
     }
 
+    @Test
+    void payLineAndMemberLabelsStayAsWritten() throws Exception {
+        String text = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                产品：
+                冰碴全羊 1件
+                款已付 16:40:11
+                新办会员：韦女士15309911525
+                请放门卫，不要打电话
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        assertEquals("16:40:11", done.draft().getBatch().getPayTime());
+        assertEquals("韦女士", done.draft().getBatch().getMemberName());
+        assertEquals("15309911525", done.draft().getBatch().getMemberMobile());
+        String copy = done.copyText();
+        assertTrue(copy.contains("款已付 16:40:11"), copy);
+        assertEquals(1, countOf(copy, "款已付"), copy);
+        assertTrue(copy.contains("新办会员：韦女士15309911525"), copy);
+        assertFalse(copy.contains("积分到"), copy);
+        assertTrue(copy.contains("请放门卫，不要打电话"), copy);
+
+        String points = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                产品：
+                冰碴全羊 1件
+                积分：韩新刚15578870101
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result pointsDone = service.accept(new OrderShipDraftService.Draft(), points, null, false);
+        assertTrue(pointsDone.ready(), OrderShipDraftService.askText(pointsDone.missing()));
+        assertEquals("韩新刚", pointsDone.draft().getBatch().getMemberName());
+        assertEquals("15578870101", pointsDone.draft().getBatch().getMemberMobile());
+        String pointsCopy = pointsDone.copyText();
+        assertTrue(pointsCopy.contains("积分：韩新刚15578870101"), pointsCopy);
+        assertFalse(pointsCopy.contains("积分到"), pointsCopy);
+    }
+
     private static int countOf(String text, String token) {
         int count = 0;
         int from = 0;

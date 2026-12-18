@@ -41,6 +41,17 @@ public final class OrderShipPeriod {
         return at.toLocalDate();
     }
 
+    /**
+     * 交易单号、报单和审单节点用时段结束那天。
+     * 20:00 到次日 14:00 的段写 14:00 当天，不写前一天。
+     */
+    public static LocalDate tradeDate(Range range) {
+        if (range == null || range.endExclusive() == null) {
+            return LocalDate.now();
+        }
+        return range.endExclusive().minusSeconds(1).toLocalDate();
+    }
+
     /** 业务日 D 的窗口：[D 14:00, D+1 14:00)。 */
     public static Range businessDayRange(LocalDate businessDay) {
         LocalDate d = businessDay == null ? businessDayOf(LocalDateTime.now()) : businessDay;

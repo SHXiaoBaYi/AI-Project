@@ -259,7 +259,7 @@ public class OrderErpAssistRobotHandler {
             }
             String bizDate = daily ? collected.day().toString()
                     : (collected.range() == null ? collected.day().toString()
-                    : collected.range().start().toLocalDate().toString());
+                    : OrderShipPeriod.tradeDate(collected.range()).toString());
             String periodCode = daily ? "DAY"
                     : (collected.range() == null ? "" : collected.range().code());
             OrderProductSummaryService.Files product = productSummaryService.build(batch, bizDate, periodCode);
@@ -289,7 +289,7 @@ public class OrderErpAssistRobotHandler {
             }
             String bizDate = collected.range() == null
                     ? OrderShipPeriod.businessDayOf(java.time.LocalDateTime.now(OrderPeriodExportScheduler.ZONE)).toString()
-                    : collected.range().start().toLocalDate().toString();
+                    : OrderShipPeriod.tradeDate(collected.range()).toString();
             String periodCode = collected.range() == null ? "" : collected.range().code();
             OrderSnapshotService.Files snap = orderSnapshotService.build(batch, bizDate, periodCode);
             String imageNote = sendGroupPicture(client, conversationId, snap.png(), "审单.png");
@@ -591,7 +591,7 @@ public class OrderErpAssistRobotHandler {
             }
             String bizDate = collected.range() == null
                     ? OrderShipPeriod.businessDayOf(java.time.LocalDateTime.now(OrderPeriodExportScheduler.ZONE)).toString()
-                    : collected.range().start().toLocalDate().toString();
+                    : OrderShipPeriod.tradeDate(collected.range()).toString();
             String periodCode = collected.range() == null ? "" : collected.range().code();
             OrderSnapshotService.Files snap = orderSnapshotService.build(batch, bizDate, periodCode);
             String url = fileStorageService.saveRobotViewPng(snap.png());
@@ -637,7 +637,7 @@ public class OrderErpAssistRobotHandler {
                 bizDate = collected.day().toString();
                 periodCode = "DAY";
             } else if (collected.range() != null) {
-                bizDate = collected.range().start().toLocalDate().toString();
+                bizDate = OrderShipPeriod.tradeDate(collected.range()).toString();
                 periodCode = collected.range().code();
             } else {
                 bizDate = collected.day().toString();
@@ -903,7 +903,7 @@ public class OrderErpAssistRobotHandler {
     }
 
     /**
-     * 有订单号时与导单配置相同：状态确认后只按订单号、每 30 天一段往前查，最多一个季度。没有订单号时按手机号查。
+     * 有订单号时与导单配置相同：状态确认后按创建时间逐日读完再对单号，最多一个季度。没有订单号时按手机号查。
      */
     private TraceLookup queryErpOrder(String orderNo, String mobile) {
         var stored = debaoAppService.requireStored();

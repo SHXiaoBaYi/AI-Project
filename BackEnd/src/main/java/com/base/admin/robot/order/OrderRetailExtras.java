@@ -9,7 +9,8 @@ import java.util.regex.Pattern;
 
 /**
  * 散客回给业务的原文只有一条规则：已经被收进字段的，不原样返回；没被收进字段的，原样返回。
- * 字段是发件人、收件人、地址、商品、会员（积分到）、营业员、款已付。
+ * 字段是发件人、收件人、地址、商品、会员、营业员。
+ * 款已付按原文那一行返回。会员从「积分」或「新办会员」认出时，这两个标签保持原文，不改成「积分到」。
  * 提货、寄存、扣卡、对公支付、现金不是这些字段，也不是必填。没有就不收集，有就原样留下。
  * 门禁、送货交代这类没收进字段的句子，不进入追问，按原句回给业务。
  */
@@ -75,9 +76,9 @@ final class OrderRetailExtras {
         return looksLikeLooseProduct(text);
     }
 
-    /** 已经收进发件人、地址、商品、款已付、积分、营业员、备注的行，不重复回显。 */
+    /** 已经收进发件人、地址、商品、积分到、营业员、备注的行，不重复回显。款已付、积分、新办会员留原文。 */
     static boolean isStructured(String line) {
-        if (!StringUtils.hasText(line)) {
+        if (!StringUtils.hasText(line) || preservesOriginalLine(line)) {
             return false;
         }
         String text = line.trim();
@@ -88,14 +89,36 @@ final class OrderRetailExtras {
                 || text.matches("^(?:营业员|销售员)\\s*[:：]?.+")
                 || text.matches("^销售\\s*[:：].+")
                 || text.matches("^备注\\s*[:：].+")
-                || text.matches("^款已付\\s*[:：]?.+")
                 || text.matches("^积分到\\s*[:：]?.+")
-                || text.matches("^积分\\s*[:：].+")
-                || text.matches("^新办会员\\s*[:：]?.+")
                 || text.matches("^(?:扣款(?:会员号|会员)?|款扣肉票)\\s*[:：]?\\s*\\d{4,}.*")
                 || memberValue(text) != null
                 || isProductLine(text)
                 || DISTRICT_ONLY.matcher(text).matches();
+    }
+
+    /** 款已付原样返回。标签正好是「积分」或「新办会员」时也原样返回，不改成积分到。 */
+    static boolean preservesOriginalLine(String line) {
+        if (!StringUtils.hasText(line)) {
+            return false;
+        }
+        String text = line.trim();
+        if (text.matches("^款已付\\s*[:：]?.*")) {
+            return true;
+        }
+        String label = fieldLabel(text);
+        return "积分".equals(label) || "新办会员".equals(label);
+    }
+
+    static boolean keptOriginalPay(OrderBatch batch) {
+        return keptMatches(batch, note -> note.startsWith("款已付"));
+    }
+
+    /** 原文里已经有「积分」或「新办会员」这一行时，不再另写一行积分到。 */
+    static boolean keptOriginalMemberLabel(OrderBatch batch) {
+        return keptMatches(batch, note -> {
+            String label = fieldLabel(note);
+            return "积分".equals(label) || "新办会员".equals(label) || note.contains("新办会员");
+        });
     }
 
     /**
@@ -175,7 +198,7 @@ final class OrderRetailExtras {
         dropRecognizedFields(batch);
     }
 
-    /** 值已经写进发件人、收件人、会员、营业员、款已付的原文，不再原样回显。 */
+    /** 值已经写进发件人、收件人、会员、营业员的原文，不再原样回显。款已付和积分、新办会员标签留下。 */
     private static void dropRecognizedFields(OrderBatch batch) {
         if (batch == null || batch.getKeptNotes().isEmpty()) {
             return;
@@ -261,7 +284,8 @@ final class OrderRetailExtras {
 
     /** 去掉标签后的值和已收集字段相同，这一行就是被识别过的原文。 */
     private static boolean echoesRecognizedField(OrderBatch batch, String note) {
-        if (!StringUtils.hasText(note) || batch == null || isExtra(note) || isProductLine(note) || isSentence(note)) {
+        if (!StringUtils.hasText(note) || batch == null || isExtra(note) || isProductLine(note)
+                || isSentence(note) || preservesOriginalLine(note)) {
             return false;
         }
         String text = note.trim();
@@ -270,6 +294,30 @@ final class OrderRetailExtras {
         }
         String value = unlabeled(text);
         return StringUtils.hasText(value) && !value.equals(text) && matchesCollected(batch, value);
+    }
+
+    private static String fieldLabel(String text) {
+        Matcher labeled = LABELED_VALUE.matcher(text.trim());
+        if (labeled.matches()) {
+            return labeled.group(1).trim();
+        }
+        Matcher spaced = SPACED_LABEL.matcher(text.trim());
+        if (spaced.matches()) {
+            return spaced.group(1).trim();
+        }
+        return "";
+    }
+
+    private static boolean keptMatches(OrderBatch batch, java.util.function.Predicate<String> test) {
+        if (batch == null) {
+            return false;
+        }
+        for (String note : batch.getKeptNotes()) {
+            if (StringUtils.hasText(note) && test.test(note.trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String unlabeled(String text) {
