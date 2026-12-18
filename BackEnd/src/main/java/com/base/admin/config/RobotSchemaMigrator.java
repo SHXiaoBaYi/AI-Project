@@ -354,6 +354,18 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 ALTER TABLE robot_order_trade_period
                   ADD COLUMN rule_id BIGINT NOT NULL DEFAULT 0 COMMENT '所属下单群规则，0 表示尚未挂到规则' AFTER id
                 """);
+        ensureColumn("robot_order_inbox", "msg_id", """
+                ALTER TABLE robot_order_inbox
+                  ADD COLUMN msg_id VARCHAR(128) NOT NULL DEFAULT '' COMMENT '钉钉消息 id，撤回时按它去掉收录' AFTER staff_id
+                """);
+        ensureColumn("robot_message_log", "msg_id", """
+                ALTER TABLE robot_message_log
+                  ADD COLUMN msg_id VARCHAR(128) NOT NULL DEFAULT '' COMMENT '钉钉消息 id，撤回时按它去掉流水' AFTER open_conversation_id
+                """);
+        ensureColumn("robot_message_log", "is_active", """
+                ALTER TABLE robot_message_log
+                  ADD COLUMN is_active TINYINT NOT NULL DEFAULT 1 COMMENT '0 表示这条入站消息已撤回' AFTER error_msg
+                """);
         try {
             jdbc.execute("""
                     ALTER TABLE robot_order_period_fire

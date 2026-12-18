@@ -1,6 +1,7 @@
 package com.base.admin.robot;
 
 import com.base.admin.robot.order.OrderAddonIntent;
+import com.base.admin.robot.order.OrderCollectedRecallService;
 import com.base.admin.robot.order.OrderCollectGate;
 import com.base.admin.robot.order.OrderErpAssistRobotHandler;
 import com.base.admin.robot.order.OrderErpImportRobotHandler;
@@ -59,6 +60,7 @@ public class RobotIngressService {
     private final OrderGroupMentionCollector orderGroupMentionCollector;
     private final OrderUnmentionedCatchService orderUnmentionedCatchService;
     private final OrderCollectGate orderCollectGate;
+    private final OrderCollectedRecallService orderCollectedRecallService;
     private final JdbcTemplate jdbc;
     private final ObjectProvider<DingTalkRobotAssistantService> dingTalkRobotAssistantService;
 
@@ -109,18 +111,24 @@ public class RobotIngressService {
     }
 
     private void handleMessage(ChatbotMessage message, String streamRobotCode) {
-        if (duplicateMessage(message.getMsgId())) {
-            log.info("robot skip duplicate message msgId={}", message.getMsgId());
-            return;
-        }
         String conversationType = blank(message.getConversationType());
         if (!"1".equals(conversationType) && !"2".equals(conversationType)) {
             conversationType = "1";
         }
         String conversationId = blank(readString(message, "getConversationId", "getOpenConversationId"));
+        String text = extractText(message);
+        if (OrderCollectedRecallService.looksLikeRecall(message.getMsgtype(), recallType(message), text)) {
+            String recalled = OrderCollectedRecallService.recalledMessageId(message.getMsgId(), text);
+            int n = orderCollectedRecallService.withdraw(conversationId, recalled);
+            log.info("order message recalled cid={} msgId={} rows={}", conversationId, recalled, n);
+            return;
+        }
+        if (duplicateMessage(message.getMsgId())) {
+            log.info("robot skip duplicate message msgId={}", message.getMsgId());
+            return;
+        }
         String staffId = blank(message.getSenderStaffId());
         String webhook = message.getSessionWebhook();
-        String text = extractText(message);
         text = stripAtMentions(text);
         FileRef fileRef = extractFile(message);
         String fileError = "";
@@ -395,7 +403,7 @@ public class RobotIngressService {
             return;
         }
 
-        messageLogService.logIn(staffId, conversationId, conversationType, "", text);
+        messageLogService.logIn(staffId, conversationId, conversationType, "", text, message.getMsgId());
 
         // 下单群 @「加单完毕」：有加单就出下载ERP、报单、审单，没有就说明没有。
         if (orderGroup && mentioned && OrderAddonIntent.isDoneCommand(text)) {
@@ -476,7 +484,7 @@ public class RobotIngressService {
                 return;
             }
             if (fileBlocks > 0 || (orderGroup && StringUtils.hasText(fileError) && !textIsOrder)) {
-                messageLogService.logIn(staffId, conversationId, conversationType, "", text);
+                messageLogService.logIn(staffId, conversationId, conversationType, "", text, message.getMsgId());
                 if (fileBlocks > 0) {
                     String stored = orderGroupMentionCollector.prepareMentionText(text);
                     if (StringUtils.hasText(stored) && !OrderGroupMentionCollector.isShortCommand(stored)) {
@@ -596,13 +604,13 @@ public class RobotIngressService {
             String text = orders.get(i);
             String pieceId = id + "-" + i;
             orderGroupMessageStore.remember(conversationId, pieceId, staffId, senderNick, "user", text, createAt);
-            orderInboxService.collectParsed(conversationId, staffId, text);
+            orderInboxService.collectParsed(conversationId, staffId, text, pieceId);
             orderStructuredStoreService.saveRawAndLines("COLLECT", "group_image", "2",
                     conversationId, staffId, pieceId, "IMAGE", "", text, true);
             stored++;
         }
         if (writeMessageLog) {
-            messageLogService.logIn(staffId, conversationId, "2", "", String.join("\n\n", orders));
+            messageLogService.logIn(staffId, conversationId, "2", "", String.join("\n\n", orders), msgId);
         }
         log.info("collect group picture order cid={} orders={}", conversationId, stored);
         return stored > 0;
@@ -1241,6 +1249,15 @@ public class RobotIngressService {
         }
         String name = content.getFileName();
         return new FileRef(downloadCode.trim(), "", name == null ? "" : name.trim());
+    }
+
+    private static String recallType(ChatbotMessage message) {
+        if (message == null || message.getContent() == null) {
+            return "";
+        }
+        String unknown = message.getContent().getUnknownMsgType();
+        String type = message.getContent().getType();
+        return (unknown == null ? "" : unknown) + " " + (type == null ? "" : type);
     }
 
     private static String extractText(ChatbotMessage message) {

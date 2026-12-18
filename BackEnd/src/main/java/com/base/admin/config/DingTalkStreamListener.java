@@ -1,7 +1,9 @@
 package com.base.admin.config;
 
+import com.base.admin.robot.order.OrderCollectedRecallService;
 import com.base.admin.robot.order.OrderErpRobotService;
 import com.base.admin.robot.order.OrderShipRobotService;
+import com.dingtalk.open.app.stream.protocol.event.EventAckStatus;
 import com.base.admin.service.DingTalkAppService;
 import com.base.admin.service.DingTalkRobotAssistantService;
 import com.dingtalk.open.app.api.OpenDingTalkClient;
@@ -39,6 +41,7 @@ public class DingTalkStreamListener implements ApplicationRunner {
     private final DingTalkRobotAssistantService robotAssistantService;
     private final OrderShipRobotService orderShipRobotService;
     private final OrderErpRobotService orderErpRobotService;
+    private final OrderCollectedRecallService orderCollectedRecallService;
 
     private volatile OpenDingTalkClient client;
     private volatile OpenDingTalkClient shipClient;
@@ -99,6 +102,20 @@ public class DingTalkStreamListener implements ApplicationRunner {
             throws Exception {
         OpenDingTalkClient streamClient = OpenDingTalkStreamClientBuilder.custom()
                 .credential(new AuthClientCredential(clientId, clientSecret))
+                .registerAllEventListener(event -> {
+                    try {
+                        String type = event.getEventType() == null ? "" : event.getEventType();
+                        if (type.toLowerCase(java.util.Locale.ROOT).contains("recall")) {
+                            Object data = event.getData();
+                            int rows = orderCollectedRecallService.withdrawEvent(
+                                    type, data == null ? "" : data.toString());
+                            log.info("dingtalk recall event type={} withdrawn={}", type, rows);
+                        }
+                    } catch (Exception ex) {
+                        log.warn("dingtalk recall event failed: {}", ex.getMessage());
+                    }
+                    return EventAckStatus.SUCCESS;
+                })
                 .registerCallbackListener(
                         DingTalkStreamTopics.BOT_MESSAGE_TOPIC,
                         (OpenDingTalkCallbackListener<ChatbotMessage, Map<String, Object>>) message -> {

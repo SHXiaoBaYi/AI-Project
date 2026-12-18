@@ -735,13 +735,13 @@ class OrderShipDraftTest {
                 乳羔羊全羊2件
                 款已付 16:40:11
                 """;
-        OrderShipDraftService.Result asked = asking.accept(new OrderShipDraftService.Draft(), text, null, false);
-        String ask = OrderShipDraftService.askText(asked.missing());
-        assertFalse(asked.ready());
-        assertTrue(ask.contains("营业员"), ask);
+        OrderShipDraftService.Result done = asking.accept(new OrderShipDraftService.Draft(), text, null, false);
+        String ask = OrderShipDraftService.askText(done.missing());
+        assertTrue(done.ready(), ask);
+        assertFalse(ask.contains("营业员"), ask);
         assertFalse(ask.contains("会员"), ask);
         assertFalse(ask.contains("具体"), ask);
-        OrderLine line = asked.draft().getBatch().getLines().get(0);
+        OrderLine line = done.draft().getBatch().getLines().get(0);
         assertEquals("刘闯", line.getSenderName());
         assertEquals("13289325555", line.getSenderMobile());
         assertEquals("俞老师", line.getReceiverName());
@@ -749,25 +749,12 @@ class OrderShipDraftTest {
         assertEquals("乳羔羊全羊", line.getProductName());
         assertEquals(0, new java.math.BigDecimal("2").compareTo(line.getQuantity()));
         assertTrue(line.getRawAddress().contains("星洲花园"), line.getRawAddress());
-
-        OrderShipDraftService.Result again = asking.accept(asked.draft(), "乳羔羊全羊", null, true);
-        String second = OrderShipDraftService.askText(again.missing());
-        assertFalse(second.contains("会员"), second);
-        assertFalse(second.contains("具体"), second);
-        assertTrue(second.contains("营业员"), second);
-
-        OrderShipDraftService.Result named = asking.accept(again.draft(), "刘闯 13289325555", null, true);
-        assertFalse(OrderShipDraftService.askText(named.missing()).contains("会员"),
-                OrderShipDraftService.askText(named.missing()));
-
-        OrderShipDraftService.Result done = asking.accept(named.draft(), "营业员 颖儿", null, true);
-        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
-        assertTrue(asking.readyRetailOrder(done.draft(), "营业员 颖儿", null, true));
+        assertTrue(asking.readyRetailOrder(done.draft(), text, null, false));
         assertTrue(done.copyText().contains("乳羔羊全羊 2件"), done.copyText());
         assertTrue(done.copyText().contains("浙江省杭州市西湖区星洲花园圣陶沙韵33号"), done.copyText());
         assertTrue(done.copyText().contains("俞老师"), done.copyText());
         assertTrue(done.copyText().contains("16:40:11"), done.copyText());
-        assertTrue(done.copyText().contains("颖儿"), done.copyText());
+        assertFalse(done.copyText().contains("积分到"), done.copyText());
     }
 
     @Test
@@ -886,10 +873,11 @@ class OrderShipDraftTest {
         OrderShipDraftService.Result result = asking.accept(
                 new OrderShipDraftService.Draft(), "单条发货消息", null, false);
         assertTrue(addressCalled[0]);
-        assertFalse(result.ready());
+        assertTrue(result.ready(), OrderShipDraftService.askText(result.missing()));
         assertTrue(result.copyText().contains("成华区"), result.copyText());
         assertTrue(result.copyText().contains("府青路一段3号"), result.copyText());
-        assertTrue(OrderShipDraftService.askText(result.missing()).contains("营业员"));
+        assertFalse(OrderShipDraftService.askText(result.missing()).contains("营业员"));
+        assertFalse(OrderShipDraftService.askText(result.missing()).contains("会员"));
     }
 
     @Test

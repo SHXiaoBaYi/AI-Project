@@ -49,7 +49,7 @@ public class OrderGroupMentionCollector {
             return 0;
         }
         if (writeMessageLog) {
-            messageLogService.logIn(staffId, conversationId, "2", "", original);
+            messageLogService.logIn(staffId, conversationId, "2", "", original, msgId);
         }
         if (isShortCommand(original)) {
             return 0;
@@ -63,7 +63,7 @@ public class OrderGroupMentionCollector {
                 ? false
                 : OrderWindowMerger.isCorrectionMessage(body) || OrderWindowMerger.looksLikeCorrection(body);
         if (!OrderImportRobotHandler.isTriggerOnly(body) && !OrderAddonIntent.isDoneCommand(body)) {
-            orderInboxService.collect(conversationId, staffId, body, collectedAt);
+            orderInboxService.collect(conversationId, staffId, body, collectedAt, msgId);
         }
         if (change) {
             orderInboxService.tryCorrect(conversationId, staffId, original);

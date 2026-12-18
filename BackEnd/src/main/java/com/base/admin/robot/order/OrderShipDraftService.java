@@ -147,20 +147,32 @@ public class OrderShipDraftService {
     }
 
     /**
-     * 散客正文没写积分到时不追问会员，避免整段可复制订单被拦成大客户追问。
-     * 大客户一次只问当前最缺的一项，避免一条消息把发货人、会员、营业员、商品全堆上被截断。
+     * 散客一开始没识别出积分、会员时，不让业务再补会员或营业员。
+     * 地址和产品按原文补齐后就可以直接回。大客户仍一次只问当前最缺的一项。
      * 发货人和发货人电话算同一问。业务一次回复里写了多项，仍然全部收下。
      */
     private List<String> missingFor(Draft draft, OrderBatch batch, byte[] spreadsheet) {
         List<String> missing = new ArrayList<>(missingOf(batch));
-        String corpus = draft == null || draft.getCorpus() == null ? "" : draft.getCorpus();
-        boolean retail = draft != null && draft.isLabeledOrder()
-                && (spreadsheet == null || spreadsheet.length == 0)
-                && !mentionsMember(corpus);
-        if (retail) {
-            missing.removeIf(item -> item.contains("会员") || item.contains("积分"));
+        if (retailWithoutMember(draft, batch, spreadsheet)) {
+            missing.removeIf(item -> item.contains("会员") || item.contains("积分")
+                    || item.contains("营业员") || item.contains("销售"));
         }
         return missing;
+    }
+
+    /** 散客，且会员姓名、积分手机都还是空的。表格和大客户不走这条。 */
+    private static boolean retailWithoutMember(Draft draft, OrderBatch batch, byte[] spreadsheet) {
+        if (draft == null || draft.isSpreadsheetBacked() || "wholesale".equals(draft.getCustomerKind())) {
+            return false;
+        }
+        if (spreadsheet != null && spreadsheet.length > 0) {
+            return false;
+        }
+        if (!draft.isLabeledOrder() && !"retail".equals(draft.getCustomerKind())) {
+            return false;
+        }
+        return batch == null
+                || (!StringUtils.hasText(batch.getMemberName()) && !phoneOk(batch.getMemberMobile()));
     }
 
     public boolean readyRetailOrder(Draft draft, String text, byte[] spreadsheet, boolean followUp) {

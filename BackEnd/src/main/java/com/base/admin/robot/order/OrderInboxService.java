@@ -38,7 +38,11 @@ public class OrderInboxService {
 
     /** 文件/表格已解析出的订单块：不再二次用话术规则过滤。 */
     public void collectParsed(String openConversationId, String staffId, String content) {
-        collectRaw(openConversationId, staffId, content);
+        collectParsed(openConversationId, staffId, content, "");
+    }
+
+    public void collectParsed(String openConversationId, String staffId, String content, String msgId) {
+        collectRaw(openConversationId, staffId, content, msgId);
     }
 
     public void collect(String openConversationId, String staffId, String content) {
@@ -46,6 +50,11 @@ public class OrderInboxService {
     }
 
     public void collect(String openConversationId, String staffId, String content, java.time.LocalDateTime collectedAt) {
+        collect(openConversationId, staffId, content, collectedAt, "");
+    }
+
+    public void collect(String openConversationId, String staffId, String content, java.time.LocalDateTime collectedAt,
+                        String msgId) {
         if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
             return;
         }
@@ -61,21 +70,27 @@ public class OrderInboxService {
         if (body.length() > 20000) {
             body = body.substring(0, 20000);
         }
+        String mid = msgId == null ? "" : msgId.trim();
+        if (mid.length() > 128) {
+            mid = mid.substring(0, 128);
+        }
         if (collectedAt == null) {
             jdbc.update("""
                     INSERT INTO robot_order_inbox
-                      (open_conversation_id, staff_id, content, consumed, create_time, is_active)
-                    VALUES (?, ?, ?, 0, NOW(), 1)
+                      (open_conversation_id, staff_id, msg_id, content, consumed, create_time, is_active)
+                    VALUES (?, ?, ?, ?, 0, NOW(), 1)
                     """, openConversationId.trim(),
                     staffId == null ? "" : staffId.trim(),
+                    mid,
                     body);
         } else {
             jdbc.update("""
                     INSERT INTO robot_order_inbox
-                      (open_conversation_id, staff_id, content, consumed, create_time, is_active)
-                    VALUES (?, ?, ?, 0, ?, 1)
+                      (open_conversation_id, staff_id, msg_id, content, consumed, create_time, is_active)
+                    VALUES (?, ?, ?, ?, 0, ?, 1)
                     """, openConversationId.trim(),
                     staffId == null ? "" : staffId.trim(),
+                    mid,
                     body,
                     Timestamp.valueOf(collectedAt));
         }
@@ -121,7 +136,7 @@ public class OrderInboxService {
                 List<OrderLine> copy = OrderWindowMerger.snapshot(before, body -> textParser.parse(body));
                 OrderWindowMerger.CorrectionReply applied = OrderWindowMerger.applyInstruction(
                         copy, instruction.substring(OrderCorrectionAiAssist.MARK.length()), ids);
-                collectRaw(openConversationId, staffId, instruction);
+                collectRaw(openConversationId, staffId, instruction, "");
                 return applied.message();
             }
             if (analyzed.isPresent() && !"correct".equals(analyzed.get().intent())
@@ -152,7 +167,7 @@ public class OrderInboxService {
         return before;
     }
 
-    private void collectRaw(String openConversationId, String staffId, String content) {
+    private void collectRaw(String openConversationId, String staffId, String content, String msgId) {
         if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
             return;
         }
@@ -160,12 +175,17 @@ public class OrderInboxService {
         if (body.length() > 20000) {
             body = body.substring(0, 20000);
         }
+        String mid = msgId == null ? "" : msgId.trim();
+        if (mid.length() > 128) {
+            mid = mid.substring(0, 128);
+        }
         jdbc.update("""
                 INSERT INTO robot_order_inbox
-                  (open_conversation_id, staff_id, content, consumed, create_time, is_active)
-                VALUES (?, ?, ?, 0, NOW(), 1)
+                  (open_conversation_id, staff_id, msg_id, content, consumed, create_time, is_active)
+                VALUES (?, ?, ?, ?, 0, NOW(), 1)
                 """, openConversationId.trim(),
                 staffId == null ? "" : staffId.trim(),
+                mid,
                 body);
     }
 
@@ -463,7 +483,7 @@ public class OrderInboxService {
     private List<SourcedText> queryMessageLog(String conversationId, Timestamp start, Timestamp end) {
         return jdbc.query("""
                 SELECT content, create_time FROM robot_message_log
-                 WHERE open_conversation_id = ? AND direction = 'IN'
+                 WHERE open_conversation_id = ? AND direction = 'IN' AND is_active = 1
                    AND create_time >= ? AND create_time < ?
                  ORDER BY id ASC
                 """, (rs, i) -> new SourcedText(rs.getString(1), toTime(rs.getTimestamp(2))),
@@ -545,7 +565,7 @@ public class OrderInboxService {
         try {
             List<String> logs = jdbc.query("""
                     SELECT content FROM robot_message_log
-                     WHERE open_conversation_id = ? AND direction = 'IN'
+                     WHERE open_conversation_id = ? AND direction = 'IN' AND is_active = 1
                        AND create_time >= ?
                      ORDER BY id ASC
                     """, (rs, i) -> rs.getString(1), openConversationId, startTs);
