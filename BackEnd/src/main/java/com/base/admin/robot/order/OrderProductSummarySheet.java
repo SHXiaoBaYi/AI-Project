@@ -95,9 +95,6 @@ public class OrderProductSummarySheet {
                     continue;
                 }
                 BigDecimal q = line.getQuantity() == null ? BigDecimal.ONE : line.getQuantity();
-                if (q.compareTo(BigDecimal.ZERO) <= 0) {
-                    continue;
-                }
                 OrderProductSummaryCatalog.Channel channel = OrderProductSummaryCatalog.detectChannel(line);
                 String raw = line.getProductName() == null ? "" : line.getProductName().trim();
                 String standard = standardNames == null ? "" : standardNames.getOrDefault(raw, "");
@@ -166,9 +163,6 @@ public class OrderProductSummarySheet {
                     continue;
                 }
                 BigDecimal q = line.getQuantity() == null ? BigDecimal.ONE : line.getQuantity();
-                if (q.compareTo(BigDecimal.ZERO) <= 0) {
-                    continue;
-                }
                 OrderProductSummaryCatalog.Channel channel = OrderProductSummaryCatalog.detectChannel(line);
                 String raw = line.getProductName() == null ? "" : line.getProductName().trim();
                 String mapped = standardNames == null ? "" : standardNames.getOrDefault(raw, "");

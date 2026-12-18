@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  ProFormDateTimePicker,
   ProFormDigit,
   ProFormSelect,
   ProFormText,
@@ -7,6 +8,7 @@ import {
   type ActionType,
   type ProColumnType,
 } from '@ant-design/pro-components';
+import dayjs from 'dayjs';
 import { App, Popconfirm, Tag, Upload } from 'antd';
 import type { UploadFile } from 'antd/es/upload/interface';
 import BaseProTable from '@/components/BaseProTable';
@@ -29,6 +31,17 @@ const AGENT_COLOR: Record<string, string> = {
   COLLECT: 'green',
   ERP: 'orange',
 };
+
+function formatCollectedAt(value: unknown) {
+  if (value == null || value === '') {
+    return undefined;
+  }
+  if (dayjs.isDayjs(value)) {
+    return value.format('YYYY-MM-DD HH:mm:ss');
+  }
+  const parsed = dayjs(String(value));
+  return parsed.isValid() ? parsed.format('YYYY-MM-DD HH:mm:ss') : String(value);
+}
 
 export default function RobotOrderCollectedPage() {
   const actionRef = useRef<ActionType>(null);
@@ -84,7 +97,7 @@ export default function RobotOrderCollectedPage() {
       ),
     },
     {
-      title: '聊天人',
+      title: '收录人',
       dataIndex: 'chatName',
       width: 120,
       search: false,
@@ -186,11 +199,21 @@ export default function RobotOrderCollectedPage() {
             message.warning('请粘贴订单原文，或上传订单图片');
             return false;
           }
+          const collectedAt = formatCollectedAt(values.collectedAt);
+          const collectorName = values.collectorName == null ? '' : String(values.collectorName).trim();
           const res = manualFile
-            ? await manualCollectRobotOrderImageApi(String(values.openConversationId), manualFile, content)
+            ? await manualCollectRobotOrderImageApi(
+                String(values.openConversationId),
+                manualFile,
+                content,
+                collectedAt,
+                collectorName,
+              )
             : await manualCollectRobotOrderApi({
                 openConversationId: String(values.openConversationId),
                 content,
+                collectedAt,
+                collectorName,
               });
           message.success(res.message || '已收录');
           setManualFile(null);
@@ -200,8 +223,8 @@ export default function RobotOrderCollectedPage() {
       >
         <p className='mb-3 text-sm text-neutral-500'>
           文字会先交给 DeepSeek
-          解析，解析出订单后再收录到所选群。图片会先识别成文字，再走同一条解析和收录。报单、审单、下载 ERP
-          会带上这些订单。
+          解析，解析出订单后再收录到所选群。图片会先识别成文字，再走同一条解析和收录。收录时间填群里发出这条消息的时间，留空则用现在。收录人填当时发消息的人。下载
+          ERP 按收录时间排序。
         </p>
         <ProFormSelect
           name='openConversationId'
@@ -248,6 +271,18 @@ export default function RobotOrderCollectedPage() {
             </PermissionButton>
           </Upload>
         </div>
+        <div className='grid grid-cols-2 gap-x-3'>
+          <ProFormDateTimePicker
+            name='collectedAt'
+            label='收录时间'
+            fieldProps={{ className: 'w-full', showTime: true, format: 'YYYY-MM-DD HH:mm:ss' }}
+          />
+          <ProFormText
+            name='collectorName'
+            label='收录人'
+            placeholder='群里发这条消息的人'
+          />
+        </div>
         <ProFormTextArea
           name='content'
           label='订单原文'
@@ -264,7 +299,15 @@ export default function RobotOrderCollectedPage() {
           }
         }}
         width={640}
-        initialValues={editing || undefined}
+        initialValues={
+          editing
+            ? {
+                ...editing,
+                collectedAt: editing.createTime ? dayjs(editing.createTime) : undefined,
+                collectorName: editing.chatName || '',
+              }
+            : undefined
+        }
         onFinish={async (values) => {
           if (!editing) {
             return false;
@@ -281,6 +324,8 @@ export default function RobotOrderCollectedPage() {
             memberName: String(values.memberName ?? ''),
             memberMobile: String(values.memberMobile ?? ''),
             remark: String(values.remark ?? ''),
+            collectedAt: formatCollectedAt(values.collectedAt),
+            collectorName: values.collectorName == null ? '' : String(values.collectorName).trim(),
           });
           message.success('已改正');
           setEditing(null);
@@ -319,6 +364,15 @@ export default function RobotOrderCollectedPage() {
             label='数量'
             min={0}
             fieldProps={{ precision: 3 }}
+          />
+          <ProFormDateTimePicker
+            name='collectedAt'
+            label='收录时间'
+            fieldProps={{ className: 'w-full', showTime: true, format: 'YYYY-MM-DD HH:mm:ss' }}
+          />
+          <ProFormText
+            name='collectorName'
+            label='收录人'
           />
           <ProFormText
             name='salesperson'

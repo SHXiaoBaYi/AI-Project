@@ -5,6 +5,7 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
@@ -127,7 +128,9 @@ public final class OrderWindowMerger {
         if (texts == null || parser == null) {
             return footer;
         }
-        for (int i = 0; i < texts.size(); i++) {
+        List<Integer> order = collectionOrder(texts.size(), collectedAt);
+        for (int pos = 0; pos < order.size(); pos++) {
+            int i = order.get(pos);
             String text = texts.get(i);
             if (!StringUtils.hasText(text)) {
                 continue;
@@ -164,15 +167,17 @@ public final class OrderWindowMerger {
                 }
                 int idx = findSameOrder(current, line);
                 if (idx >= 0) {
-                    if (!StringUtils.hasText(line.getCollectedAt())) {
-                        line.setCollectedAt(current.get(idx).getCollectedAt());
-                    }
+                    line.setCollectedAt(earlierCollectedAt(current.get(idx).getCollectedAt(), line.getCollectedAt()));
                     current.set(idx, line);
                 } else {
                     current.add(line);
                 }
             }
         }
+        current.sort(Comparator.comparing((OrderLine line) -> {
+            String at = line == null ? "" : nullToEmpty(line.getCollectedAt());
+            return at.isEmpty() ? "\uFFFF" : at;
+        }));
         int seq = 1;
         for (OrderLine line : current) {
             line.setSeq(seq++);
@@ -212,6 +217,41 @@ public final class OrderWindowMerger {
                 line.setCollectedAt(formatted);
             }
         }
+    }
+
+    /** 先按收录时间处理，同一时间保持原来的先后。没有时间的放在最后。 */
+    private static List<Integer> collectionOrder(int size, List<LocalDateTime> collectedAt) {
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < size; i++) {
+            order.add(i);
+        }
+        order.sort((a, b) -> {
+            LocalDateTime ta = collectedAt != null && a < collectedAt.size() ? collectedAt.get(a) : null;
+            LocalDateTime tb = collectedAt != null && b < collectedAt.size() ? collectedAt.get(b) : null;
+            if (ta == null && tb == null) {
+                return Integer.compare(a, b);
+            }
+            if (ta == null) {
+                return 1;
+            }
+            if (tb == null) {
+                return -1;
+            }
+            int byTime = ta.compareTo(tb);
+            return byTime != 0 ? byTime : Integer.compare(a, b);
+        });
+        return order;
+    }
+
+    /** 同一笔被后面的消息改过时，ERP 仍按最早的收录时间排。 */
+    private static String earlierCollectedAt(String kept, String incoming) {
+        if (!StringUtils.hasText(kept)) {
+            return incoming == null ? "" : incoming;
+        }
+        if (!StringUtils.hasText(incoming)) {
+            return kept;
+        }
+        return kept.compareTo(incoming) <= 0 ? kept : incoming;
     }
 
     /**

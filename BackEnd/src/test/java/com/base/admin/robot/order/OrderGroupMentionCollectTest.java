@@ -37,7 +37,7 @@ class OrderGroupMentionCollectTest {
             }
         };
         OrderGroupMentionCollector collector = new OrderGroupMentionCollector(
-                null, null, null, new OrderTextParser(), ai);
+                null, null, null, new OrderTextParser(), ai, null, null);
 
         String stored = collector.prepareMentionText("随便写的一笔，请按模型收");
         assertTrue(stored.contains("收件人"));

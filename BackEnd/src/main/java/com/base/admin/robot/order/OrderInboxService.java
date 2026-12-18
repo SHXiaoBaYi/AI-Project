@@ -42,6 +42,10 @@ public class OrderInboxService {
     }
 
     public void collect(String openConversationId, String staffId, String content) {
+        collect(openConversationId, staffId, content, null);
+    }
+
+    public void collect(String openConversationId, String staffId, String content, java.time.LocalDateTime collectedAt) {
         if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
             return;
         }
@@ -57,13 +61,36 @@ public class OrderInboxService {
         if (body.length() > 20000) {
             body = body.substring(0, 20000);
         }
+        if (collectedAt == null) {
+            jdbc.update("""
+                    INSERT INTO robot_order_inbox
+                      (open_conversation_id, staff_id, content, consumed, create_time, is_active)
+                    VALUES (?, ?, ?, 0, NOW(), 1)
+                    """, openConversationId.trim(),
+                    staffId == null ? "" : staffId.trim(),
+                    body);
+        } else {
+            jdbc.update("""
+                    INSERT INTO robot_order_inbox
+                      (open_conversation_id, staff_id, content, consumed, create_time, is_active)
+                    VALUES (?, ?, ?, 0, ?, 1)
+                    """, openConversationId.trim(),
+                    staffId == null ? "" : staffId.trim(),
+                    body,
+                    Timestamp.valueOf(collectedAt));
+        }
+    }
+
+    /** 把同一段原文的收件箱时间改到指定收录时间，下载 ERP 的时段和顺序都按这个时间。 */
+    public void stampContentTime(String openConversationId, String content, LocalDateTime collectedAt) {
+        if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content) || collectedAt == null) {
+            return;
+        }
         jdbc.update("""
-                INSERT INTO robot_order_inbox
-                  (open_conversation_id, staff_id, content, consumed, create_time, is_active)
-                VALUES (?, ?, ?, 0, NOW(), 1)
-                """, openConversationId.trim(),
-                staffId == null ? "" : staffId.trim(),
-                body);
+                UPDATE robot_order_inbox
+                   SET create_time = ?
+                 WHERE open_conversation_id = ? AND is_active = 1 AND content = ?
+                """, Timestamp.valueOf(collectedAt), openConversationId.trim(), content.trim());
     }
 
     /**

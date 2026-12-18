@@ -326,6 +326,8 @@ export function updateRobotOrderCollectedApi(
     memberName?: string;
     memberMobile?: string;
     remark?: string;
+    collectedAt?: string;
+    collectorName?: string;
   },
 ) {
   return request.put(`/robot/order-collected/${id}`, data);
@@ -345,16 +347,33 @@ export function listRobotOrderCollectGroupsApi() {
   return request.get<unknown, RobotOrderCollectGroup[]>('/robot/order-collected/groups');
 }
 
-export function manualCollectRobotOrderApi(data: { openConversationId: string; content: string }) {
+export function manualCollectRobotOrderApi(data: {
+  openConversationId: string;
+  content: string;
+  collectedAt?: string;
+  collectorName?: string;
+}) {
   return request.post<unknown, RobotOrderManualCollect>('/robot/order-collected/manual', data);
 }
 
-export function manualCollectRobotOrderImageApi(openConversationId: string, file: File, content?: string) {
+export function manualCollectRobotOrderImageApi(
+  openConversationId: string,
+  file: File,
+  content?: string,
+  collectedAt?: string,
+  collectorName?: string,
+) {
   const formData = new FormData();
   formData.append('openConversationId', openConversationId);
   formData.append('file', file);
   if (content && content.trim()) {
     formData.append('content', content.trim());
+  }
+  if (collectedAt) {
+    formData.append('collectedAt', collectedAt);
+  }
+  if (collectorName && collectorName.trim()) {
+    formData.append('collectorName', collectorName.trim());
   }
   return request.post<unknown, RobotOrderManualCollect>('/robot/order-collected/manual-image', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },

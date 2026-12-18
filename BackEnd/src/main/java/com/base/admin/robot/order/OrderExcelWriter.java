@@ -216,7 +216,7 @@ public class OrderExcelWriter {
             int r = 1;
             int fallbackSeq = 1;
             for (OrderLine line : lines) {
-                if (!line.importable()) {
+                if (line == null) {
                     continue;
                 }
                 Row row = sheet.createRow(r++);
@@ -476,7 +476,7 @@ public class OrderExcelWriter {
 
     @Deprecated
     public byte[] writeErpSheet(OrderBatch batch, String tradeNoPrefix) throws Exception {
-        List<OrderLine> lines = batch.getLines().stream().filter(OrderLine::importable).toList();
+        List<OrderLine> lines = batch.getLines();
         return writeBoutiqueErp(batch, lines);
     }
 }

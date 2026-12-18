@@ -76,9 +76,6 @@ public class OrderSnapshotSheet {
                     product = "未命名商品";
                 }
                 BigDecimal q = line.getQuantity() == null ? BigDecimal.ONE : line.getQuantity();
-                if (q.compareTo(BigDecimal.ZERO) <= 0) {
-                    continue;
-                }
                 acc.goods.merge(product, q, BigDecimal::add);
                 acc.pieceCount = acc.pieceCount.add(q);
             }

@@ -580,7 +580,7 @@ public class OrderImportService {
         List<OrderLine> boutique = new ArrayList<>();
         List<OrderLine> cold = new ArrayList<>();
         for (OrderLine line : batch.getLines()) {
-            if (!line.importable()) {
+            if (line == null) {
                 continue;
             }
             if (productClassifier.isColdFresh(line)) {
@@ -620,28 +620,24 @@ public class OrderImportService {
                         ? "（" + line.getGoodsMatchNote() + "）" : ""));
             }
         }
-        boolean noImportable = batch.getLines().isEmpty() || batch.importableCount() == 0;
         boolean goodsLookupFailed = StringUtils.hasText(batch.getGoodsLookupNote())
                 && (batch.getGoodsLookupNote().contains("失败")
                 || batch.getGoodsLookupNote().contains("不可用")
                 || batch.getGoodsLookupNote().contains("为空")
                 || batch.getGoodsLookupNote().contains("异常"));
 
-        if (blocks.isEmpty() && missingCodes.isEmpty() && !noImportable && !goodsLookupFailed) {
+        if (blocks.isEmpty() && missingCodes.isEmpty() && !goodsLookupFailed) {
             return "";
         }
 
         StringBuilder sb = new StringBuilder();
         sb.append("### 生成导入文件需处理\n\n");
-        if (noImportable) {
-            sb.append("- 无可导入地址行，ERP 表未生成数据行\n");
-        }
+        sb.append("订单已全部写入导出文件。\n");
         if (!blocks.isEmpty()) {
-            sb.append("**地址待补：**\n");
+            sb.append("**地址请留意：**\n");
             for (String b : blocks) {
                 sb.append(b).append("\n");
             }
-            sb.append("补全后把完整订单再发到本群，然后 @我「生成导入文件」。\n");
         }
         if (!missingCodes.isEmpty()) {
             sb.append("**缺商品编码：**\n");
@@ -656,33 +652,31 @@ public class OrderImportService {
     }
 
     /**
-     * 收录笔数和这一份导出的笔数不一致时，返回要附在回复后面的说明。一致时返回空串。
-     * 下载 ERP 少的是地址写不进导入表的订单。报单、审单少的是数量不是正数、没有计进件数的订单。
+     * 收录的订单全部导出。有地址或数量需要留意时，返回附在回复后面的提示；没有则返回空串。
      */
     public static String exportGapHint(OrderBatch batch, ExportKind kind) {
         if (batch == null || batch.getLines() == null || kind == null) {
             return "";
         }
         int collected = 0;
-        List<String> missed = new ArrayList<>();
+        List<String> notices = new ArrayList<>();
         for (OrderLine line : batch.getLines()) {
             if (line == null) {
                 continue;
             }
             collected++;
-            if (kind.includes(line)) {
+            if (!kind.needsNotice(line)) {
                 continue;
             }
-            missed.add(who(line) + "：" + kind.reason(line));
+            notices.add(who(line) + "：" + kind.reason(line));
         }
-        if (collected == 0 || missed.isEmpty()) {
+        if (collected == 0 || notices.isEmpty()) {
             return "";
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("收录 ").append(collected).append(" 笔，")
-                .append(kind.label).append(" ").append(collected - missed.size()).append(" 笔。未导出 ")
-                .append(missed.size()).append(" 笔：");
-        for (String item : missed) {
+        sb.append("收录 ").append(collected).append(" 笔，已全部导出。另请留意 ")
+                .append(notices.size()).append(" 笔：");
+        for (String item : notices) {
             sb.append('\n').append(item);
         }
         return sb.toString();
@@ -722,48 +716,42 @@ public class OrderImportService {
     }
 
     public enum ExportKind {
-        ERP("ERP 写入") {
+        ERP {
             @Override
-            boolean includes(OrderLine line) {
-                return line.importable();
+            boolean needsNotice(OrderLine line) {
+                return !line.importable();
             }
 
             @Override
             String reason(OrderLine line) {
                 String note = line.getAddressNote() == null ? "" : line.getAddressNote().trim();
-                return StringUtils.hasText(note) ? note : "地址不完整，没有写入导入表";
+                return StringUtils.hasText(note) ? note : "地址不完整";
             }
         },
-        REPORT("报单计入") {
+        REPORT {
             @Override
-            boolean includes(OrderLine line) {
-                return positiveQuantity(line);
+            boolean needsNotice(OrderLine line) {
+                return !positiveQuantity(line);
             }
 
             @Override
             String reason(OrderLine line) {
-                return "数量不是正数，没有计入报单";
+                return "数量不是正数，已按 0 计入报单";
             }
         },
-        REVIEW("审单列出") {
+        REVIEW {
             @Override
-            boolean includes(OrderLine line) {
-                return positiveQuantity(line);
+            boolean needsNotice(OrderLine line) {
+                return !positiveQuantity(line);
             }
 
             @Override
             String reason(OrderLine line) {
-                return "数量不是正数，没有列入审单";
+                return "数量不是正数，已按 0 列入审单";
             }
         };
 
-        private final String label;
-
-        ExportKind(String label) {
-            this.label = label;
-        }
-
-        abstract boolean includes(OrderLine line);
+        abstract boolean needsNotice(OrderLine line);
 
         abstract String reason(OrderLine line);
 

@@ -63,6 +63,34 @@ public class OrderGroupMessageStore {
         }
     }
 
+    /** 收录时间改到指定时刻。列表和下载 ERP 都读 create_time。 */
+    public void stampTime(String openConversationId, String msgId, LocalDateTime collectedAt) {
+        if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(msgId) || collectedAt == null) {
+            return;
+        }
+        long millis = collectedAt.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+        jdbc.update("""
+                UPDATE robot_order_group_msg
+                   SET create_time = ?, create_at = ?
+                 WHERE open_conversation_id = ? AND msg_id = ? AND is_active = 1
+                """, Timestamp.valueOf(collectedAt), millis, openConversationId.trim(), msgId.trim());
+    }
+
+    public void stampSender(String openConversationId, String msgId, String senderNick) {
+        if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(msgId)) {
+            return;
+        }
+        String nick = senderNick == null ? "" : senderNick.trim();
+        if (nick.length() > 128) {
+            nick = nick.substring(0, 128);
+        }
+        jdbc.update("""
+                UPDATE robot_order_group_msg
+                   SET sender_nick = ?
+                 WHERE open_conversation_id = ? AND msg_id = ? AND is_active = 1
+                """, nick, openConversationId.trim(), msgId.trim());
+    }
+
     public record TimedContent(String content, LocalDateTime collectedAt) {
     }
 

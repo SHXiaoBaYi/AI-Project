@@ -364,7 +364,8 @@ public class RobotAdminController {
     public Result<RobotOrderManualCollectVO> manualCollect(@Valid @RequestBody RobotOrderManualCollectDTO dto) {
         String staffId = SecurityUtils.getCurrentUserId() == null ? "" : String.valueOf(SecurityUtils.getCurrentUserId());
         return Result.ok(orderCollectedAdminService.manualCollect(
-                dto.getOpenConversationId(), dto.getContent(), staffId));
+                dto.getOpenConversationId(), dto.getContent(), staffId,
+                dto.getCollectedAt(), dto.getCollectorName()));
     }
 
     @Operation(summary = "手动上传订单图片，识别后按群内 @ 收录到指定群")
@@ -374,7 +375,9 @@ public class RobotAdminController {
     public Result<RobotOrderManualCollectVO> manualCollectImage(
             @RequestParam String openConversationId,
             @RequestParam("file") MultipartFile file,
-            @RequestParam(required = false) String content) throws java.io.IOException {
+            @RequestParam(required = false) String content,
+            @RequestParam(required = false) String collectedAt,
+            @RequestParam(required = false) String collectorName) throws java.io.IOException {
         if (file == null || file.isEmpty()) {
             throw new BusinessException("请上传订单图片。");
         }
@@ -388,7 +391,7 @@ public class RobotAdminController {
         }
         String staffId = SecurityUtils.getCurrentUserId() == null ? "" : String.valueOf(SecurityUtils.getCurrentUserId());
         return Result.ok(orderCollectedAdminService.manualCollectImage(
-                openConversationId, file.getBytes(), mime, content, staffId));
+                openConversationId, file.getBytes(), mime, content, staffId, collectedAt, collectorName));
     }
 
     @Operation(summary = "三个机器人收集到的订单")

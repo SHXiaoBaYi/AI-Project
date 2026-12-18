@@ -1934,7 +1934,7 @@ class OrderImportP0Test {
             }
         };
         OrderGroupMentionCollector collector = new OrderGroupMentionCollector(
-                null, null, null, new OrderTextParser(), ai);
+                null, null, null, new OrderTextParser(), ai, null, null);
         String body = """
                 发件人：小巴依4000005181
                 收件人1：郭兴元15991856206
@@ -2189,23 +2189,95 @@ class OrderImportP0Test {
         batch.setLines(List.of(kept, blocked, zero));
 
         String erp = OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.ERP);
-        assertTrue(erp.contains("收录 3 笔，ERP 写入 2 笔"), erp);
+        assertTrue(erp.contains("收录 3 笔，已全部导出"), erp);
         assertTrue(erp.contains("李女士 15351240080：区/县未唯一确定"), erp);
+        assertFalse(erp.contains("未导出"), erp);
         assertFalse(erp.contains("王文"), erp);
 
-        String report = OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.REPORT);
-        assertTrue(report.contains("收录 3 笔，报单计入 2 笔"), report);
-        assertTrue(report.contains("零数量 13800000000：数量不是正数，没有计入报单"), report);
-        assertFalse(report.contains("李女士"), report);
-
-        String review = OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.REVIEW);
-        assertTrue(review.contains("审单列出 2 笔"), review);
-        assertTrue(review.contains("没有列入审单"), review);
+        assertEquals(new BigDecimal("1"), zero.getQuantity());
+        assertEquals("", OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.REPORT));
+        assertEquals("", OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.REVIEW));
 
         OrderBatch complete = new OrderBatch();
         complete.setLines(List.of(kept));
         assertEquals("", OrderImportService.exportGapHint(complete, OrderImportService.ExportKind.ERP));
         assertEquals("", OrderImportService.exportGapText(complete));
+    }
+
+    @Test
+    void erpLinesFollowCollectionTimeNotMessageArrival() {
+        OrderTextParser parser = new OrderTextParser();
+        String later = """
+                发件人：秦先生18515928108
+                收件人：李女士15351240080
+                地址：四川省绵阳市江油市诗仙路联想科技城2期
+                产品：乳羔羊全羊南疆2件
+                款已付：款已付
+                积分到：林森18701390687
+                营业员：阳阳
+                """;
+        String earlier = """
+                发件人：秦先生18515928108
+                收件人：王文17770002626
+                地址：四川省绵阳市江油市诗仙路联想科技城1期
+                产品：乳羔羊全羊南疆1件
+                款已付：款已付
+                积分到：林森18701390687
+                营业员：阳阳
+                """;
+        OrderBatch batch = OrderWindowMerger.merge(
+                List.of(later, earlier),
+                List.of(LocalDateTime.of(2026, 12, 17, 18, 10), LocalDateTime.of(2026, 12, 17, 18, 6)),
+                parser::parse);
+        assertEquals(2, batch.getLines().size());
+        assertEquals("王文", batch.getLines().get(0).getReceiverName());
+        assertEquals("2026-12-17 18:06", batch.getLines().get(0).getCollectedAt());
+        assertEquals("李女士", batch.getLines().get(1).getReceiverName());
+        assertEquals("2026-12-17 18:10", batch.getLines().get(1).getCollectedAt());
+    }
+
+    @Test
+    void pickupRemainingIsNotTheProduct() {
+        String text = """
+                发件人：毛志新18054652286
+                收件人：程女士13810889128
+                地址：陕西省咸阳市秦都区世纪西路宇宏健康花城西区23号楼1704室
+                产品：
+                冰碴驹俐全羊 1件
+
+
+                提货：毛志新18054652286；剩余3件
+                营业员：小巴依丹丹
+                """;
+        OrderBatch batch = new OrderTextParser().parse(text);
+        assertEquals(1, batch.getLines().size());
+        OrderLine line = batch.getLines().get(0);
+        assertEquals("冰碴驹俐全羊", line.getProductName());
+        assertEquals(new BigDecimal("1"), line.getQuantity());
+        assertEquals("程女士", line.getReceiverName());
+        assertEquals("小巴依丹丹", batch.getSalesperson());
+
+        Optional<OrderBatch> onlyPickup = OrderTextAiAssist.parseResponse("""
+                {"ok":true,"kind":"retail","salesperson":"小巴依丹丹",
+                 "lines":[{"receiverName":"程女士","receiverMobile":"13810889128",
+                 "productName":"提货：毛志新18054652286；剩余","quantity":3}]}
+                """);
+        assertTrue(onlyPickup.isEmpty());
+
+        Optional<OrderBatch> mixed = OrderTextAiAssist.parseResponse("""
+                {"ok":true,"kind":"retail","salesperson":"小巴依丹丹",
+                 "lines":[
+                   {"receiverName":"程女士","receiverMobile":"13810889128",
+                    "rawAddress":"陕西省咸阳市秦都区世纪西路宇宏健康花城西区23号楼1704室",
+                    "productName":"冰碴驹俐全羊","quantity":1},
+                   {"receiverName":"程女士","receiverMobile":"13810889128",
+                    "productName":"提货：毛志新18054652286；剩余","quantity":3}
+                 ]}
+                """);
+        assertTrue(mixed.isPresent());
+        assertEquals(1, mixed.get().getLines().size());
+        assertEquals("冰碴驹俐全羊", mixed.get().getLines().get(0).getProductName());
+        assertEquals(new BigDecimal("1"), mixed.get().getLines().get(0).getQuantity());
     }
 
     @Test

@@ -214,6 +214,10 @@ public class OrderTextParser {
                 inProducts = false;
                 continue;
             }
+            if (isPickupStock(line)) {
+                inProducts = false;
+                continue;
+            }
             if (PRODUCT_LINE.matcher(line).matches()) {
                 inProducts = true;
                 continue;
@@ -262,6 +266,19 @@ public class OrderTextParser {
         }
         stampIdentity(batch);
         return batch;
+    }
+
+    /**
+     * 「提货：毛志新18054652286；剩余3件」是提货人和库存剩余，不是商品，数量也不是订单数量。
+     */
+    public static boolean isPickupStock(String line) {
+        if (!StringUtils.hasText(line)) {
+            return false;
+        }
+        String text = line.trim();
+        return text.matches("^(?:提货|自提|取货)\\s*[:：].*")
+                || text.matches("^剩余\\s*(?:\\d+(?:\\.\\d+)?\\s*件)?\\s*$")
+                || text.matches(".*[；;]\\s*剩余\\s*\\d+(?:\\.\\d+)?\\s*件?\\s*$");
     }
 
     /** 地址末尾如果粘了商品和数量，从地址里拿掉，收件人说明留在地址里。 */

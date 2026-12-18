@@ -41,4 +41,10 @@ public class RobotOrderCollectedUpdateDTO {
 
     @Schema(description = "备注")
     private String remark;
+
+    @Schema(description = "收录时间，改成群里实际发出的时间", example = "2026-12-17 18:06:00")
+    private String collectedAt;
+
+    @Schema(description = "收录人，改成当时在群里发出这条消息的人", example = "阳阳")
+    private String collectorName;
 }

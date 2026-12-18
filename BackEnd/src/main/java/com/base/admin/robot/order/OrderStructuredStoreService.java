@@ -123,6 +123,26 @@ public class OrderStructuredStoreService {
         return n != null && n > 0;
     }
 
+    /** 手动收录或改正收录时间后，让这一条消息的订单行和批次落到指定时刻。 */
+    public void stampCollectedAt(String openConversationId, String msgId, java.time.LocalDateTime collectedAt,
+                                 String bizDate, String periodCode) {
+        if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(msgId) || collectedAt == null) {
+            return;
+        }
+        java.sql.Timestamp ts = java.sql.Timestamp.valueOf(collectedAt);
+        jdbc.update("""
+                UPDATE robot_order_line
+                   SET create_time = ?, biz_date = ?, period_code = ?
+                 WHERE open_conversation_id = ? AND source_msg_id = ? AND is_active = 1
+                """, ts, nullToEmpty(bizDate), nullToEmpty(periodCode), openConversationId.trim(), msgId.trim());
+        jdbc.update("""
+                UPDATE robot_order_batch b
+                  JOIN robot_order_line l ON l.batch_id = b.id
+                   SET b.create_time = ?, b.biz_date = ?, b.period_code = ?
+                 WHERE l.open_conversation_id = ? AND l.source_msg_id = ? AND l.is_active = 1
+                """, ts, nullToEmpty(bizDate), nullToEmpty(periodCode), openConversationId.trim(), msgId.trim());
+    }
+
     private Long insertBatch(String agentCode, String sourceType, String cid, String convType,
                              String staffId, String bizDate, String period) {
         String no = "B" + System.currentTimeMillis() + UUID.randomUUID().toString().substring(0, 6);

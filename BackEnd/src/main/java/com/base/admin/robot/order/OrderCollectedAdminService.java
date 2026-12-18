@@ -121,6 +121,11 @@ public class OrderCollectedAdminService {
 
     /** 与下单群 @小灵通 发送这段文字的收录相同。 */
     public RobotOrderManualCollectVO manualCollect(String openConversationId, String content, String staffId) {
+        return manualCollect(openConversationId, content, staffId, null, null);
+    }
+
+    public RobotOrderManualCollectVO manualCollect(String openConversationId, String content, String staffId,
+                                                   String collectedAt, String collectorName) {
         if (!StringUtils.hasText(openConversationId) || !StringUtils.hasText(content)) {
             throw new BusinessException("请选择群并粘贴订单原文。");
         }
@@ -146,7 +151,8 @@ public class OrderCollectedAdminService {
         int lines;
         try {
             lines = groupMentionCollector.collectMentionedText(
-                    cid, staffId == null ? "" : staffId, text, "manual-" + System.currentTimeMillis(), true);
+                    cid, staffId == null ? "" : staffId, text, "manual-" + System.currentTimeMillis(), true,
+                    parseCollectedAt(collectedAt), collectorName);
         } finally {
             if (collectGate != null) {
                 collectGate.end(cid);
@@ -170,6 +176,12 @@ public class OrderCollectedAdminService {
     /** 后台上传的订单图片，先按发货单截图转成文字，再走和文字补录相同的收录。 */
     public RobotOrderManualCollectVO manualCollectImage(String openConversationId, byte[] image, String mime,
                                                          String extra, String staffId) {
+        return manualCollectImage(openConversationId, image, mime, extra, staffId, null, null);
+    }
+
+    public RobotOrderManualCollectVO manualCollectImage(String openConversationId, byte[] image, String mime,
+                                                         String extra, String staffId, String collectedAt,
+                                                         String collectorName) {
         if (image == null || image.length < 32) {
             throw new BusinessException("请上传订单图片。");
         }
@@ -192,7 +204,7 @@ public class OrderCollectedAdminService {
             if (StringUtils.hasText(extra)) {
                 text = text.trim() + "\n" + extra.trim();
             }
-            return manualCollect(openConversationId, text, staffId);
+            return manualCollect(openConversationId, text, staffId, collectedAt, collectorName);
         } finally {
             if (collectGate != null) {
                 collectGate.end(openConversationId);
@@ -203,7 +215,7 @@ public class OrderCollectedAdminService {
     @Transactional
     public void updateLine(long id, RobotOrderCollectedUpdateDTO dto) {
         List<Map<String, Object>> found = jdbc.queryForList("""
-                SELECT l.open_conversation_id AS cid, l.source_msg_id AS msgId,
+                SELECT l.open_conversation_id AS cid, l.source_msg_id AS msgId, l.staff_id AS staffId,
                        l.sender_name AS senderName, l.sender_mobile AS senderMobile,
                        l.receiver_name AS receiverName, l.receiver_mobile AS receiverMobile,
                        CASE WHEN TRIM(IFNULL(l.full_address, '')) <> '' THEN l.full_address ELSE l.raw_address END AS address,
@@ -257,6 +269,23 @@ public class OrderCollectedAdminService {
                     after.memberName(), after.memberMobile(), cid, msgId, id);
         }
         rewriteStoredText(cid, before, after);
+        if (StringUtils.hasText(dto.getCollectedAt()) || StringUtils.hasText(dto.getCollectorName())) {
+            if (!StringUtils.hasText(msgId)) {
+                msgId = "manual-edit-" + id;
+                jdbc.update("""
+                        UPDATE robot_order_line SET source_msg_id = ? WHERE id = ? AND is_active = 1
+                        """, msgId, id);
+            }
+            String raw = jdbc.query("""
+                    SELECT content FROM robot_order_raw
+                     WHERE batch_id = (SELECT batch_id FROM robot_order_line WHERE id = ?)
+                       AND is_active = 1
+                     ORDER BY id DESC LIMIT 1
+                    """, rs -> rs.next() ? rs.getString(1) : "", id);
+            groupMentionCollector.alignCollected(cid, str(row.get("staffId")), msgId,
+                    StringUtils.hasText(raw) ? raw : "",
+                    parseCollectedAt(dto.getCollectedAt()), dto.getCollectorName());
+        }
     }
 
     @Transactional
@@ -400,6 +429,21 @@ public class OrderCollectedAdminService {
             }
         }
         return where.toString();
+    }
+
+    private static java.time.LocalDateTime parseCollectedAt(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        String text = raw.trim().replace('T', ' ');
+        if (text.length() == 16) {
+            text = text + ":00";
+        }
+        try {
+            return java.time.LocalDateTime.parse(text, java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+        } catch (Exception ex) {
+            throw new BusinessException("收录时间请写成 2026-12-17 18:06:00");
+        }
     }
 
     static String normalizeAgent(String agentCode) {

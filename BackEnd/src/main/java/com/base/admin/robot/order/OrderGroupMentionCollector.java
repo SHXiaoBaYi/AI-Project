@@ -6,6 +6,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Optional;
 
 /**
@@ -17,11 +19,15 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class OrderGroupMentionCollector {
 
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+
     private final OrderInboxService orderInboxService;
     private final OrderStructuredStoreService orderStructuredStoreService;
     private final RobotMessageLogService messageLogService;
     private final OrderTextParser textParser;
     private final OrderTextAiAssist textAiAssist;
+    private final OrderGroupMessageStore groupMessageStore;
+    private final OrderTradeNoService tradeNoService;
 
     /**
      * 与群内 @ 收录相同：消息流水、收件箱、改单、结构化订单行。
@@ -29,6 +35,15 @@ public class OrderGroupMentionCollector {
      */
     public int collectMentionedText(String conversationId, String staffId, String text, String msgId,
                                     boolean writeMessageLog) {
+        return collectMentionedText(conversationId, staffId, text, msgId, writeMessageLog, null, "");
+    }
+
+    /**
+     * collectedAt、collectorName 用于后台补录：把收录时间和收录人写成群里当时的情况。
+     * 时间为空则用现在。收录人为空则不改聊天人。
+     */
+    public int collectMentionedText(String conversationId, String staffId, String text, String msgId,
+                                    boolean writeMessageLog, LocalDateTime collectedAt, String collectorName) {
         String original = text == null ? "" : text.trim();
         if (!StringUtils.hasText(conversationId) || !StringUtils.hasText(original)) {
             return 0;
@@ -48,7 +63,7 @@ public class OrderGroupMentionCollector {
                 ? false
                 : OrderWindowMerger.isCorrectionMessage(body) || OrderWindowMerger.looksLikeCorrection(body);
         if (!OrderImportRobotHandler.isTriggerOnly(body) && !OrderAddonIntent.isDoneCommand(body)) {
-            orderInboxService.collect(conversationId, staffId, body);
+            orderInboxService.collect(conversationId, staffId, body, collectedAt);
         }
         if (change) {
             orderInboxService.tryCorrect(conversationId, staffId, original);
@@ -56,11 +71,54 @@ public class OrderGroupMentionCollector {
         orderStructuredStoreService.saveRawAndLines("COLLECT",
                 change ? "group_change" : "group_text", "2",
                 conversationId, staffId, msgId, "TEXT", "", body, true);
+        alignCollected(conversationId, staffId, msgId, body, original, collectedAt, collectorName);
         if (change || textParser == null || !textParser.looksLikeOrderText(body)) {
             return 0;
         }
         OrderBatch batch = textParser.parse(body);
         return batch.getLines() == null ? 0 : batch.getLines().size();
+    }
+
+    /** 改正已收录订单的收录时间或收录人，并让下载 ERP 按这个时间排序。 */
+    public void alignCollected(String conversationId, String staffId, String msgId, String content,
+                               LocalDateTime collectedAt, String collectorName) {
+        alignCollected(conversationId, staffId, msgId, content, content, collectedAt, collectorName);
+    }
+
+    private void alignCollected(String conversationId, String staffId, String msgId, String body, String original,
+                                LocalDateTime collectedAt, String collectorName) {
+        boolean timed = collectedAt != null;
+        boolean named = StringUtils.hasText(collectorName);
+        if (!timed && !named) {
+            return;
+        }
+        if (!StringUtils.hasText(msgId)) {
+            return;
+        }
+        if (timed) {
+            String bizDate = collectedAt.toLocalDate().format(DAY);
+            String period = tradeNoService == null
+                    ? OrderTradeNoService.defaultPeriod(collectedAt.toLocalTime())
+                    : tradeNoService.currentPeriod(collectedAt.toLocalTime());
+            orderStructuredStoreService.stampCollectedAt(conversationId, msgId, collectedAt, bizDate, period);
+            orderInboxService.stampContentTime(conversationId, body, collectedAt);
+            if (StringUtils.hasText(original) && !original.equals(body)) {
+                orderInboxService.stampContentTime(conversationId, original, collectedAt);
+            }
+            messageLogService.stampInbound(conversationId, original, collectedAt);
+            messageLogService.stampInbound(conversationId, body, collectedAt);
+        }
+        long atMillis = collectedAt == null
+                ? System.currentTimeMillis()
+                : collectedAt.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+        groupMessageStore.remember(conversationId, msgId, staffId,
+                named ? collectorName.trim() : "", "user", StringUtils.hasText(body) ? body : original, atMillis);
+        if (timed) {
+            groupMessageStore.stampTime(conversationId, msgId, collectedAt);
+        }
+        if (named) {
+            groupMessageStore.stampSender(conversationId, msgId, collectorName);
+        }
     }
 
     /**

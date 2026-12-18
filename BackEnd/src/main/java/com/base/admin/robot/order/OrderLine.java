@@ -304,7 +304,8 @@ public class OrderLine {
     }
 
     public void setQuantity(BigDecimal quantity) {
-        this.quantity = quantity == null ? BigDecimal.ONE : quantity;
+        this.quantity = quantity == null || quantity.compareTo(BigDecimal.ZERO) == 0
+                ? BigDecimal.ONE : quantity;
     }
 
     public BigDecimal getUnitPrice() {
