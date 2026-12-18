@@ -88,6 +88,16 @@ class OrderImportP0Test {
                 乳羔羊全羊1件
                 """;
         assertFalse(OrderAddonIntent.isAddonOrder(plain));
+        String cleaned = """
+                发货人：小巴依4000005181
+                收货人：何文13923476640
+                地址：湖南省长沙市长沙县环球世纪未来城  长沙施柏阁大观酒店（长沙国际会议中心）
+                冰碴驹俐全羊2件
+                12月18日15:00之前到货
+                款已付21:12  新办会员何文13923476640
+                """;
+        assertFalse(OrderAddonIntent.isAddonOrder(cleaned));
+        assertEquals(OrderAddonIntent.orderBodyKey(text), OrderAddonIntent.orderBodyKey(cleaned));
         OrderBatch batch = new OrderTextParser().parse(text);
         assertEquals(1, batch.getLines().size());
         assertEquals("何文", batch.getLines().get(0).getReceiverName());
@@ -99,28 +109,31 @@ class OrderImportP0Test {
         assertEquals("何文", batch.getMemberName());
         assertEquals("13923476640", batch.getMemberMobile());
 
+        LocalDateTime duringAfternoon = LocalDateTime.of(2026, 12, 18, 17, 21);
+        OrderShipPeriod.Range closedMorning = OrderAddonIntent.targetPeriod(duringAfternoon, List.of());
+        assertEquals("A", closedMorning.code());
+        assertEquals(LocalDateTime.of(2026, 12, 17, 20, 0), closedMorning.start());
+        assertEquals(LocalDateTime.of(2026, 12, 18, 14, 0), closedMorning.endExclusive());
+        OrderShipPeriod.Range morningAddon = OrderAddonIntent.window(closedMorning, List.of());
+        assertEquals(LocalDateTime.of(2026, 12, 17, 20, 0), morningAddon.start());
+        assertEquals(LocalDateTime.of(2026, 12, 18, 20, 0), morningAddon.endExclusive());
+        assertTrue(OrderAddonIntent.contains(morningAddon, duringAfternoon));
+        OrderShipPeriod.Range numbered = OrderAddonIntent.tradeRange(closedMorning, List.of());
+        assertEquals("AJD", OrderShipPeriod.addonPeriodCode(numbered));
+        assertEquals(java.time.LocalDate.of(2026, 12, 18), OrderShipPeriod.addonTradeDate(numbered));
+        assertEquals("kfb2026-12-18AJD-001", OrderTradeNoService.format(
+                "kfb", OrderShipPeriod.addonTradeDate(numbered), OrderShipPeriod.addonPeriodCode(numbered), 1));
+
         LocalDateTime duringGrace = LocalDateTime.of(2026, 12, 17, 20, 30);
         OrderShipPeriod.Range afternoon = OrderAddonIntent.targetPeriod(duringGrace, List.of());
         assertEquals("B", afternoon.code());
-        OrderShipPeriod.Range afternoonAddon = OrderAddonIntent.window(afternoon,
-                OrderAddonIntent.previousPeriodEndsAt(List.of(), afternoon.start().toLocalTime()));
-        assertEquals(LocalDateTime.of(2026, 12, 17, 15, 0), afternoonAddon.start());
-        assertEquals(LocalDateTime.of(2026, 12, 17, 21, 0), afternoonAddon.endExclusive());
-
-        OrderShipPeriod.Range morning = OrderShipPeriod.previous(
-                LocalDateTime.of(2026, 12, 17, 15, 0), List.of());
-        assertEquals("A", morning.code());
-        OrderShipPeriod.Range morningAddon = OrderAddonIntent.window(morning,
-                OrderAddonIntent.previousPeriodEndsAt(List.of(), morning.start().toLocalTime()));
-        assertEquals(LocalDateTime.of(2026, 12, 16, 21, 0), morningAddon.start());
-        assertEquals(LocalDateTime.of(2026, 12, 17, 15, 0), morningAddon.endExclusive());
+        OrderShipPeriod.Range afternoonAddon = OrderAddonIntent.window(afternoon, List.of());
+        assertEquals(LocalDateTime.of(2026, 12, 17, 14, 0), afternoonAddon.start());
+        assertEquals(LocalDateTime.of(2026, 12, 18, 14, 0), afternoonAddon.endExclusive());
 
         LocalDateTime afternoonGrace = LocalDateTime.of(2026, 12, 17, 20, 30);
-        LocalDateTime morningGrace = LocalDateTime.of(2026, 12, 17, 14, 30);
         assertTrue(OrderAddonIntent.contains(afternoonAddon, afternoonGrace));
-        assertFalse(OrderAddonIntent.contains(morningAddon, afternoonGrace));
-        assertTrue(OrderAddonIntent.contains(morningAddon, morningGrace));
-        assertFalse(OrderAddonIntent.contains(afternoonAddon, morningGrace));
+        assertFalse(OrderAddonIntent.contains(afternoonAddon, duringAfternoon));
         OrderShipPeriod.Range currentAtGrace = OrderShipPeriod.current(afternoonGrace, List.of());
         assertEquals("A", currentAtGrace.code());
         assertTrue(OrderAddonIntent.contains(currentAtGrace, afternoonGrace));
@@ -821,6 +834,15 @@ class OrderImportP0Test {
                 "kfb", OrderShipPeriod.addonTradeDate(addonOvernight), OrderShipPeriod.addonPeriodCode(addonOvernight), 1));
         assertEquals("kfb2026-12-18AJD-002", OrderTradeNoService.format(
                 "kfb", OrderShipPeriod.addonTradeDate(addonAfternoon), OrderShipPeriod.addonPeriodCode(addonAfternoon), 2));
+        java.time.LocalDateTime firstClose = java.time.LocalDateTime.of(2026, 12, 18, 16, 0);
+        java.time.LocalDateTime secondClose = java.time.LocalDateTime.of(2026, 12, 18, 18, 30);
+        assertTrue(OrderAddonIntent.inAddonSlice(java.time.LocalDateTime.of(2026, 12, 18, 15, 0), null, firstClose, true));
+        assertFalse(OrderAddonIntent.inAddonSlice(java.time.LocalDateTime.of(2026, 12, 18, 15, 0), firstClose, secondClose, false));
+        assertFalse(OrderAddonIntent.inAddonSlice(firstClose, firstClose, secondClose, false));
+        assertTrue(OrderAddonIntent.inAddonSlice(java.time.LocalDateTime.of(2026, 12, 18, 17, 0), firstClose, secondClose, false));
+        assertTrue(OrderAddonIntent.inAddonSlice(secondClose, firstClose, secondClose, false));
+        assertFalse(OrderAddonIntent.inAddonSlice(null, firstClose, secondClose, false));
+        assertTrue(OrderAddonIntent.inAddonSlice(null, null, firstClose, true));
         assertEquals("加单", OrderProductSummarySheet.periodSubLabel("AJD"));
         assertTrue(OrderAddonIntent.sqlIsAddon("IFNULL(r.content, '')").contains("NOT LIKE '%不加单%'"));
         assertEquals("kfb2026-12-11B-001",
@@ -836,6 +858,12 @@ class OrderImportP0Test {
         assertEquals("kfb2026-12-17A-001", overnight.getTradeNo());
         numbers.assign(List.of(afternoon1), List.of(), "B", java.time.LocalDate.of(2026, 12, 17));
         assertEquals("kfb2026-12-17B-001", afternoon1.getTradeNo());
+        OrderLine addonLater1 = tradeLine("丁", "13800000004");
+        OrderLine addonLater2 = tradeLine("戊", "13800000005");
+        numbers.assign(List.of(addonLater1, addonLater2), List.of(), "AJD", java.time.LocalDate.of(2026, 12, 18), 3, 1);
+        assertEquals("kfb2026-12-18AJD-003", addonLater1.getTradeNo());
+        assertEquals("kfb2026-12-18AJD-004", addonLater2.getTradeNo());
+        assertEquals(5, OrderTradeNoService.nextAfter(List.of(addonLater1, addonLater2), 3));
         assertEquals("G001", OrderGoodsCodeService.parseGoodsCode("{\"goodsCode\":\"G001\"}"));
     }
 

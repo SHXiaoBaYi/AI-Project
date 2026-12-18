@@ -91,7 +91,7 @@ public class OrderGroupMessageStore {
                 """, nick, openConversationId.trim(), msgId.trim());
     }
 
-    public record TimedContent(String content, LocalDateTime collectedAt) {
+    public record TimedContent(String msgId, String content, LocalDateTime collectedAt) {
     }
 
     /** 指定时间段内已记录的消息正文，含起点、不含终点。 */
@@ -110,7 +110,7 @@ public class OrderGroupMessageStore {
             return out;
         }
         List<Map<String, Object>> rows = jdbc.queryForList("""
-                SELECT sender_nick, sender_type, content, create_time
+                SELECT msg_id, sender_nick, sender_type, content, create_time
                   FROM robot_order_group_msg
                  WHERE open_conversation_id = ? AND is_active = 1
                    AND create_time >= ? AND create_time < ?
@@ -132,7 +132,11 @@ public class OrderGroupMessageStore {
             Object rawTime = row.get("create_time");
             LocalDateTime collectedAt = rawTime instanceof Timestamp ts ? ts.toLocalDateTime()
                     : rawTime instanceof LocalDateTime time ? time : null;
-            out.add(new TimedContent(content, collectedAt));
+            String msgId = String.valueOf(row.getOrDefault("msg_id", "")).trim();
+            if ("null".equals(msgId)) {
+                msgId = "";
+            }
+            out.add(new TimedContent(msgId, content, collectedAt));
         }
         return out;
     }

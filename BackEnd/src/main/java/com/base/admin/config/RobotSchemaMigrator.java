@@ -354,6 +354,14 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 ALTER TABLE robot_order_trade_period
                   ADD COLUMN rule_id BIGINT NOT NULL DEFAULT 0 COMMENT '所属下单群规则，0 表示尚未挂到规则' AFTER id
                 """);
+        ensureColumn("robot_order_group_state", "addon_closed_key", """
+                ALTER TABLE robot_order_group_state
+                  ADD COLUMN addon_closed_key VARCHAR(40) NOT NULL DEFAULT '' COMMENT '最近一次加单完毕的日期和代号，如 2026-12-18|AJD' AFTER last_success_msg
+                """);
+        ensureColumn("robot_order_group_state", "addon_closed_at", """
+                ALTER TABLE robot_order_group_state
+                  ADD COLUMN addon_closed_at DATETIME NULL COMMENT '最近一次加单完毕成功时间，下一次只出这之后的加单' AFTER addon_closed_key
+                """);
         ensureColumn("robot_order_inbox", "msg_id", """
                 ALTER TABLE robot_order_inbox
                   ADD COLUMN msg_id VARCHAR(128) NOT NULL DEFAULT '' COMMENT '钉钉消息 id，撤回时按它去掉收录' AFTER staff_id

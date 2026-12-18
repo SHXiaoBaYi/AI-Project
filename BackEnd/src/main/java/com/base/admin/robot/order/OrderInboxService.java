@@ -316,25 +316,82 @@ public class OrderInboxService {
         return new PeriodLoad(chron, period, "", times);
     }
 
-    /** 加单资料已经发出去之后，才把这些加单标成已消费，避免定时任务再出一次。 */
-    public void markAddonConsumed(String conversationId, OrderShipPeriod.Range period) {
+    /**
+     * 这一段上一次加单完毕成功的时刻。sliceKey 对不上（换了日期或 AJD/BJD）时当作还没出过。
+     */
+    public LocalDateTime addonClosedAt(String conversationId, String sliceKey) {
+        if (!StringUtils.hasText(conversationId) || !StringUtils.hasText(sliceKey)) {
+            return null;
+        }
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList("""
+                    SELECT addon_closed_key, addon_closed_at
+                      FROM robot_order_group_state
+                     WHERE open_conversation_id = ? AND is_active = 1
+                    """, conversationId.trim());
+            if (rows.isEmpty() || rows.get(0).get("addon_closed_at") == null) {
+                return null;
+            }
+            if (!sliceKey.equals(String.valueOf(rows.get(0).get("addon_closed_key")))) {
+                return null;
+            }
+            Object at = rows.get(0).get("addon_closed_at");
+            if (at instanceof Timestamp ts) {
+                return ts.toLocalDateTime();
+            }
+            if (at instanceof LocalDateTime time) {
+                return time;
+            }
+            return null;
+        } catch (Exception ex) {
+            log.warn("load addon close time failed: {}", ex.getMessage());
+            return null;
+        }
+    }
+
+    /** 加单文件发出去之后记下这次的时刻，下一次只出这之后的加单。 */
+    public void markAddonClosed(String conversationId, String sliceKey, LocalDateTime closedAt) {
+        if (!StringUtils.hasText(conversationId) || !StringUtils.hasText(sliceKey) || closedAt == null) {
+            return;
+        }
+        jdbc.update("""
+                INSERT INTO robot_order_group_state
+                  (open_conversation_id, last_success_msg, addon_closed_key, addon_closed_at, is_active)
+                VALUES (?, '', ?, ?, 1)
+                ON DUPLICATE KEY UPDATE
+                  addon_closed_key = VALUES(addon_closed_key),
+                  addon_closed_at = VALUES(addon_closed_at),
+                  is_active = 1
+                """, conversationId.trim(), sliceKey.trim(), Timestamp.valueOf(closedAt));
+    }
+
+    /**
+     * 加单资料已经发出去之后，才把这一刀里的加单标成已消费。
+     * afterExclusive 为空时从本段窗口起点算；untilInclusive 是这次加单完毕的时刻。
+     */
+    public void markAddonConsumed(String conversationId, OrderShipPeriod.Range period,
+                                  LocalDateTime afterExclusive, LocalDateTime untilInclusive) {
         if (!StringUtils.hasText(conversationId) || period == null) {
             return;
         }
         OrderShipPeriod.Range window = addonWindow(conversationId, period);
+        LocalDateTime from = afterExclusive == null ? window.start().minusSeconds(1) : afterExclusive;
+        LocalDateTime to = untilInclusive == null ? window.endExclusive().minusSeconds(1) : untilInclusive;
         jdbc.update("""
                 UPDATE robot_order_inbox SET consumed = 1
                  WHERE open_conversation_id = ? AND consumed = 0 AND is_active = 1
                    AND content LIKE '%加单%'
-                   AND create_time >= ? AND create_time < ?
-                """, conversationId.trim(),
-                Timestamp.valueOf(window.start()), Timestamp.valueOf(window.endExclusive()));
+                   AND create_time > ? AND create_time <= ?
+                """, conversationId.trim(), Timestamp.valueOf(from), Timestamp.valueOf(to));
+    }
+
+    /** 加单交易编号用的那一段：紧接在所核对时段后面、正在写加单的这一段。 */
+    public OrderShipPeriod.Range addonTradeRange(String conversationId, OrderShipPeriod.Range period) {
+        return OrderAddonIntent.tradeRange(period, listPeriods(conversationId));
     }
 
     private OrderShipPeriod.Range addonWindow(String conversationId, OrderShipPeriod.Range period) {
-        List<com.base.admin.domain.vo.RobotOrderTradePeriodVO> periods = listPeriods(conversationId);
-        boolean prior = OrderAddonIntent.previousPeriodEndsAt(periods, period.start().toLocalTime());
-        return OrderAddonIntent.window(period, prior);
+        return OrderAddonIntent.window(period, listPeriods(conversationId));
     }
 
     private java.util.Set<String> consumedAddonKeys(String conversationId, OrderShipPeriod.Range window) {
@@ -406,8 +463,9 @@ public class OrderInboxService {
         if (!StringUtils.hasText(conversationId) || range == null) {
             return new PeriodLoad(chron, range);
         }
-        fillCollected(conversationId, range.start(), range.endExclusive(), chron, times);
-        String fileNote = appendGroupSpaceFiles(chron, times, conversationId, range.start());
+        AddonMarks addon = addonMarks(conversationId, range.start(), range.endExclusive());
+        fillCollected(conversationId, range.start(), range.endExclusive(), chron, times, addon);
+        String fileNote = appendGroupSpaceFiles(chron, times, conversationId, range.start(), addon);
         return new PeriodLoad(chron, range, fileNote, times);
     }
 
@@ -425,8 +483,9 @@ public class OrderInboxService {
         if (!StringUtils.hasText(conversationId)) {
             return new DayLoad(chron, d, start, endExclusive);
         }
-        fillCollected(conversationId, start, endExclusive, chron, times);
-        appendGroupSpaceFiles(chron, times, conversationId, start);
+        AddonMarks addon = addonMarks(conversationId, start, endExclusive);
+        fillCollected(conversationId, start, endExclusive, chron, times, addon);
+        appendGroupSpaceFiles(chron, times, conversationId, start, addon);
         return new DayLoad(chron, d, start, endExclusive, times);
     }
 
@@ -438,12 +497,12 @@ public class OrderInboxService {
     }
 
     private void fillCollected(String conversationId, LocalDateTime start, LocalDateTime endExclusive,
-                               List<String> chron, List<LocalDateTime> times) {
+                               List<String> chron, List<LocalDateTime> times, AddonMarks addon) {
         try {
             if (groupMessageStore != null) {
                 for (OrderGroupMessageStore.TimedContent stored : groupMessageStore.listRangeTimed(
                         conversationId, start, endExclusive)) {
-                    addWindowText(chron, times, stored.content(), stored.collectedAt(), true);
+                    addWindowText(chron, times, stored.msgId(), stored.content(), stored.collectedAt(), true, addon);
                 }
             }
         } catch (Exception ex) {
@@ -453,40 +512,40 @@ public class OrderInboxService {
         Timestamp endTs = Timestamp.valueOf(endExclusive);
         try {
             for (SourcedText row : queryInbox(conversationId, startTs, endTs)) {
-                addWindowText(chron, times, row.content(), row.collectedAt(), false);
+                addWindowText(chron, times, row.msgId(), row.content(), row.collectedAt(), false, addon);
             }
         } catch (Exception ex) {
             log.warn("load period inbox failed: {}", ex.getMessage());
         }
         try {
             for (SourcedText row : queryMessageLog(conversationId, startTs, endTs)) {
-                addWindowText(chron, times, row.content(), row.collectedAt(), false);
+                addWindowText(chron, times, row.msgId(), row.content(), row.collectedAt(), false, addon);
             }
         } catch (Exception ex) {
             log.warn("load period message log failed: {}", ex.getMessage());
         }
     }
 
-    private record SourcedText(String content, LocalDateTime collectedAt) {
+    private record SourcedText(String msgId, String content, LocalDateTime collectedAt) {
     }
 
     private List<SourcedText> queryInbox(String conversationId, Timestamp start, Timestamp end) {
         return jdbc.query("""
-                SELECT content, create_time FROM robot_order_inbox
+                SELECT IFNULL(msg_id, ''), content, create_time FROM robot_order_inbox
                  WHERE open_conversation_id = ? AND is_active = 1
                    AND create_time >= ? AND create_time < ?
                  ORDER BY id ASC
-                """, (rs, i) -> new SourcedText(rs.getString(1), toTime(rs.getTimestamp(2))),
+                """, (rs, i) -> new SourcedText(rs.getString(1), rs.getString(2), toTime(rs.getTimestamp(3))),
                 conversationId, start, end);
     }
 
     private List<SourcedText> queryMessageLog(String conversationId, Timestamp start, Timestamp end) {
         return jdbc.query("""
-                SELECT content, create_time FROM robot_message_log
+                SELECT IFNULL(msg_id, ''), content, create_time FROM robot_message_log
                  WHERE open_conversation_id = ? AND direction = 'IN' AND is_active = 1
                    AND create_time >= ? AND create_time < ?
                  ORDER BY id ASC
-                """, (rs, i) -> new SourcedText(rs.getString(1), toTime(rs.getTimestamp(2))),
+                """, (rs, i) -> new SourcedText(rs.getString(1), rs.getString(2), toTime(rs.getTimestamp(3))),
                 conversationId, start, end);
     }
 
@@ -522,13 +581,16 @@ public class OrderInboxService {
      */
     public WindowLoad loadWindowTexts(String openConversationId) {
         LocalDateTime start = windowStart(openConversationId);
+        LocalDateTime end = LocalDateTime.now().plusDays(1);
+        AddonMarks addon = addonMarks(openConversationId, start, end);
         List<String> chron = new ArrayList<>();
         String pullNote = "";
         boolean pullOk = false;
         try {
             if (groupMessageStore != null) {
-                for (String stored : groupMessageStore.listWindowContents(openConversationId, start)) {
-                    addWindowText(chron, stored, true);
+                for (OrderGroupMessageStore.TimedContent stored : groupMessageStore.listRangeTimed(
+                        openConversationId, start, end)) {
+                    addWindowText(chron, null, stored.msgId(), stored.content(), stored.collectedAt(), true, addon);
                 }
             }
         } catch (Exception ex) {
@@ -540,7 +602,7 @@ public class OrderInboxService {
             pullOk = pull.ok();
             if (pull.orderTexts() != null) {
                 for (String text : pull.orderTexts()) {
-                    addWindowText(chron, text, false);
+                    addWindowText(chron, null, "", text, null, false, addon);
                 }
             }
         } catch (Exception ex) {
@@ -549,28 +611,24 @@ public class OrderInboxService {
         }
 
         Timestamp startTs = Timestamp.valueOf(start);
+        Timestamp endTs = Timestamp.valueOf(end);
         try {
-            List<String> inbox = jdbc.query("""
-                    SELECT content FROM robot_order_inbox
+            List<SourcedText> inbox = jdbc.query("""
+                    SELECT IFNULL(msg_id, ''), content, create_time FROM robot_order_inbox
                      WHERE open_conversation_id = ? AND is_active = 1 AND consumed = 0
-                       AND create_time >= ?
+                       AND create_time >= ? AND create_time < ?
                      ORDER BY id ASC
-                    """, (rs, i) -> rs.getString(1), openConversationId, startTs);
-            for (String c : inbox) {
-                addWindowText(chron, c, false);
+                    """, (rs, i) -> new SourcedText(rs.getString(1), rs.getString(2), toTime(rs.getTimestamp(3))),
+                    openConversationId, startTs, endTs);
+            for (SourcedText row : inbox) {
+                addWindowText(chron, null, row.msgId(), row.content(), row.collectedAt(), false, addon);
             }
         } catch (Exception ex) {
             log.warn("load order inbox failed: {}", ex.getMessage());
         }
         try {
-            List<String> logs = jdbc.query("""
-                    SELECT content FROM robot_message_log
-                     WHERE open_conversation_id = ? AND direction = 'IN' AND is_active = 1
-                       AND create_time >= ?
-                     ORDER BY id ASC
-                    """, (rs, i) -> rs.getString(1), openConversationId, startTs);
-            for (String c : logs) {
-                addWindowText(chron, c, false);
+            for (SourcedText row : queryMessageLog(openConversationId, startTs, endTs)) {
+                addWindowText(chron, null, row.msgId(), row.content(), row.collectedAt(), false, addon);
             }
         } catch (Exception ex) {
             log.warn("load order message log failed: {}", ex.getMessage());
@@ -584,7 +642,7 @@ public class OrderInboxService {
      */
     /** @return 读群文件失败时的说明；成功或没有群档案时为空 */
     private String appendGroupSpaceFiles(List<String> chron, List<LocalDateTime> times,
-                                         String conversationId, LocalDateTime start) {
+                                         String conversationId, LocalDateTime start, AddonMarks addon) {
         if (groupFilePullService == null || jdbc == null || !StringUtils.hasText(conversationId) || start == null) {
             return "";
         }
@@ -601,7 +659,7 @@ public class OrderInboxService {
             if (files.orderTexts() != null) {
                 for (String text : files.orderTexts()) {
                     int before = chron.size();
-                    addWindowText(chron, times, text, null, false);
+                    addWindowText(chron, times, "", text, null, false, addon);
                     if (chron.size() > before) {
                         added++;
                         rememberGroupFileOrder(conversationId, text);
@@ -645,16 +703,21 @@ public class OrderInboxService {
      *                   其他来源的相同正文视为同一条 @ 的副本，只留一次。
      */
     private void addWindowText(List<String> chron, String content, boolean keepRepeat) {
-        addWindowText(chron, null, content, null, keepRepeat);
+        addWindowText(chron, null, "", content, null, keepRepeat, AddonMarks.NONE);
     }
 
     private void addWindowText(List<String> chron, List<LocalDateTime> times, String content,
                                LocalDateTime collectedAt, boolean keepRepeat) {
+        addWindowText(chron, times, "", content, collectedAt, keepRepeat, AddonMarks.NONE);
+    }
+
+    private void addWindowText(List<String> chron, List<LocalDateTime> times, String msgId, String content,
+                               LocalDateTime collectedAt, boolean keepRepeat, AddonMarks addon) {
         if (!StringUtils.hasText(content)) {
             return;
         }
         String text = content.trim();
-        if (OrderAddonIntent.isAddonOrder(text)) {
+        if (OrderAddonIntent.isAddonOrder(text) || (addon != null && addon.excludes(msgId, text))) {
             return;
         }
         boolean keep = text.startsWith(OrderCorrectionAiAssist.MARK)
@@ -724,5 +787,75 @@ public class OrderInboxService {
                   is_active = 1
                 """, openConversationId, msg);
         markConsumed(openConversationId);
+    }
+
+    /**
+     * 这段时间里已经记成加单的消息。普通报单、审单、下载 ERP 和一天汇总都要避开它们，
+     * 包括收录时整理过、正文里已经不写「加单」的那一份。
+     */
+    private AddonMarks addonMarks(String conversationId, LocalDateTime start, LocalDateTime endExclusive) {
+        AddonMarks marks = new AddonMarks();
+        if (!StringUtils.hasText(conversationId) || start == null || endExclusive == null) {
+            return marks;
+        }
+        Timestamp from = Timestamp.valueOf(start);
+        Timestamp to = Timestamp.valueOf(endExclusive);
+        String cid = conversationId.trim();
+        readAddonMarks(marks, """
+                SELECT IFNULL(msg_id, '') AS msg_id, content FROM robot_order_group_msg
+                 WHERE open_conversation_id = ? AND is_active = 1
+                   AND create_time >= ? AND create_time < ?
+                """, cid, from, to);
+        readAddonMarks(marks, """
+                SELECT IFNULL(msg_id, '') AS msg_id, content FROM robot_order_inbox
+                 WHERE open_conversation_id = ? AND is_active = 1
+                   AND create_time >= ? AND create_time < ?
+                """, cid, from, to);
+        readAddonMarks(marks, """
+                SELECT IFNULL(msg_id, '') AS msg_id, content FROM robot_message_log
+                 WHERE open_conversation_id = ? AND direction = 'IN' AND is_active = 1
+                   AND create_time >= ? AND create_time < ?
+                """, cid, from, to);
+        return marks;
+    }
+
+    private void readAddonMarks(AddonMarks marks, String sql, String conversationId, Timestamp from, Timestamp to) {
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList(sql, conversationId, from, to);
+            for (Map<String, Object> row : rows) {
+                Object msgId = row.get("msg_id");
+                Object content = row.get("content");
+                marks.add(msgId == null ? "" : String.valueOf(msgId), content == null ? "" : String.valueOf(content));
+            }
+        } catch (Exception ex) {
+            log.warn("load addon marks failed: {}", ex.getMessage());
+        }
+    }
+
+    private static final class AddonMarks {
+        static final AddonMarks NONE = new AddonMarks();
+        private final java.util.Set<String> msgIds = new java.util.HashSet<>();
+        private final java.util.Set<String> bodyKeys = new java.util.HashSet<>();
+
+        void add(String msgId, String content) {
+            if (!OrderAddonIntent.isAddonOrder(content)) {
+                return;
+            }
+            if (StringUtils.hasText(msgId) && !"null".equals(msgId)) {
+                msgIds.add(msgId.trim());
+            }
+            String key = OrderAddonIntent.orderBodyKey(content);
+            if (StringUtils.hasText(key)) {
+                bodyKeys.add(key);
+            }
+        }
+
+        boolean excludes(String msgId, String text) {
+            if (StringUtils.hasText(msgId) && msgIds.contains(msgId.trim())) {
+                return true;
+            }
+            String key = OrderAddonIntent.orderBodyKey(text);
+            return StringUtils.hasText(key) && bodyKeys.contains(key);
+        }
     }
 }

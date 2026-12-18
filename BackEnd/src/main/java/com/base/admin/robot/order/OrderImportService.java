@@ -302,8 +302,26 @@ public class OrderImportService {
 
     GeneratedFiles generateFromWindow(List<String> texts, List<java.time.LocalDateTime> collectedAt, String periodCode,
                                       java.time.LocalDate tradeDate) throws Exception {
+        return generateFromWindow(texts, collectedAt, periodCode, tradeDate, 1, 1);
+    }
+
+    GeneratedFiles generateFromWindow(List<String> texts, List<java.time.LocalDateTime> collectedAt, String periodCode,
+                                      java.time.LocalDate tradeDate, int boutiqueStartSeq, int coldStartSeq)
+            throws Exception {
         OrderBatch merged = OrderWindowMerger.merge(texts, collectedAt, this::parseOnePreferAi);
-        return finish(merged, periodCode, tradeDate);
+        return finish(merged, periodCode, tradeDate, boutiqueStartSeq, coldStartSeq);
+    }
+
+    /** 加单时段下一次该用的序号。精品用 AJD/BJD，冷鲜用同一代号加 C。没有记录时从 1 开始。 */
+    public int peekAddonSeq(java.time.LocalDate tradeDate, String periodCode) {
+        return tradeNoService == null ? 1 : tradeNoService.peekSeq(tradeDate, periodCode);
+    }
+
+    /** 导出成功后记下下一次序号。更小的值不会把序号退回去。 */
+    public void storeAddonSeq(java.time.LocalDate tradeDate, String periodCode, int nextSeq) {
+        if (tradeNoService != null) {
+            tradeNoService.storeSeq(tradeDate, periodCode, nextSeq);
+        }
     }
 
     public GeneratedFiles generateFromShipSheet(byte[] xlsxBytes) throws Exception {
@@ -597,6 +615,11 @@ public class OrderImportService {
     }
 
     private GeneratedFiles finish(OrderBatch batch, String periodCode, java.time.LocalDate tradeDate) throws Exception {
+        return finish(batch, periodCode, tradeDate, 1, 1);
+    }
+
+    private GeneratedFiles finish(OrderBatch batch, String periodCode, java.time.LocalDate tradeDate,
+                                  int boutiqueStartSeq, int coldStartSeq) throws Exception {
         addressEngine.enrichAll(batch);
         try {
             goodsCodeService.enrich(batch);
@@ -617,7 +640,7 @@ public class OrderImportService {
             }
         }
         if (tradeNoService != null) {
-            tradeNoService.assign(boutique, cold, periodCode, tradeDate);
+            tradeNoService.assign(boutique, cold, periodCode, tradeDate, boutiqueStartSeq, coldStartSeq);
         } else {
             OrderTradeNoService.assignLocal(boutique, cold);
         }

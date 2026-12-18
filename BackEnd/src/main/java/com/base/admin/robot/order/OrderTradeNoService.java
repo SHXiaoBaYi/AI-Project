@@ -39,10 +39,71 @@ public class OrderTradeNoService {
     }
 
     public void assign(List<OrderLine> boutique, List<OrderLine> cold, String periodCode, LocalDate tradeDate) {
+        assign(boutique, cold, periodCode, tradeDate, 1, 1);
+    }
+
+    /**
+     * boutiqueStartSeq、coldStartSeq 从 1 起。普通报单仍从 1 开始。
+     * 加单完毕多次导出时传入这一段已经用过的下一个序号，精品和冷鲜各自累加。
+     */
+    public void assign(List<OrderLine> boutique, List<OrderLine> cold, String periodCode, LocalDate tradeDate,
+                       int boutiqueStartSeq, int coldStartSeq) {
         LocalDate date = tradeDate == null ? LocalDate.now() : tradeDate;
         String period = StringUtils.hasText(periodCode) ? periodCode.trim() : currentPeriod(LocalTime.now());
-        assignLines(boutique, BOUTIQUE_PREFIX, date, period, 1);
-        assignLines(cold, COLD_PREFIX, date, period, 1);
+        assignLines(boutique, BOUTIQUE_PREFIX, date, period, Math.max(1, boutiqueStartSeq));
+        assignLines(cold, COLD_PREFIX, date, period, Math.max(1, coldStartSeq));
+    }
+
+    /** 这一段加单下一次该用的序号。没有记录时从 1 开始。 */
+    public int peekSeq(LocalDate tradeDate, String periodCode) {
+        if (jdbc == null || tradeDate == null || !StringUtils.hasText(periodCode)) {
+            return 1;
+        }
+        try {
+            Integer seq = jdbc.queryForObject("""
+                    SELECT next_seq FROM robot_order_trade_seq
+                     WHERE biz_date = ? AND period_code = ?
+                    """, Integer.class, tradeDate.toString(), periodCode.trim());
+            return seq == null || seq < 1 ? 1 : seq;
+        } catch (Exception ex) {
+            log.warn("读取加单序号失败 date={} period={}: {}", tradeDate, periodCode, ex.getMessage());
+            return 1;
+        }
+    }
+
+    /** 记下这一段加单已经用到的下一个序号。更小的值不会把序号退回去。 */
+    public void storeSeq(LocalDate tradeDate, String periodCode, int nextSeq) {
+        if (jdbc == null || tradeDate == null || !StringUtils.hasText(periodCode) || nextSeq < 1) {
+            return;
+        }
+        jdbc.update("""
+                INSERT INTO robot_order_trade_seq (biz_date, period_code, next_seq)
+                VALUES (?, ?, ?)
+                ON DUPLICATE KEY UPDATE next_seq = GREATEST(next_seq, VALUES(next_seq))
+                """, tradeDate.toString(), periodCode.trim(), nextSeq);
+    }
+
+    /** 这批行里已经写出的最大序号的下一个。没有单号时保持 startSeq。 */
+    public static int nextAfter(List<OrderLine> lines, int startSeq) {
+        int start = Math.max(1, startSeq);
+        int max = start - 1;
+        if (lines != null) {
+            for (OrderLine line : lines) {
+                if (line == null || line.getTradeNo() == null) {
+                    continue;
+                }
+                int dash = line.getTradeNo().lastIndexOf('-');
+                if (dash < 0 || dash >= line.getTradeNo().length() - 1) {
+                    continue;
+                }
+                try {
+                    max = Math.max(max, Integer.parseInt(line.getTradeNo().substring(dash + 1).trim()));
+                } catch (NumberFormatException ignored) {
+                    // 不是序号尾缀的单号不参与累加
+                }
+            }
+        }
+        return max + 1;
     }
 
     public static void assignLocal(List<OrderLine> boutique, List<OrderLine> cold) {

@@ -130,7 +130,7 @@ public class OrderPeriodExportScheduler {
         }
     }
 
-    /** 时段结束后 1 小时，把这一段的加单回群推送下载ERP、报单、审单。没有加单不发消息。 */
+    /** 时段结束后 1 小时先推一次上一段加单。当前时段后写的加单，由下一次加单完毕接着出。没有加单不发消息。 */
     private void fireGroupAddon(LocalDateTime now, RobotOrderImportRuleVO rule, OrderShipPeriod.Range previous) {
         if (previous == null || now.isBefore(previous.endExclusive().plusHours(OrderAddonIntent.GRACE_HOURS))) {
             return;

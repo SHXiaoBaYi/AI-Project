@@ -10,9 +10,8 @@ import java.util.List;
 
 /**
  * 只有正文写了「加单」才算加单。没写的仍是当前时段的普通订单。
- * 加单可以写到时段结束后的 1 小时，并算进刚结束的那一段。
- * 默认下午段 20:00 结束、21:00 只出这一段加单；上午段 14:00 结束、15:00 只出这一段加单。
- * 两段加单时间窗不重叠：上一段若正好在本段起点结束，本段开头的 1 小时仍算上一段的加单。
+ * 当前时段里写下的加单，算进刚结束的上一段，不算进当前段自己的报单。
+ * 上一段的加单时间窗从它开始，一直盖到下一段结束。例如 14:00 之后到 20:00 的加单，归 20:00–14:00 那一段。
  */
 public final class OrderAddonIntent {
 
@@ -61,28 +60,90 @@ public final class OrderAddonIntent {
         return compact.contains("加单");
     }
 
+    /**
+     * 去掉单独的「加单」标记后，用来认出同一条订单。
+     * 收录时整理过的正文不再带「加单」，普通汇总仍要靠这段正文把它排除。
+     */
+    public static String orderBodyKey(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        StringBuilder body = new StringBuilder();
+        for (String line : text.split("\\R")) {
+            String compact = line.replaceAll("\\s+", "");
+            if (!StringUtils.hasText(compact) || isAddonMarkLine(compact)) {
+                continue;
+            }
+            body.append(compact);
+        }
+        String key = body.toString();
+        return key.length() >= 12 ? key : "";
+    }
+
+    private static boolean isAddonMarkLine(String compact) {
+        return "加单".equals(compact)
+                || "此单加单".equals(compact)
+                || "申请加单".equals(compact)
+                || "此单申请加单".equals(compact)
+                || (compact.startsWith("加单") && compact.length() <= 6);
+    }
+
     public static boolean contains(OrderShipPeriod.Range window, LocalDateTime at) {
         return window != null && at != null
                 && !at.isBefore(window.start()) && at.isBefore(window.endExclusive());
     }
 
     /**
-     * 加单完毕看哪一段：时段结束后的 1 小时内，收的是刚结束的那一段；过了这 1 小时看当前段。
+     * 加单完毕核对的是上一段，交易编号用紧接着的这一段的起点。
+     * 14:00 开始的这一段是 AJD，20:00 开始的这一段是 BJD，日期写起点那天。
+     * 所以今天下午写下、归昨晚 20:00 到今天 14:00 的加单，编号是 kfb 当天 AJD。
      */
-    public static OrderShipPeriod.Range targetPeriod(LocalDateTime now, List<RobotOrderTradePeriodVO> periods) {
-        LocalDateTime at = now == null ? LocalDateTime.now() : now;
-        OrderShipPeriod.Range previous = OrderShipPeriod.previous(at, periods);
-        if (previous != null && at.isBefore(previous.endExclusive().plusHours(GRACE_HOURS))) {
-            return previous;
+    public static OrderShipPeriod.Range tradeRange(OrderShipPeriod.Range supplemented,
+                                                   List<RobotOrderTradePeriodVO> periods) {
+        if (supplemented == null || supplemented.endExclusive() == null) {
+            return supplemented;
         }
-        OrderShipPeriod.Range current = OrderShipPeriod.current(at, periods);
-        return current != null ? current : previous;
+        OrderShipPeriod.Range writing = OrderShipPeriod.current(supplemented.endExclusive(), periods);
+        return writing != null ? writing : supplemented;
     }
 
-    /** 这一段要汇总的加单时间窗。 */
-    public static OrderShipPeriod.Range window(OrderShipPeriod.Range period, boolean previousEndsAtStart) {
-        LocalDateTime from = previousEndsAtStart ? period.start().plusHours(GRACE_HOURS) : period.start();
-        LocalDateTime to = period.endExclusive().plusHours(GRACE_HOURS);
+    /** 加单完毕核对刚结束的上一段。当前时段里的加单都往这一段上加。 */
+    public static OrderShipPeriod.Range targetPeriod(LocalDateTime now, List<RobotOrderTradePeriodVO> periods) {
+        LocalDateTime at = now == null ? LocalDateTime.now() : now;
+        return OrderShipPeriod.previous(at, periods);
+    }
+
+    /**
+     * 本条是否落在上次加单完毕之后、这次加单完毕之前（含这次时刻）。
+     * 没有收录时间的，只在这一段还没有加单完毕过时带上，避免下一次把同一条再出一遍。
+     */
+    public static boolean inAddonSlice(LocalDateTime collectedAt, LocalDateTime afterExclusive,
+                                       LocalDateTime untilInclusive, boolean includeUndated) {
+        if (collectedAt == null) {
+            return includeUndated;
+        }
+        if (afterExclusive != null && !collectedAt.isAfter(afterExclusive)) {
+            return false;
+        }
+        return untilInclusive == null || !collectedAt.isAfter(untilInclusive);
+    }
+
+    /**
+     * 这一段的加单时间窗：从本段开始，到下一段结束。
+     * 下一段里新写的加单也算进来，因为当前时段的加单是往上一段加的。
+     */
+    public static OrderShipPeriod.Range window(OrderShipPeriod.Range period, List<RobotOrderTradePeriodVO> periods) {
+        if (period == null || period.endExclusive() == null) {
+            return period;
+        }
+        LocalDateTime from = period.start();
+        OrderShipPeriod.Range following = OrderShipPeriod.current(period.endExclusive(), periods);
+        LocalDateTime to = following == null || following.endExclusive() == null
+                ? period.endExclusive().plusHours(GRACE_HOURS)
+                : following.endExclusive();
+        if (!to.isAfter(from)) {
+            to = period.endExclusive().plusHours(GRACE_HOURS);
+        }
         return new OrderShipPeriod.Range(from, to, period.code(), period.label());
     }
 

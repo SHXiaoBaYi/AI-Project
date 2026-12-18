@@ -253,8 +253,9 @@ public class OrderImportRobotHandler {
     }
 
     /**
-     * 下单群 @加单完毕：有加单就回下载ERP、报单、审单；没有就说明没有。
-     * 时段结束后的 1 小时内核对刚结束的那一段，过了这 1 小时核对当前段。
+     * 下单群 @加单完毕：核对刚结束的上一段。当前时段新写的加单也算进这一段。
+     * 只出上次加单完毕之后、到这次为止的加单，再回下载ERP、报单、审单。
+     * 同一段（AJD 或 BJD）的交易编号接着上次的序号往后排。没有加单就说明没有。
      */
     public RobotReply replyAddonDone(String openConversationId) {
         OrderShipPeriod.Range period = orderInboxService.addonCommandPeriod(
@@ -286,22 +287,31 @@ public class OrderImportRobotHandler {
     }
 
     /**
-     * 把这一段尚未出表的加单生成下载ERP、报单、审单。没有加单时返回「窗口内无加单」，不往群里发消息。
-     * 发出成功后才标记已消费。
+     * 只生成上次加单完毕到这次之间的加单，做成下载ERP、报单、审单。
+     * 交易编号的序号按这一段（AJD 或 BJD，精品和冷鲜分开）接着往下排。
+     * 没有加单时返回「窗口内无加单」，不往群里发消息。发出成功后才记住这次的时刻和序号。
      */
     public String exportAddon(String openConversationId, OrderShipPeriod.Range period) {
         if (!StringUtils.hasText(openConversationId) || period == null) {
             return "窗口内无加单";
         }
         try {
-            OrderInboxService.PeriodLoad loaded = orderInboxService.loadPendingAddon(openConversationId, period);
+            OrderShipPeriod.Range numbered = orderInboxService.addonTradeRange(openConversationId, period);
+            String addonCode = OrderShipPeriod.addonPeriodCode(numbered);
+            java.time.LocalDate addonDate = OrderShipPeriod.addonTradeDate(numbered);
+            String sliceKey = addonDate + "|" + addonCode;
+            LocalDateTime now = LocalDateTime.now(OrderPeriodExportScheduler.ZONE);
+            LocalDateTime closedAt = orderInboxService.addonClosedAt(openConversationId, sliceKey);
+            OrderInboxService.PeriodLoad loaded = sliceAddon(
+                    orderInboxService.loadPendingAddon(openConversationId, period),
+                    closedAt, now, closedAt == null);
             if (loaded.texts().isEmpty()) {
                 return "窗口内无加单";
             }
-            String addonCode = OrderShipPeriod.addonPeriodCode(period);
-            java.time.LocalDate addonDate = OrderShipPeriod.addonTradeDate(period);
+            int boutiqueSeq = orderImportService.peekAddonSeq(addonDate, addonCode);
+            int coldSeq = orderImportService.peekAddonSeq(addonDate, coldAddonSeqCode(addonCode));
             OrderImportService.GeneratedFiles generated = orderImportService.generateFromWindow(
-                    loaded.texts(), loaded.collectedAt(), addonCode, addonDate);
+                    loaded.texts(), loaded.collectedAt(), addonCode, addonDate, boutiqueSeq, coldSeq);
             if (generated.batch().getLines().isEmpty()) {
                 return "窗口内无加单";
             }
@@ -317,12 +327,66 @@ public class OrderImportRobotHandler {
                 return "失败：" + reportFail;
             }
             sendExportGap(openConversationId, generated.batch());
-            orderInboxService.markAddonConsumed(openConversationId, period);
+            rememberAddonSlice(openConversationId, addonDate, addonCode, sliceKey, now, closedAt, period,
+                    generated.batch().getLines(), boutiqueSeq, coldSeq);
             return "已回群推送加单的下载ERP、报单、审单";
         } catch (Exception ex) {
             log.warn("addon export failed cid={}: {}", openConversationId, ex.getMessage(), ex);
             return "失败：" + (ex.getMessage() == null ? "unknown" : ex.getMessage());
         }
+    }
+
+    /** 只留下上次加单完毕之后、到这次时刻为止的加单。 */
+    private static OrderInboxService.PeriodLoad sliceAddon(OrderInboxService.PeriodLoad loaded,
+                                                           LocalDateTime afterExclusive,
+                                                           LocalDateTime untilInclusive,
+                                                           boolean includeUndated) {
+        List<String> texts = new ArrayList<>();
+        List<LocalDateTime> times = new ArrayList<>();
+        List<String> source = loaded.texts() == null ? List.of() : loaded.texts();
+        List<LocalDateTime> collected = loaded.collectedAt() == null ? List.of() : loaded.collectedAt();
+        for (int i = 0; i < source.size(); i++) {
+            LocalDateTime at = i < collected.size() ? collected.get(i) : null;
+            if (!OrderAddonIntent.inAddonSlice(at, afterExclusive, untilInclusive, includeUndated)) {
+                continue;
+            }
+            texts.add(source.get(i));
+            times.add(at);
+        }
+        return new OrderInboxService.PeriodLoad(texts, loaded.range(), loaded.fileNote(), times);
+    }
+
+    private void rememberAddonSlice(String openConversationId, java.time.LocalDate addonDate, String addonCode,
+                                    String sliceKey, LocalDateTime now, LocalDateTime closedAt,
+                                    OrderShipPeriod.Range period, List<OrderLine> lines,
+                                    int boutiqueSeq, int coldSeq) {
+        List<OrderLine> boutique = new ArrayList<>();
+        List<OrderLine> cold = new ArrayList<>();
+        for (OrderLine line : lines) {
+            if (line != null && line.getTradeNo() != null && line.getTradeNo().startsWith(OrderTradeNoService.COLD_PREFIX)) {
+                cold.add(line);
+            } else if (line != null) {
+                boutique.add(line);
+            }
+        }
+        String coldCode = coldAddonSeqCode(addonCode);
+        int nextBoutique = OrderTradeNoService.nextAfter(boutique, boutiqueSeq);
+        int nextCold = OrderTradeNoService.nextAfter(cold, coldSeq);
+        if (nextBoutique > boutiqueSeq) {
+            orderImportService.storeAddonSeq(addonDate, addonCode, nextBoutique);
+        }
+        if (nextCold > coldSeq) {
+            orderImportService.storeAddonSeq(addonDate, coldCode, nextCold);
+        }
+        orderInboxService.markAddonClosed(openConversationId, sliceKey, now);
+        orderInboxService.markAddonConsumed(openConversationId, period, closedAt, now);
+    }
+
+    /** 冷鲜加单序号和精品分开记。AJD 的冷鲜记成 AJDC，不超过序号表 8 位。 */
+    private static String coldAddonSeqCode(String addonCode) {
+        String code = addonCode == null ? "" : addonCode.trim();
+        String cold = code + "C";
+        return cold.length() <= 8 ? cold : cold.substring(0, 8);
     }
 
     /** 发货单单聊上一段订单。定时任务已停，只留给手动补推。 */
