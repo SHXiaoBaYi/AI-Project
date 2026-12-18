@@ -77,9 +77,9 @@ public class DebaoPopClient {
     public static final int ORDER_NO_QUARTER_WINDOWS = 3;
     /** 列表接口不认订单号，按创建时间逐日读完再对单号，最多一个季度 */
     public static final int ORDER_NO_QUARTER_DAYS = ORDER_NO_QUARTER_WINDOWS * 30;
-    /** 近一个季度仍未命中时，助手和导单配置原样返回这句话 */
+    /** 状态接口能确认订单存在，但列表接口没有订单正文。这类是淘系订单，助手和导单配置原样返回这句话。 */
     public static final String ORDER_BEYOND_QUARTER =
-            "近一个季度查不到该订单信息，超过1个季度的订单暂不支持工具查询，请联系客服";
+            "淘系订单(淘宝，阿里巴巴)不支持用小工具查询";
     /** 单日翻页保护（500 × 40 = 20000），避免 total 异常时不停请求 */
     private static final int ORDER_NO_DAY_MAX_PAGES = 40;
     /** 最多查询轨迹的运单号数量 */

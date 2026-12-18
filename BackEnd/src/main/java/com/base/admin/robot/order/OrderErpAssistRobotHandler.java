@@ -917,7 +917,7 @@ public class OrderErpAssistRobotHandler {
     private record TraceLookup(OnlineKfDebaoTraceVO trace, String summary) {
     }
 
-    /** 助手和导单配置共用的订单信息正文。查不到时返回「ERP查无此订单」或「ERP查询失败」。 */
+    /** 助手和导单配置共用的订单信息正文。列表没有正文时说明淘系订单不支持小工具查询；接口失败时返回「ERP查询失败」。 */
     String orderInfoText(OnlineKfDebaoTraceVO vo, OrderLogisticsUtteranceParser.Parsed parsed) {
         String orderNo = parsed == null ? "" : parsed.orderNo();
         OnlineKfDebaoTraceVO.OrderTrace hit = pickMatchedOrder(vo, orderNo);
