@@ -223,14 +223,16 @@ public class OrderTextParser {
                 inProducts = true;
                 continue;
             }
-            if (draft != null && (inProducts || QTY.matcher(line).matches())) {
-                Matcher q = QTY.matcher(line);
+            String productLine = line.replaceAll("[，。！？、；;!?,.]+$", "").trim();
+            if (draft != null && (inProducts || QTY.matcher(productLine).matches() || OrderRetailExtras.isProductLine(line))) {
+                Matcher q = QTY.matcher(productLine);
                 if (q.matches()) {
                     String product = q.group(1).trim().replaceFirst("^(?:产品|商品|品名|商品名称)\\s*[:：]\\s*", "");
                     draft.products.add(new ProductDraft(product, new BigDecimal(q.group(2)), true));
                     inProducts = true;
-                } else if (inProducts && OrderRetailExtras.looksLikeLooseProduct(line)) {
-                    draft.products.add(new ProductDraft(line, BigDecimal.ONE, false));
+                } else if (inProducts && (OrderRetailExtras.looksLikeLooseProduct(line)
+                        || OrderRetailExtras.looksLikeProductFragment(line))) {
+                    draft.products.add(new ProductDraft(productLine, BigDecimal.ONE, false));
                 } else {
                     OrderRetailExtras.add(batch, line);
                 }

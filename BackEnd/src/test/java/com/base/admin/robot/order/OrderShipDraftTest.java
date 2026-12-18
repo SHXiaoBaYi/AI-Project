@@ -383,6 +383,66 @@ class OrderShipDraftTest {
     }
 
     @Test
+    void retailUsesCompletedProductAndAddressWithoutEchoingThem() throws Exception {
+        String text = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                紫金城9幢1单元903室
+                产品：
+                冰碴全羊1件。
+                请放门卫，不要打电话
+                门禁密码：2580
+                提货：杨继军13970080919；剩余2件
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        OrderLine line = done.draft().getBatch().getLines().get(0);
+        assertEquals("冰碴全羊", line.getProductName());
+        assertTrue(line.getFullAddress().contains("东湖区"), line.getFullAddress());
+        String copy = done.copyText();
+        assertTrue(copy.contains("东湖区"), copy);
+        assertTrue(copy.contains("冰碴全羊 1件"), copy);
+        assertFalse(copy.contains("冰碴全羊1件"), copy);
+        assertEquals(1, countOf(copy, "紫金城9幢1单元903室"), copy);
+        assertTrue(copy.contains("请放门卫，不要打电话"), copy);
+        assertTrue(copy.contains("门禁密码：2580"), copy);
+        assertTrue(copy.contains("提货：杨继军13970080919；剩余2件"), copy);
+        assertEquals(copy.indexOf("积分到"), copy.lastIndexOf("积分到"), copy);
+        assertTrue(copy.contains("营业员：小雪"), copy);
+
+        line.setOriginalProductName("冰碴全羊");
+        line.setProductName("冰碴驹俐全羊");
+        line.setRemark("请放门卫，不要打电话");
+        done.draft().getBatch().getKeptNotes().add("冰碴全羊1件。");
+        done.draft().getBatch().getKeptNotes().add("产品：冰碴全羊×1");
+        done.draft().getBatch().getKeptNotes().add("紫金城9幢1单元903室");
+        OrderRetailExtras.dropConsumed(done.draft().getBatch());
+        String replaced = OrderImportService.formatCopyText(done.draft().getBatch());
+        assertTrue(replaced.contains("冰碴驹俐全羊 1件"), replaced);
+        assertFalse(replaced.contains("冰碴全羊"), replaced);
+        assertEquals(1, countOf(replaced, "请放门卫，不要打电话"), replaced);
+        assertFalse(replaced.contains("备注：请放门卫"), replaced);
+        assertEquals(1, countOf(replaced, "紫金城9幢1单元903室"), replaced);
+        assertTrue(replaced.contains("门禁密码：2580"), replaced);
+    }
+
+    private static int countOf(String text, String token) {
+        int count = 0;
+        int from = 0;
+        while (from >= 0 && from < text.length()) {
+            int at = text.indexOf(token, from);
+            if (at < 0) {
+                break;
+            }
+            count++;
+            from = at + token.length();
+        }
+        return count;
+    }
+
+    @Test
     void hotlineSenderEntersRetailCopyWithoutAskingPhone() throws Exception {
         String text = """
                 发件人：小巴依4000005181

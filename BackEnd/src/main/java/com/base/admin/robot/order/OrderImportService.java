@@ -124,6 +124,7 @@ public class OrderImportService {
         } catch (Exception ex) {
             batch.setGoodsLookupNote("商品主数据暂不可用：" + (ex.getMessage() == null ? "" : ex.getMessage()));
         }
+        OrderRetailExtras.dropConsumed(batch);
         String orderText = formatCopyText(batch);
         List<String> issues = new ArrayList<>();
         for (OrderLine line : batch.getLines()) {
@@ -199,11 +200,11 @@ public class OrderImportService {
                 sb.append(line.getProductName().trim()).append(' ')
                         .append(qtyPlain(line.getQuantity())).append("件\n");
             }
-            if (StringUtils.hasText(line.getRemark())) {
+            if (StringUtils.hasText(line.getRemark()) && !noteAlreadyKept(batch, line.getRemark())) {
                 sb.append("备注：").append(line.getRemark().trim()).append('\n');
             }
         }
-        if (StringUtils.hasText(batch.getFooterRemark())) {
+        if (StringUtils.hasText(batch.getFooterRemark()) && !noteAlreadyKept(batch, batch.getFooterRemark())) {
             sb.append("备注：").append(batch.getFooterRemark().trim()).append('\n');
         }
         for (String note : batch.getKeptNotes()) {
@@ -227,6 +228,20 @@ public class OrderImportService {
             sb.append("营业员：").append(batch.getSalesperson()).append('\n');
         }
         return sb.toString().trim();
+    }
+
+    /** 原文里已经原样带回的句子，不再包一层「备注：」重复打出来。 */
+    private static boolean noteAlreadyKept(OrderBatch batch, String remark) {
+        if (batch == null || !StringUtils.hasText(remark)) {
+            return false;
+        }
+        String wanted = remark.trim();
+        for (String note : batch.getKeptNotes()) {
+            if (note != null && wanted.equals(note.trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String qtyPlain(BigDecimal q) {
@@ -431,6 +446,7 @@ public class OrderImportService {
                     OrderBatch rules = textParser.parse(text);
                     int ruleLines = rules.getLines() == null ? 0 : rules.getLines().size();
                     if (keepLabeledMultiOrder(textParser.senderBlockCount(text), ruleLines, parsed.getLines().size())) {
+                        OrderRetailExtras.keepFrom(rules, text);
                         return rules;
                     }
                     copyRemarks(rules, parsed);

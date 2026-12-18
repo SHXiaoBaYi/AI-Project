@@ -544,6 +544,7 @@ public class OrderShipDraftService {
         }
         addressEngine.enrichAll(batch);
         completeProductShorthand(batch);
+        OrderRetailExtras.dropConsumed(batch);
         stampSalesperson(batch);
         List<String> sheetNotes = new ArrayList<>();
         List<String> rowNotes = new ArrayList<>();
@@ -697,7 +698,6 @@ public class OrderShipDraftService {
             line.setProductName(standard);
             line.setGoodsMatchNote("简称已补齐");
         }
-        OrderRetailExtras.dropRecognizedProducts(batch);
     }
 
     private static String productHint(String corpus) {
