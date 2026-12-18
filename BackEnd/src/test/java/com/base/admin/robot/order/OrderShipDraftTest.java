@@ -342,6 +342,35 @@ class OrderShipDraftTest {
     }
 
     @Test
+    void retailReturnsOriginalLinesOutsideTheCollectedFields() throws Exception {
+        String text = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                产品：
+                冰碴全羊 1件
+                请放门卫，不要打电话
+                门禁密码：2580
+                提货：杨继军13970080919；剩余2件
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        assertEquals(1, done.draft().getBatch().getLines().size());
+        assertEquals("冰碴全羊", done.draft().getBatch().getLines().get(0).getProductName());
+        String copy = done.copyText();
+        assertTrue(copy.contains("东湖区"), copy);
+        assertTrue(copy.contains("请放门卫，不要打电话"), copy);
+        assertTrue(copy.contains("门禁密码：2580"), copy);
+        assertTrue(copy.contains("提货：杨继军13970080919；剩余2件"), copy);
+        assertFalse(OrderShipDraftService.askText(done.missing()).contains("门禁"), copy);
+        int door = copy.indexOf("请放门卫，不要打电话");
+        int code = copy.indexOf("门禁密码：2580");
+        int pickup = copy.indexOf("提货：");
+        assertTrue(door < code && code < pickup, copy);
+    }
+
+    @Test
     void hotlineSenderEntersRetailCopyWithoutAskingPhone() throws Exception {
         String text = """
                 发件人：小巴依4000005181

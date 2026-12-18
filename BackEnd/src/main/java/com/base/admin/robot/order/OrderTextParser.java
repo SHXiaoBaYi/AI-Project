@@ -229,9 +229,13 @@ public class OrderTextParser {
                     String product = q.group(1).trim().replaceFirst("^(?:产品|商品|品名|商品名称)\\s*[:：]\\s*", "");
                     draft.products.add(new ProductDraft(product, new BigDecimal(q.group(2)), true));
                     inProducts = true;
-                } else if (inProducts && !line.contains("：") && !line.contains(":")) {
+                } else if (inProducts && OrderRetailExtras.looksLikeLooseProduct(line)) {
                     draft.products.add(new ProductDraft(line, BigDecimal.ONE, false));
+                } else {
+                    OrderRetailExtras.add(batch, line);
                 }
+            } else {
+                OrderRetailExtras.add(batch, line);
             }
         }
         flush(drafts, draft);

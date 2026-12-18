@@ -2,17 +2,24 @@ package com.base.admin.robot.order;
 
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * 散客原文里可能带着提货、寄存、扣卡、对公支付、现金。
- * 这些不是商品，也不是必填项；补地址、补品名时按原句留下。没有就不收集。
+ * 散客补全地址、品名时，收集字段以外的原文要原样留下。
+ * 提货、寄存、扣卡、对公支付、现金不是商品，也不是必填。没有就不收集。
  * 积分仍走会员字段，补全后写成「积分到」。
+ * 客户另外写来的句子，例如门禁、送货交代，不进入追问，按原句回给业务。
  */
 final class OrderRetailExtras {
 
     private static final Pattern LABELED = Pattern.compile(
             "^(?:寄存|扣卡|对公支付|对公转账|对公|现金支付|现金)\\s*[:：]\\s*\\S.*$");
+    private static final Pattern PRODUCT_HEADER = Pattern.compile("^产品\\s*[:：]?\\s*$");
+    private static final Pattern PRODUCT_QTY = Pattern.compile("^.+?\\s+\\d+(?:\\.\\d+)?\\s*件\\s*$");
+    /** 业务补区县时单独回的「西湖区」，已经写进地址，不再原样重复。 */
+    private static final Pattern DISTRICT_ONLY = Pattern.compile("^[\\u4e00-\\u9fa5]{1,8}(?:区|县)$");
 
     private OrderRetailExtras() {
     }
@@ -25,15 +32,81 @@ final class OrderRetailExtras {
         return OrderTextParser.isPickupStock(text) || LABELED.matcher(text).matches();
     }
 
+    /** 产品下面、没有句读的短名称仍当商品。带逗号或交代口吻的句子不当商品。 */
+    static boolean looksLikeLooseProduct(String line) {
+        if (!StringUtils.hasText(line)) {
+            return false;
+        }
+        String text = line.trim();
+        if (text.length() > 30 || text.contains("：") || text.contains(":")) {
+            return false;
+        }
+        if (text.matches(".*[，。！？、；;!?].*")) {
+            return false;
+        }
+        return !text.startsWith("请") && !text.startsWith("别") && !text.startsWith("不要");
+    }
+
+    /** 已经收进发件人、地址、商品、款已付、积分、营业员、备注的行，不重复回显。 */
+    static boolean isStructured(String line) {
+        if (!StringUtils.hasText(line)) {
+            return false;
+        }
+        String text = line.trim();
+        return text.matches("^(?:发件人|发货人|寄件人)\\s*[:：].+")
+                || text.matches("^收(?:件|货)人\\s*\\d*\\s*[:：].+")
+                || text.matches("^地址\\s*[:：].+")
+                || PRODUCT_HEADER.matcher(text).matches()
+                || text.matches("^(?:营业员|销售员)\\s*[:：]?.+")
+                || text.matches("^销售\\s*[:：].+")
+                || text.matches("^备注\\s*[:：].+")
+                || text.matches("^款已付\\s*[:：]?.+")
+                || text.matches("^积分到\\s*[:：]?.+")
+                || text.matches("^积分\\s*[:：].+")
+                || text.matches("^新办会员\\s*[:：]?.+")
+                || text.matches("^(?:扣款(?:会员号|会员)?|款扣肉票)\\s*[:：]?\\s*\\d{4,}.*")
+                || PRODUCT_QTY.matcher(text).matches()
+                || DISTRICT_ONLY.matcher(text).matches();
+    }
+
     static void keepFrom(OrderBatch batch, String raw) {
         if (batch == null || !StringUtils.hasText(raw)) {
             return;
         }
+        List<String> found = new ArrayList<>();
+        boolean inProducts = false;
         for (String rawLine : raw.replace("\r\n", "\n").replace('\r', '\n').split("\n")) {
             String line = rawLine == null ? "" : rawLine.trim();
-            if (isExtra(line)) {
-                add(batch, line);
+            if (!StringUtils.hasText(line)) {
+                continue;
             }
+            if (PRODUCT_HEADER.matcher(line).matches()) {
+                inProducts = true;
+                continue;
+            }
+            if (isExtra(line)) {
+                push(found, line);
+                inProducts = false;
+                continue;
+            }
+            if (isStructured(line)) {
+                if (!PRODUCT_QTY.matcher(line).matches()) {
+                    inProducts = false;
+                }
+                continue;
+            }
+            if (inProducts && looksLikeLooseProduct(line)) {
+                continue;
+            }
+            push(found, line);
+        }
+        batch.getKeptNotes().clear();
+        batch.getKeptNotes().addAll(found);
+    }
+
+    private static void push(List<String> found, String line) {
+        if (!found.contains(line)) {
+            found.add(line);
         }
     }
 
