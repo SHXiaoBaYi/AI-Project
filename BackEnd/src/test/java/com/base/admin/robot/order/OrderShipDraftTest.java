@@ -428,6 +428,42 @@ class OrderShipDraftTest {
         assertTrue(replaced.contains("门禁密码：2580"), replaced);
     }
 
+    @Test
+    void recognizedMemberLineIsNotEchoed() throws Exception {
+        String text = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                产品：
+                冰碴全羊 1件
+                会员积分：徐中华13382276068
+                请放门卫，不要打电话
+                门禁密码：2580
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
+        assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
+        assertEquals("徐中华", done.draft().getBatch().getMemberName());
+        assertEquals("13382276068", done.draft().getBatch().getMemberMobile());
+        String copy = done.copyText();
+        assertTrue(copy.contains("积分到：徐中华13382276068"), copy);
+        assertEquals(1, countOf(copy, "徐中华"), copy);
+        assertEquals(1, countOf(copy, "13382276068"), copy);
+        assertFalse(copy.contains("会员积分"), copy);
+        assertTrue(copy.contains("请放门卫，不要打电话"), copy);
+        assertTrue(copy.contains("门禁密码：2580"), copy);
+
+        done.draft().getBatch().getKeptNotes().add("客户编号：徐中华13382276068");
+        done.draft().getBatch().getKeptNotes().add("门禁密码：2580");
+        OrderRetailExtras.dropConsumed(done.draft().getBatch());
+        String after = OrderImportService.formatCopyText(done.draft().getBatch());
+        assertFalse(after.contains("客户编号"), after);
+        assertFalse(after.contains("会员积分"), after);
+        assertEquals(1, countOf(after, "徐中华"), after);
+        assertTrue(after.contains("门禁密码：2580"), after);
+        assertTrue(after.contains("请放门卫，不要打电话"), after);
+    }
+
     private static int countOf(String text, String token) {
         int count = 0;
         int from = 0;

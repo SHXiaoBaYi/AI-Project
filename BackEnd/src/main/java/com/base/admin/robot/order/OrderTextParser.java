@@ -134,12 +134,14 @@ public class OrderTextParser {
             Matcher memberShort = MEMBER_SHORT.matcher(line);
             boolean shortHit = !memberHit && memberShort.matches();
             Matcher newMember = NEW_MEMBER.matcher(line);
-            if (memberHit || shortHit || newMember.matches()) {
+            String labeledMember = OrderRetailExtras.memberValue(line);
+            if (memberHit || shortHit || newMember.matches() || labeledMember != null) {
                 flush(drafts, draft);
                 draft = null;
                 inProducts = false;
                 String memberText = memberHit ? member.group(1).trim()
-                        : shortHit ? memberShort.group(1).trim() : newMember.group(1).trim();
+                        : shortHit ? memberShort.group(1).trim()
+                        : newMember.matches() ? newMember.group(1).trim() : labeledMember;
                 applyMember(batch, memberText);
                 continue;
             }

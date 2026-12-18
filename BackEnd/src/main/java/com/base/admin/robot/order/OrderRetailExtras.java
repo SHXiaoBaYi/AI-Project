@@ -4,13 +4,14 @@ import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 散客补全地址、品名时，收集字段以外的原文要原样留下。
- * 提货、寄存、扣卡、对公支付、现金不是商品，也不是必填。没有就不收集。
- * 积分仍走会员字段，补全后写成「积分到」。
- * 客户另外写来的句子，例如门禁、送货交代，不进入追问，按原句回给业务。
+ * 散客回给业务的原文只有一条规则：已经被收进字段的，不原样返回；没被收进字段的，原样返回。
+ * 字段是发件人、收件人、地址、商品、会员（积分到）、营业员、款已付。
+ * 提货、寄存、扣卡、对公支付、现金不是这些字段，也不是必填。没有就不收集，有就原样留下。
+ * 门禁、送货交代这类没收进字段的句子，不进入追问，按原句回给业务。
  */
 final class OrderRetailExtras {
 
@@ -27,6 +28,10 @@ final class OrderRetailExtras {
                     + "\\s*[，。！？、；;!?,.]*$");
     /** 业务补区县时单独回的「西湖区」，已经写进地址，不再原样重复。 */
     private static final Pattern DISTRICT_ONLY = Pattern.compile("^[\\u4e00-\\u9fa5]{1,8}(?:区|县)$");
+    /** 冒号前是标签，后面是已经收进某个字段的值。标签用哪个词不重要。 */
+    private static final Pattern LABELED_VALUE = Pattern.compile("^([^:：]{1,16})\\s*[:：]\\s*(\\S.*?)$");
+    /** 「会员 王五 13700000000」这种空格分开的标签。 */
+    private static final Pattern SPACED_LABEL = Pattern.compile("^([\\u4e00-\\u9fa5A-Za-z]{1,8})\\s+(\\S.*)$");
 
     private OrderRetailExtras() {
     }
@@ -88,8 +93,40 @@ final class OrderRetailExtras {
                 || text.matches("^积分\\s*[:：].+")
                 || text.matches("^新办会员\\s*[:：]?.+")
                 || text.matches("^(?:扣款(?:会员号|会员)?|款扣肉票)\\s*[:：]?\\s*\\d{4,}.*")
+                || memberValue(text) != null
                 || isProductLine(text)
                 || DISTRICT_ONLY.matcher(text).matches();
+    }
+
+    /**
+     * 整行就是会员字段。标签里带积分、会员、扣款、款扣肉票，值是姓名、手机号或会员号。
+     * 「会员积分：徐中华13382276068」和「积分到」是同一件事。带句读的交代不是会员。
+     */
+    static String memberValue(String line) {
+        if (!StringUtils.hasText(line) || isExtra(line) || isProductLine(line) || isSentence(line)) {
+            return null;
+        }
+        String label;
+        String value;
+        Matcher labeled = LABELED_VALUE.matcher(line.trim());
+        Matcher spaced = SPACED_LABEL.matcher(line.trim());
+        if (labeled.matches()) {
+            label = labeled.group(1).trim();
+            value = labeled.group(2).trim();
+        } else if (spaced.matches()) {
+            label = spaced.group(1).trim();
+            value = spaced.group(2).trim();
+        } else {
+            return null;
+        }
+        if (!label.matches(".*(?:积分|会员|扣款|款扣肉票).*")) {
+            return null;
+        }
+        value = value.replaceAll("[，。！？、；;!?,.]+$", "").trim();
+        if (!StringUtils.hasText(value) || isSentence(value) || startsWithRequest(value)) {
+            return null;
+        }
+        return personOrNumber(value) ? value : null;
     }
 
     static void keepFrom(OrderBatch batch, String raw) {
@@ -129,12 +166,29 @@ final class OrderRetailExtras {
     }
 
     /**
-     * 商品、地址补全结束后再收一次。
-     * 已经收进商品或写进补全地址的原文不再回显；门禁、送货交代这类句子留下。
+     * 商品、地址和其余字段都齐了再收一次。
+     * 已经收进字段的原文不再回显；没被这些字段收走的句子留下。
      */
     static void dropConsumed(OrderBatch batch) {
         dropRecognizedProducts(batch);
         dropConsumedAddresses(batch);
+        dropRecognizedFields(batch);
+    }
+
+    /** 值已经写进发件人、收件人、会员、营业员、款已付的原文，不再原样回显。 */
+    private static void dropRecognizedFields(OrderBatch batch) {
+        if (batch == null || batch.getKeptNotes().isEmpty()) {
+            return;
+        }
+        List<String> kept = new ArrayList<>();
+        for (String note : batch.getKeptNotes()) {
+            if (echoesRecognizedField(batch, note)) {
+                continue;
+            }
+            kept.add(note);
+        }
+        batch.getKeptNotes().clear();
+        batch.getKeptNotes().addAll(kept);
     }
 
     /** 已经识别成商品的原文，包括后来被换成标准名的那一行，不再当其他内容回显。 */
@@ -203,6 +257,106 @@ final class OrderRetailExtras {
             return "";
         }
         return text.trim().replaceAll("[\\s\\-—–－]+", "");
+    }
+
+    /** 去掉标签后的值和已收集字段相同，这一行就是被识别过的原文。 */
+    private static boolean echoesRecognizedField(OrderBatch batch, String note) {
+        if (!StringUtils.hasText(note) || batch == null || isExtra(note) || isProductLine(note) || isSentence(note)) {
+            return false;
+        }
+        String text = note.trim();
+        if (matchesCollected(batch, text)) {
+            return true;
+        }
+        String value = unlabeled(text);
+        return StringUtils.hasText(value) && !value.equals(text) && matchesCollected(batch, value);
+    }
+
+    private static String unlabeled(String text) {
+        Matcher labeled = LABELED_VALUE.matcher(text);
+        if (labeled.matches()) {
+            return labeled.group(2).trim().replaceAll("[，。！？、；;!?,.]+$", "").trim();
+        }
+        Matcher spaced = SPACED_LABEL.matcher(text);
+        if (spaced.matches() && spaced.group(1).matches(".*(?:积分|会员|营业|销售|发件|收件|寄件|发货|款).*")) {
+            return spaced.group(2).trim().replaceAll("[，。！？、；;!?,.]+$", "").trim();
+        }
+        return "";
+    }
+
+    private static boolean matchesCollected(OrderBatch batch, String value) {
+        if (samePerson(value, batch.getMemberName(), batch.getMemberMobile())) {
+            return true;
+        }
+        if (sameText(value, batch.getSalesperson()) || sameText(value, batch.getPayTime())) {
+            return true;
+        }
+        if (batch.getLines() == null) {
+            return false;
+        }
+        for (OrderLine line : batch.getLines()) {
+            if (line == null) {
+                continue;
+            }
+            if (samePerson(value, line.getSenderName(), line.getSenderMobile())
+                    || samePerson(value, line.getReceiverName(), line.getReceiverMobile())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean samePerson(String value, String name, String mobile) {
+        if (!StringUtils.hasText(value) || (!StringUtils.hasText(name) && !StringUtils.hasText(mobile))) {
+            return false;
+        }
+        String[] got = OrderAddressEngine.splitNameMobile(value);
+        String gotName = compact(got[0]);
+        String gotMobile = compact(got[1]);
+        String wantName = compact(name);
+        String wantMobile = compact(mobile);
+        if (StringUtils.hasText(wantMobile) && wantName.contains(wantMobile)) {
+            wantName = wantName.replace(wantMobile, "");
+        }
+        if (StringUtils.hasText(wantMobile) && wantMobile.equals(gotMobile)) {
+            if (StringUtils.hasText(wantName) && StringUtils.hasText(gotName)) {
+                return gotName.equals(wantName);
+            }
+            return !StringUtils.hasText(gotName);
+        }
+        return StringUtils.hasText(wantName) && !StringUtils.hasText(wantMobile)
+                && gotName.equals(wantName) && !StringUtils.hasText(gotMobile);
+    }
+
+    private static boolean sameText(String value, String field) {
+        String wanted = compact(field);
+        return wanted.length() >= 1 && compact(value).equals(wanted);
+    }
+
+    private static boolean personOrNumber(String value) {
+        String[] got = OrderAddressEngine.splitNameMobile(value);
+        if (StringUtils.hasText(got[1])) {
+            String name = compact(got[0]);
+            return name.isEmpty() || name.matches("[\\u4e00-\\u9fa5·]{1,8}");
+        }
+        return compact(value).matches("\\d{4,}");
+    }
+
+    /** 句中的逗号、句号才算交代。行末多打的一个句号仍可以是字段。 */
+    private static boolean isSentence(String text) {
+        String body = text.replaceAll("[，。！？、；;!?,.]+$", "");
+        return body.matches(".*[，。！？、；;!?].*");
+    }
+
+    private static boolean startsWithRequest(String text) {
+        return text.startsWith("请") || text.startsWith("别") || text.startsWith("不要");
+    }
+
+    private static String compact(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        return text.trim().replaceAll("[\\s:：]+", "");
     }
 
     private static boolean echoesProduct(OrderBatch batch, String note) {
