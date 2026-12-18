@@ -17,7 +17,9 @@ final class OrderRetailExtras {
     private static final Pattern LABELED = Pattern.compile(
             "^(?:寄存|扣卡|对公支付|对公转账|对公|现金支付|现金)\\s*[:：]\\s*\\S.*$");
     private static final Pattern PRODUCT_HEADER = Pattern.compile("^产品\\s*[:：]?\\s*$");
-    private static final Pattern PRODUCT_QTY = Pattern.compile("^.+?\\s+\\d+(?:\\.\\d+)?\\s*件\\s*$");
+    /** 与订单解析一致：「冰碴全羊1件」「冰碴全羊 1件」「产品：冰碴全羊1件」都是商品行。 */
+    private static final Pattern PRODUCT_QTY = Pattern.compile(
+            "^(?:(?:产品|商品|品名|商品名称)\\s*[:：]\\s*)?.+?\\s*\\d+(?:\\.\\d+)?\\s*件\\s*$");
     /** 业务补区县时单独回的「西湖区」，已经写进地址，不再原样重复。 */
     private static final Pattern DISTRICT_ONLY = Pattern.compile("^[\\u4e00-\\u9fa5]{1,8}(?:区|县)$");
 
@@ -102,6 +104,51 @@ final class OrderRetailExtras {
         }
         batch.getKeptNotes().clear();
         batch.getKeptNotes().addAll(found);
+        dropRecognizedProducts(batch);
+    }
+
+    /** 已经识别成商品的原文，包括后来被换成标准名的那一行，不再当其他内容回显。 */
+    static void dropRecognizedProducts(OrderBatch batch) {
+        if (batch == null || batch.getLines() == null || batch.getKeptNotes().isEmpty()) {
+            return;
+        }
+        List<String> kept = new ArrayList<>();
+        for (String note : batch.getKeptNotes()) {
+            if (!echoesProduct(batch, note)) {
+                kept.add(note);
+            }
+        }
+        batch.getKeptNotes().clear();
+        batch.getKeptNotes().addAll(kept);
+    }
+
+    private static boolean echoesProduct(OrderBatch batch, String note) {
+        String body = note.trim().replaceFirst("^(?:产品|商品|品名|商品名称)\\s*[:：]\\s*", "");
+        String compact = body.replaceAll("\\s+", "");
+        if (!StringUtils.hasText(compact)) {
+            return false;
+        }
+        for (OrderLine line : batch.getLines()) {
+            if (line == null) {
+                continue;
+            }
+            if (sameProductText(compact, line.getOriginalProductName())
+                    || sameProductText(compact, line.getProductName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean sameProductText(String compactNote, String productName) {
+        if (!StringUtils.hasText(productName)) {
+            return false;
+        }
+        String name = productName.trim().replaceAll("\\s+", "");
+        if (!StringUtils.hasText(name)) {
+            return false;
+        }
+        return compactNote.equals(name) || compactNote.matches(Pattern.quote(name) + "\\d+(?:\\.\\d+)?件");
     }
 
     private static void push(List<String> found, String line) {

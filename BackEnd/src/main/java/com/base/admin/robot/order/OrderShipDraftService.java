@@ -697,6 +697,7 @@ public class OrderShipDraftService {
             line.setProductName(standard);
             line.setGoodsMatchNote("简称已补齐");
         }
+        OrderRetailExtras.dropRecognizedProducts(batch);
     }
 
     private static String productHint(String corpus) {

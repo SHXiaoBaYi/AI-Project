@@ -348,7 +348,7 @@ class OrderShipDraftTest {
                 收件人：里斯17770089897
                 地址：江西省-南昌市-紫金城9幢1单元903室
                 产品：
-                冰碴全羊 1件
+                冰碴全羊1件
                 请放门卫，不要打电话
                 门禁密码：2580
                 提货：杨继军13970080919；剩余2件
@@ -360,6 +360,8 @@ class OrderShipDraftTest {
         assertEquals("冰碴全羊", done.draft().getBatch().getLines().get(0).getProductName());
         String copy = done.copyText();
         assertTrue(copy.contains("东湖区"), copy);
+        assertTrue(copy.contains("冰碴全羊 1件"), copy);
+        assertFalse(copy.contains("冰碴全羊1件"), copy);
         assertTrue(copy.contains("请放门卫，不要打电话"), copy);
         assertTrue(copy.contains("门禁密码：2580"), copy);
         assertTrue(copy.contains("提货：杨继军13970080919；剩余2件"), copy);
@@ -368,6 +370,16 @@ class OrderShipDraftTest {
         int code = copy.indexOf("门禁密码：2580");
         int pickup = copy.indexOf("提货：");
         assertTrue(door < code && code < pickup, copy);
+
+        OrderLine replaced = done.draft().getBatch().getLines().get(0);
+        replaced.setOriginalProductName("冰碴全羊");
+        replaced.setProductName("冰碴驹俐全羊");
+        done.draft().getBatch().getKeptNotes().add("冰碴全羊1件");
+        OrderRetailExtras.dropRecognizedProducts(done.draft().getBatch());
+        String afterReplace = OrderImportService.formatCopyText(done.draft().getBatch());
+        assertTrue(afterReplace.contains("冰碴驹俐全羊 1件"), afterReplace);
+        assertFalse(afterReplace.contains("冰碴全羊"), afterReplace);
+        assertTrue(afterReplace.contains("请放门卫，不要打电话"), afterReplace);
     }
 
     @Test
