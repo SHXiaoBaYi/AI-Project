@@ -52,6 +52,36 @@ public final class OrderShipPeriod {
         return range.endExclusive().minusSeconds(1).toLocalDate();
     }
 
+    /**
+     * 加单交易号和加单报单节点用这一段开始那天。
+     * 14:00–20:00、20:00–次日 14:00 都写开始那天，不写次日。
+     */
+    public static LocalDate addonTradeDate(Range range) {
+        if (range == null || range.start() == null) {
+            return LocalDate.now();
+        }
+        return range.start().toLocalDate();
+    }
+
+    /**
+     * 加单代号。14:00–20:00 是 AJD，20:00–次日 14:00 是 BJD。
+     * 按业务日里的先后排：下午先出的一段是 A，跨夜后出的一段是 B。
+     */
+    public static String addonPeriodCode(Range range) {
+        if (range == null || range.start() == null) {
+            return "JD";
+        }
+        LocalTime start = range.start().toLocalTime();
+        if (LocalTime.of(14, 0).equals(start)) {
+            return "AJD";
+        }
+        if (LocalTime.of(20, 0).equals(start)) {
+            return "BJD";
+        }
+        String code = range.code() == null ? "" : range.code().trim();
+        return code + "JD";
+    }
+
     /** 业务日 D 的窗口：[D 14:00, D+1 14:00)。 */
     public static Range businessDayRange(LocalDate businessDay) {
         LocalDate d = businessDay == null ? businessDayOf(LocalDateTime.now()) : businessDay;

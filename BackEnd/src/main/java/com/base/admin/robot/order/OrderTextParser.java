@@ -32,9 +32,9 @@ public class OrderTextParser {
     /** 「积分：韩新刚15578870101」和「积分到」是同一件事。 */
     private static final Pattern MEMBER_SHORT = Pattern.compile(
             "^积分\\s*[:：]\\s*(.+)");
-    /** 「新办会员：韦女士15309911525」和「新办会员何文13923476640」都是会员。 */
+    /** 「新办会员：韦女士15309911525」和「新办会员何文13923476640」都是会员。「新办会员/积分」不是这个标签。 */
     private static final Pattern NEW_MEMBER = Pattern.compile(
-            "^新办会员\\s*[:：]?\\s*(.+)$");
+            "^新办会员(?:\\s*[:：]\\s*|\\s+)(.+)$");
     /** 「扣款25001368」「款扣肉票22175447」都是会员号，不是商品，也不是付款说明。 */
     private static final Pattern MEMBER_NO = Pattern.compile(
             "^(?:扣款(?:会员号|会员)?|款扣肉票)\\s*[:：]?\\s*(\\d{4,})\\s*[；;。.]?\\s*(.*)$");

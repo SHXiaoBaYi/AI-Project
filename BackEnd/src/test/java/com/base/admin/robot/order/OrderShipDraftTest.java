@@ -542,6 +542,24 @@ class OrderShipDraftTest {
         String pointsCopy = pointsDone.copyText();
         assertTrue(pointsCopy.contains("积分：韩新刚15578870101"), pointsCopy);
         assertFalse(pointsCopy.contains("积分到"), pointsCopy);
+
+        String slash = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省-南昌市-紫金城9幢1单元903室
+                产品：
+                冰碴全羊 1件
+                新办会员/积分：徐中华13382276068
+                营业员：小雪
+                """;
+        OrderShipDraftService.Result slashDone = service.accept(new OrderShipDraftService.Draft(), slash, null, false);
+        assertTrue(slashDone.ready(), OrderShipDraftService.askText(slashDone.missing()));
+        assertEquals("徐中华", slashDone.draft().getBatch().getMemberName());
+        assertEquals("13382276068", slashDone.draft().getBatch().getMemberMobile());
+        String slashCopy = slashDone.copyText();
+        assertTrue(slashCopy.contains("新办会员/积分：徐中华13382276068"), slashCopy);
+        assertEquals(1, countOf(slashCopy, "新办会员/积分：徐中华13382276068"), slashCopy);
+        assertFalse(slashCopy.contains("积分到"), slashCopy);
     }
 
     private static int countOf(String text, String token) {

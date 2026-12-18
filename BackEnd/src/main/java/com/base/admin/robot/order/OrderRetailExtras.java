@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 /**
  * 散客回给业务的原文只有一条规则：已经被收进字段的，不原样返回；没被收进字段的，原样返回。
  * 字段是发件人、收件人、地址、商品、会员、营业员。
- * 款已付按原文那一行返回。会员从「积分」或「新办会员」认出时，这两个标签保持原文，不改成「积分到」。
+ * 款已付按原文那一行返回。会员从「积分」「新办会员」或「新办会员/积分」认出时，标签保持原文，不改成「积分到」。
  * 提货、寄存、扣卡、对公支付、现金不是这些字段，也不是必填。没有就不收集，有就原样留下。
  * 门禁、送货交代这类没收进字段的句子，不进入追问，按原句回给业务。
  */
@@ -96,7 +96,7 @@ final class OrderRetailExtras {
                 || DISTRICT_ONLY.matcher(text).matches();
     }
 
-    /** 款已付原样返回。标签正好是「积分」或「新办会员」时也原样返回，不改成积分到。 */
+    /** 款已付原样返回。标签是「积分」「新办会员」或「新办会员/积分」时也原样返回，不改成积分到。 */
     static boolean preservesOriginalLine(String line) {
         if (!StringUtils.hasText(line)) {
             return false;
@@ -105,8 +105,28 @@ final class OrderRetailExtras {
         if (text.matches("^款已付\\s*[:：]?.*")) {
             return true;
         }
-        String label = fieldLabel(text);
-        return "积分".equals(label) || "新办会员".equals(label);
+        return keepsMemberLabel(fieldLabel(text));
+    }
+
+    /** 「积分」「新办会员」，以及用 /、／、、 拼起来的「新办会员/积分」。会员积分、积分到不在这里。 */
+    static boolean keepsMemberLabel(String label) {
+        if (!StringUtils.hasText(label)) {
+            return false;
+        }
+        String text = label.trim().replace(" ", "").replace("　", "");
+        if ("积分".equals(text) || "新办会员".equals(text)) {
+            return true;
+        }
+        String[] parts = text.split("[/／、]");
+        if (parts.length < 2) {
+            return false;
+        }
+        for (String part : parts) {
+            if (!"积分".equals(part) && !"新办会员".equals(part)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static boolean keptOriginalPay(OrderBatch batch) {
@@ -116,8 +136,7 @@ final class OrderRetailExtras {
     /** 原文里已经有「积分」或「新办会员」这一行时，不再另写一行积分到。 */
     static boolean keptOriginalMemberLabel(OrderBatch batch) {
         return keptMatches(batch, note -> {
-            String label = fieldLabel(note);
-            return "积分".equals(label) || "新办会员".equals(label) || note.contains("新办会员");
+            return keepsMemberLabel(fieldLabel(note)) || note.contains("新办会员");
         });
     }
 

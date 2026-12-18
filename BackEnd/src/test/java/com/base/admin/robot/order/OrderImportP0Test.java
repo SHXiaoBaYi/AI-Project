@@ -803,6 +803,26 @@ class OrderImportP0Test {
         assertEquals(java.time.LocalDate.of(2026, 12, 11), OrderShipPeriod.tradeDate(curAtSplit));
         assertEquals(java.time.LocalDate.of(2026, 12, 11), OrderShipPeriod.tradeDate(curMorning));
         assertEquals(java.time.LocalDate.of(2026, 12, 11), OrderShipPeriod.tradeDate(atSplit));
+        var addonAfternoon = new OrderShipPeriod.Range(
+                java.time.LocalDateTime.of(2026, 12, 18, 14, 0),
+                java.time.LocalDateTime.of(2026, 12, 18, 20, 0),
+                "B", "B");
+        var addonOvernight = new OrderShipPeriod.Range(
+                java.time.LocalDateTime.of(2026, 12, 18, 20, 0),
+                java.time.LocalDateTime.of(2026, 12, 19, 14, 0),
+                "A", "A");
+        assertEquals("AJD", OrderShipPeriod.addonPeriodCode(addonAfternoon));
+        assertEquals("BJD", OrderShipPeriod.addonPeriodCode(addonOvernight));
+        assertEquals(java.time.LocalDate.of(2026, 12, 18), OrderShipPeriod.addonTradeDate(addonAfternoon));
+        assertEquals(java.time.LocalDate.of(2026, 12, 18), OrderShipPeriod.addonTradeDate(addonOvernight));
+        assertEquals("kfb2026-12-18AJD-001", OrderTradeNoService.format(
+                "kfb", OrderShipPeriod.addonTradeDate(addonAfternoon), OrderShipPeriod.addonPeriodCode(addonAfternoon), 1));
+        assertEquals("kfb2026-12-18BJD-001", OrderTradeNoService.format(
+                "kfb", OrderShipPeriod.addonTradeDate(addonOvernight), OrderShipPeriod.addonPeriodCode(addonOvernight), 1));
+        assertEquals("kfb2026-12-18AJD-002", OrderTradeNoService.format(
+                "kfb", OrderShipPeriod.addonTradeDate(addonAfternoon), OrderShipPeriod.addonPeriodCode(addonAfternoon), 2));
+        assertEquals("加单", OrderProductSummarySheet.periodSubLabel("AJD"));
+        assertTrue(OrderAddonIntent.sqlIsAddon("IFNULL(r.content, '')").contains("NOT LIKE '%不加单%'"));
         assertEquals("kfb2026-12-11B-001",
                 OrderTradeNoService.format("kfb", java.time.LocalDate.of(2026, 12, 11), "B", 1));
         OrderLine afternoon1 = tradeLine("甲", "13800000001");

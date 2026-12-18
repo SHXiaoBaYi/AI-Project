@@ -66,6 +66,9 @@ public class RobotOrderCollectedVO {
     @Schema(description = "员工")
     private String staffId;
 
+    @Schema(description = "是否加单。正文写了加单且不是不加单、加单完毕")
+    private Boolean addon;
+
     @Schema(description = "原文摘要")
     private String content;
 

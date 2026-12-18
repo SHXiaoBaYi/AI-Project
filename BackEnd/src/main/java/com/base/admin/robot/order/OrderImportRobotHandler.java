@@ -298,13 +298,15 @@ public class OrderImportRobotHandler {
             if (loaded.texts().isEmpty()) {
                 return "窗口内无加单";
             }
+            String addonCode = OrderShipPeriod.addonPeriodCode(period);
+            java.time.LocalDate addonDate = OrderShipPeriod.addonTradeDate(period);
             OrderImportService.GeneratedFiles generated = orderImportService.generateFromWindow(
-                    loaded.texts(), loaded.collectedAt(), period.code(), OrderShipPeriod.tradeDate(period));
+                    loaded.texts(), loaded.collectedAt(), addonCode, addonDate);
             if (generated.batch().getLines().isEmpty()) {
                 return "窗口内无加单";
             }
-            String bizDate = OrderShipPeriod.tradeDate(period).format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
-            String reportFail = deliverPeriodReports(generated, openConversationId, bizDate, period.code());
+            String bizDate = addonDate.format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
+            String reportFail = deliverPeriodReports(generated, openConversationId, bizDate, addonCode);
             if (generated.hasBoutique() || generated.hasCold()) {
                 Delivery delivery = deliverFiles(generated, "2", openConversationId, "", true);
                 if (!delivery.ok()) {

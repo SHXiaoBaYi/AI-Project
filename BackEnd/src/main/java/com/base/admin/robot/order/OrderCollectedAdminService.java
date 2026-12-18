@@ -37,11 +37,11 @@ public class OrderCollectedAdminService {
     private final OrderCollectGate collectGate;
 
     public PageResult<RobotOrderCollectedVO> page(String agentCode, String keyword, String openConversationId,
-                                                  int pageNum, int pageSize) {
+                                                  String addon, int pageNum, int pageSize) {
         int size = Math.min(Math.max(pageSize, 1), 100);
         int offset = Math.max(0, (Math.max(pageNum, 1) - 1) * size);
         List<Object> args = new ArrayList<>();
-        String where = baseWhere(agentCode, keyword, openConversationId, args);
+        String where = baseWhere(agentCode, keyword, openConversationId, addon, args);
         Integer total = jdbc.queryForObject("SELECT COUNT(1) " + fromSql() + where, Integer.class, args.toArray());
         args.add(size);
         args.add(offset);
@@ -357,6 +357,8 @@ public class OrderCollectedAdminService {
                        l.biz_date AS bizDate,
                        l.period_code AS periodCode,
                        l.staff_id AS staffId,
+                       CASE WHEN """ + OrderAddonIntent.sqlIsAddon("IFNULL(r.content, '')") + """
+                         THEN 1 ELSE 0 END AS addon,
                        LEFT(IFNULL(r.content, ''), 180) AS content,
                        DATE_FORMAT(l.create_time, '%Y-%m-%d %H:%i:%s') AS createTime
                 """;
@@ -400,7 +402,8 @@ public class OrderCollectedAdminService {
                 """.formatted(AGENTS);
     }
 
-    private static String baseWhere(String agentCode, String keyword, String openConversationId, List<Object> args) {
+    private static String baseWhere(String agentCode, String keyword, String openConversationId, String addon,
+                                    List<Object> args) {
         StringBuilder where = new StringBuilder();
         String agent = normalizeAgent(agentCode);
         if (StringUtils.hasText(agent)) {
@@ -410,6 +413,11 @@ public class OrderCollectedAdminService {
         if (StringUtils.hasText(openConversationId)) {
             where.append(" AND l.open_conversation_id = ? ");
             args.add(openConversationId.trim());
+        }
+        if ("1".equals(addon)) {
+            where.append(" AND ").append(OrderAddonIntent.sqlIsAddon("IFNULL(r.content, '')")).append(' ');
+        } else if ("0".equals(addon)) {
+            where.append(" AND NOT ").append(OrderAddonIntent.sqlIsAddon("IFNULL(r.content, '')")).append(' ');
         }
         if (StringUtils.hasText(keyword)) {
             String like = "%" + keyword.trim() + "%";
@@ -479,6 +487,7 @@ public class OrderCollectedAdminService {
         vo.setBizDate(str(row.get("bizDate")));
         vo.setPeriodCode(str(row.get("periodCode")));
         vo.setStaffId(str(row.get("staffId")));
+        vo.setAddon(flag(row.get("addon")));
         vo.setContent(str(row.get("content")));
         vo.setCreateTime(str(row.get("createTime")));
         return vo;
@@ -615,6 +624,16 @@ public class OrderCollectedAdminService {
 
     private static String str(Object value) {
         return value == null ? "" : String.valueOf(value);
+    }
+
+    private static boolean flag(Object value) {
+        if (value instanceof Boolean bool) {
+            return bool;
+        }
+        if (value instanceof Number number) {
+            return number.intValue() == 1;
+        }
+        return "1".equals(str(value));
     }
 
     private static Long longVal(Object value) {

@@ -223,6 +223,9 @@ public class OrderProductSummarySheet {
 
     static String periodSubLabel(String periodCode) {
         String p = periodCode == null ? "" : periodCode.trim().toUpperCase();
+        if (p.endsWith("JD")) {
+            return "加单";
+        }
         if ("B".equals(p)) {
             return "下午";
         }

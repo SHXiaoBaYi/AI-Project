@@ -283,6 +283,7 @@ export type RobotOrderCollected = {
   bizDate?: string;
   periodCode?: string;
   staffId?: string;
+  addon?: boolean;
   content?: string;
   createTime?: string;
 };
@@ -300,6 +301,7 @@ export function listRobotOrderCollectedApi(params: {
   agentCode?: string;
   keyword?: string;
   openConversationId?: string;
+  addon?: string;
 }) {
   return request.get<unknown, PageResult<RobotOrderCollected>>('/robot/order-collected', { params });
 }

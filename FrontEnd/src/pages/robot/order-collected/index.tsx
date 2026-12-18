@@ -97,6 +97,17 @@ export default function RobotOrderCollectedPage() {
       ),
     },
     {
+      title: '加单',
+      dataIndex: 'addon',
+      width: 90,
+      valueType: 'select',
+      valueEnum: {
+        '1': { text: '加单' },
+        '0': { text: '普通' },
+      },
+      render: (_, row) => (row.addon ? <Tag color='red'>加单</Tag> : null),
+    },
+    {
       title: '收录人',
       dataIndex: 'chatName',
       width: 120,
@@ -179,6 +190,7 @@ export default function RobotOrderCollectedPage() {
             agentCode: params.agentCode ? String(params.agentCode) : undefined,
             keyword: params.keyword ? String(params.keyword) : undefined,
             openConversationId: params.openConversationId ? String(params.openConversationId) : undefined,
+            addon: params.addon === '1' || params.addon === '0' ? String(params.addon) : undefined,
           });
           return { data: res.rows || [], success: true, total: res.total || 0 };
         }}

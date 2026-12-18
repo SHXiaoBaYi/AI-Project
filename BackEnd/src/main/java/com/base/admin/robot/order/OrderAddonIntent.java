@@ -36,6 +36,20 @@ public final class OrderAddonIntent {
     }
 
     /** 正文里明确写了加单，且不是收口指令。没写加单、或写的是不加单，都不是加单。 */
+    /**
+     * 原文列是否加单。contentExpr 是 SQL 表达式，例如 IFNULL(r.content, '')。
+     * 和 {@link #isAddonOrder} 同一口径：写了加单，且不是不加单、也不是加单完毕。
+     */
+    public static String sqlIsAddon(String contentExpr) {
+        return "(" + contentExpr + " LIKE '%加单%'"
+                + " AND " + contentExpr + " NOT LIKE '%不加单%'"
+                + " AND " + contentExpr + " NOT LIKE '%不要加单%'"
+                + " AND " + contentExpr + " NOT LIKE '%非加单%'"
+                + " AND " + contentExpr + " NOT LIKE '%加单完毕%'"
+                + " AND " + contentExpr + " NOT LIKE '%加单完成%'"
+                + " AND " + contentExpr + " NOT LIKE '%加单结束%')";
+    }
+
     public static boolean isAddonOrder(String text) {
         if (!StringUtils.hasText(text) || isDoneCommand(text)) {
             return false;
