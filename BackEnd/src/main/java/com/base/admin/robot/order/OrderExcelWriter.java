@@ -232,11 +232,7 @@ public class OrderExcelWriter {
                         : OrderTradeNoService.format(prefix, java.time.LocalDate.now(),
                         OrderTradeNoService.defaultPeriod(java.time.LocalTime.now()), fallbackSeq++);
                 setString(row.getCell(0), tradeNo);
-                OrderTextParser.fillMemberNameFromSender(line);
-                String memberName = nullToEmpty(line.getMemberName()).trim();
-                if (!StringUtils.hasText(memberName)) {
-                    memberName = personName(stripGluedMobile(line.getSenderName()));
-                }
+                String memberName = personName(stripGluedMobile(line.getSenderName()));
                 String buyerNick = firstNonBlank(line.getSenderMobile(), mobileIn(line.getSenderName()));
                 setString(row.getCell(1), memberName);
                 setString(row.getCell(2), buyerNick);

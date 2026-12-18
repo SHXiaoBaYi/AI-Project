@@ -678,7 +678,7 @@ class OrderImportP0Test {
             assertEquals("韩新刚", sheet.getRow(1).getCell(1).getStringCellValue());
             assertEquals("15578870101", sheet.getRow(1).getCell(2).getStringCellValue());
             assertEquals("苏先生", sheet.getRow(1).getCell(3).getStringCellValue());
-            assertEquals("韦女士", sheet.getRow(2).getCell(1).getStringCellValue());
+            assertEquals("小巴依", sheet.getRow(2).getCell(1).getStringCellValue());
             assertEquals("4000005181", sheet.getRow(2).getCell(2).getStringCellValue());
             assertEquals("小隐", sheet.getRow(2).getCell(3).getStringCellValue());
             assertEquals("4000005181", sheet.getRow(2).getCell(7).getStringCellValue());
@@ -711,8 +711,19 @@ class OrderImportP0Test {
         named.setSenderMobile("4000005181");
         named.setMemberName("罗彦鹏");
         named.setBuyerNick("17780659293");
-        OrderTextParser.fillMemberNameFromSender(named);
+        named.setReceiverName("罗先生");
+        named.setReceiverMobile("17780659293");
+        named.setRawAddress("四川省成都市青羊区贝双街111号");
+        named.setFullAddress("四川省成都市青羊区贝双街111号");
+        named.setProductName("小羯羊全羊");
+        named.setQuantity(BigDecimal.ONE);
+        named.setAddressStatus(OrderAddressStatus.OK);
+        byte[] namedErp = new OrderExcelWriter().writeBoutiqueErp(batch, List.of(named));
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(namedErp))) {
+            assertEquals("小巴依", wb.getSheet("导入模板").getRow(1).getCell(1).getStringCellValue());
+        }
         assertEquals("罗彦鹏", named.getMemberName());
+        assertEquals("17780659293", named.getBuyerNick());
     }
 
     @Test
