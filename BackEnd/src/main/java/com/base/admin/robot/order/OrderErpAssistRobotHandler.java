@@ -194,8 +194,14 @@ public class OrderErpAssistRobotHandler {
         try {
             OrderImportService.PeriodGeneration gen = orderImportService.generateForCollectedPeriod(conversationId);
             OrderImportService.GeneratedFiles files = gen.files();
-            if (files.batch().getLines().isEmpty() || (!files.hasBoutique() && !files.hasCold())) {
-                return RobotReply.text("本群当前时段和上个时段都没有可导入的订单。");
+            if (files.batch().getLines().isEmpty()) {
+                return RobotReply.text("本群当前时段和上个时段都没有已记录的订单。");
+            }
+            String gap = OrderImportService.exportGapHint(files.batch(), OrderImportService.ExportKind.ERP);
+            if (!files.hasBoutique() && !files.hasCold()) {
+                return RobotReply.text(StringUtils.hasText(gap)
+                        ? gap
+                        : "本群当前时段和上个时段都没有可导入的订单。");
             }
             if (erpFileStore != null) {
                 erpFileStore.save(conversationId,
@@ -231,10 +237,11 @@ public class OrderErpAssistRobotHandler {
                 deleteDir(dir);
             }
             if (sent == 0) {
-                return RobotReply.text("ERP 导入表没有发到群里。" + fail);
+                return RobotReply.text("ERP 导入表没有发到群里。" + fail + gapSuffix(gap));
             }
             return RobotReply.text("已把" + which + "的 ERP 导入表发到本群。"
-                    + (fail.isEmpty() ? "" : "\n" + fail));
+                    + (fail.isEmpty() ? "" : "\n" + fail)
+                    + gapSuffix(gap));
         } catch (Exception ex) {
             log.warn("group download erp failed cid={}: {}", conversationId, ex.getMessage());
             return RobotReply.text("下载 ERP 失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
@@ -263,8 +270,9 @@ public class OrderErpAssistRobotHandler {
                         productSummaryService.excelFileName(product.sheet().periodLabel()).replace("产品汇总", "报单"));
             }
             String when = daily ? collected.day().toString() : periodHint(collected);
+            String gap = OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.REPORT);
             return RobotReply.text((daily ? "一天报单" : "报单") + "（" + when + "）已发到本群。"
-                    + imageNote + excelNote);
+                    + imageNote + excelNote + gapSuffix(gap));
         } catch (Exception ex) {
             log.warn("group 报单 failed cid={}: {}", conversationId, ex.getMessage());
             return RobotReply.text("报单失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
@@ -285,7 +293,8 @@ public class OrderErpAssistRobotHandler {
             String periodCode = collected.range() == null ? "" : collected.range().code();
             OrderSnapshotService.Files snap = orderSnapshotService.build(batch, bizDate, periodCode);
             String imageNote = sendGroupPicture(client, conversationId, snap.png(), "审单.png");
-            return RobotReply.text("审单（" + periodHint(collected) + "）已发到本群。" + imageNote);
+            String gap = OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.REVIEW);
+            return RobotReply.text("审单（" + periodHint(collected) + "）已发到本群。" + imageNote + gapSuffix(gap));
         } catch (Exception ex) {
             log.warn("group 审单 failed cid={}: {}", conversationId, ex.getMessage());
             return RobotReply.text("审单失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
@@ -590,7 +599,9 @@ public class OrderErpAssistRobotHandler {
             if (!sent.success()) {
                 return RobotReply.text("订单快照图片发送失败：" + sent.message());
             }
-            return RobotReply.text("订单快照（" + scope + "，" + periodHint(collected) + "）已发到本单聊，图片可直接查看。");
+            String gap = OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.REVIEW);
+            return RobotReply.text("订单快照（" + scope + "，" + periodHint(collected) + "）已发到本单聊，图片可直接查看。"
+                    + gapSuffix(gap));
         } catch (Exception ex) {
             log.warn("send order snapshot image failed: {}", ex.getMessage(), ex);
             return RobotReply.text("发送订单快照失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
@@ -648,9 +659,11 @@ public class OrderErpAssistRobotHandler {
                 excelNote = file.success() ? "明细 Excel 也发到本单聊了。" : "明细 Excel 发送失败：" + file.message();
             }
             String when = daily ? collected.day().toString() : periodHint(collected);
+            String gap = OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.REPORT);
             return RobotReply.text((daily ? "一天报单" : "报单")
                     + "（" + scope + "，" + when + "）已发到本单聊，图片可直接查看。"
-                    + (excelNote.isEmpty() ? "" : "\n" + excelNote));
+                    + (excelNote.isEmpty() ? "" : "\n" + excelNote)
+                    + gapSuffix(gap));
         } catch (Exception ex) {
             log.warn("send product summary image failed: {}", ex.getMessage(), ex);
             return RobotReply.text("发送产品汇总失败：" + (ex.getMessage() == null ? "请稍后重试" : ex.getMessage()));
@@ -661,6 +674,10 @@ public class OrderErpAssistRobotHandler {
         private Collected(OrderBatch batch, LocalDate day) {
             this(batch, day, null, "");
         }
+    }
+
+    private static String gapSuffix(String gap) {
+        return StringUtils.hasText(gap) ? "\n" + gap.trim() : "";
     }
 
     private static String periodHint(Collected collected) {
@@ -731,8 +748,13 @@ public class OrderErpAssistRobotHandler {
             try {
                 OrderImportService.PeriodGeneration gen = orderImportService.generateForCollectedPeriod(cid);
                 OrderImportService.GeneratedFiles files = gen.files();
-                if (files.batch().getLines().isEmpty() || (!files.hasBoutique() && !files.hasCold())) {
-                    detail.append(title).append("当前时段和上个时段都没有可导入的订单；");
+                if (files.batch().getLines().isEmpty()) {
+                    detail.append(title).append("当前时段和上个时段都没有已记录的订单；");
+                    continue;
+                }
+                String gap = OrderImportService.exportGapHint(files.batch(), OrderImportService.ExportKind.ERP);
+                if (!files.hasBoutique() && !files.hasCold()) {
+                    detail.append(title).append(StringUtils.hasText(gap) ? gap : "没有可导入的订单").append('；');
                     continue;
                 }
                 if (erpFileStore != null) {
@@ -762,7 +784,11 @@ public class OrderErpAssistRobotHandler {
                         detail.append(title).append("冷鲜失败；");
                     }
                 }
-                detail.append(title).append("（").append(which).append("）；");
+                detail.append(title).append("（").append(which).append("）");
+                if (StringUtils.hasText(gap)) {
+                    detail.append("\n").append(gap);
+                }
+                detail.append('；');
             } catch (Exception ex) {
                 detail.append(title).append('=').append(ex.getMessage()).append(';');
             }

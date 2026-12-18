@@ -236,6 +236,7 @@ public class OrderImportRobotHandler {
             if (StringUtils.hasText(reportFail)) {
                 return "失败：" + reportFail;
             }
+            sendExportGap(openConversationId, generated.batch());
             sendRuleHint(openConversationId);
             orderInboxService.markPeriodConsumed(openConversationId, period.range().start(), period.range().endExclusive());
             orderInboxService.markSuccess(openConversationId,
@@ -311,6 +312,7 @@ public class OrderImportRobotHandler {
             if (StringUtils.hasText(reportFail)) {
                 return "失败：" + reportFail;
             }
+            sendExportGap(openConversationId, generated.batch());
             orderInboxService.markAddonConsumed(openConversationId, period);
             return "已回群推送加单的下载ERP、报单、审单";
         } catch (Exception ex) {
@@ -453,6 +455,24 @@ public class OrderImportRobotHandler {
             }
         } catch (Exception ex) {
             return fileName + "：" + ex.getMessage() + "；";
+        }
+    }
+
+    private void sendExportGap(String openConversationId, OrderBatch batch) {
+        if (dingTalkCalendarClient == null || batch == null) {
+            return;
+        }
+        String text = OrderImportService.exportGapText(batch);
+        if (!StringUtils.hasText(text)) {
+            return;
+        }
+        DingTalkCalendarClient client = dingTalkCalendarClient.getIfAvailable();
+        if (client == null) {
+            return;
+        }
+        var sent = client.sendRobotGroupMarkdown(openConversationId, "未导出的订单", text);
+        if (!sent.success()) {
+            log.warn("period export gap send failed cid={}: {}", openConversationId, sent.message());
         }
     }
 

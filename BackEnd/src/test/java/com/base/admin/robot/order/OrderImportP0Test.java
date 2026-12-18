@@ -229,10 +229,20 @@ class OrderImportP0Test {
         assertEquals(OrderAddressStatus.FIXED, fixed.getAddressStatus());
         assertEquals("浙江省", fixed.getProvince());
 
-        OrderLine blockNoDoor = new OrderLine();
-        blockNoDoor.setRawAddress("浙江省杭州市萧山区党山路");
-        engine.enrich(blockNoDoor);
-        assertEquals(OrderAddressStatus.BLOCK, blockNoDoor.getAddressStatus());
+        OrderLine roadOnly = new OrderLine();
+        roadOnly.setRawAddress("浙江省杭州市萧山区党山路");
+        engine.enrich(roadOnly);
+        assertEquals(OrderAddressStatus.OK, roadOnly.getAddressStatus());
+        assertTrue(roadOnly.importable());
+
+        OrderLine phase = new OrderLine();
+        phase.setRawAddress("四川省 绵阳市 江油市诗仙路联想科技城2期");
+        engine.enrich(phase);
+        assertEquals("四川省", phase.getProvince());
+        assertEquals("绵阳市", phase.getCity());
+        assertEquals("江油市", phase.getDistrict());
+        assertTrue(phase.getDetailAddress().contains("诗仙路联想科技城2期"), phase.getDetailAddress());
+        assertTrue(phase.importable(), phase.getAddressNote());
 
         OrderLine blockNoDistrict = new OrderLine();
         blockNoDistrict.setRawAddress("浙江省杭州市党山路182号");
@@ -2155,6 +2165,47 @@ class OrderImportP0Test {
         assertTrue(DebaoPopClient.orderIdHit(byTrade, "", "kfb2026-12-11A-001"));
         assertFalse(DebaoPopClient.orderIdHit(byTrade, "SO-NOT-THIS", ""));
         assertTrue(OrderPortraitFonts.canDrawChinese());
+    }
+
+    @Test
+    void exportGapHintNamesOrdersLeftOut() {
+        OrderBatch batch = new OrderBatch();
+        OrderLine kept = new OrderLine();
+        kept.setReceiverName("王文");
+        kept.setReceiverMobile("17770002626");
+        kept.setQuantity(new BigDecimal("1"));
+        kept.setAddressStatus(OrderAddressStatus.OK);
+        OrderLine blocked = new OrderLine();
+        blocked.setReceiverName("李女士");
+        blocked.setReceiverMobile("15351240080");
+        blocked.setQuantity(new BigDecimal("2"));
+        blocked.setAddressStatus(OrderAddressStatus.BLOCK);
+        blocked.setAddressNote("区/县未唯一确定");
+        OrderLine zero = new OrderLine();
+        zero.setReceiverName("零数量");
+        zero.setReceiverMobile("13800000000");
+        zero.setQuantity(BigDecimal.ZERO);
+        zero.setAddressStatus(OrderAddressStatus.OK);
+        batch.setLines(List.of(kept, blocked, zero));
+
+        String erp = OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.ERP);
+        assertTrue(erp.contains("收录 3 笔，ERP 写入 2 笔"), erp);
+        assertTrue(erp.contains("李女士 15351240080：区/县未唯一确定"), erp);
+        assertFalse(erp.contains("王文"), erp);
+
+        String report = OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.REPORT);
+        assertTrue(report.contains("收录 3 笔，报单计入 2 笔"), report);
+        assertTrue(report.contains("零数量 13800000000：数量不是正数，没有计入报单"), report);
+        assertFalse(report.contains("李女士"), report);
+
+        String review = OrderImportService.exportGapHint(batch, OrderImportService.ExportKind.REVIEW);
+        assertTrue(review.contains("审单列出 2 笔"), review);
+        assertTrue(review.contains("没有列入审单"), review);
+
+        OrderBatch complete = new OrderBatch();
+        complete.setLines(List.of(kept));
+        assertEquals("", OrderImportService.exportGapHint(complete, OrderImportService.ExportKind.ERP));
+        assertEquals("", OrderImportService.exportGapText(complete));
     }
 
     @Test

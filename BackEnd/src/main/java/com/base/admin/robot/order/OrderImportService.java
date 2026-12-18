@@ -655,6 +655,123 @@ public class OrderImportService {
         return sb.toString().trim();
     }
 
+    /**
+     * 收录笔数和这一份导出的笔数不一致时，返回要附在回复后面的说明。一致时返回空串。
+     * 下载 ERP 少的是地址写不进导入表的订单。报单、审单少的是数量不是正数、没有计进件数的订单。
+     */
+    public static String exportGapHint(OrderBatch batch, ExportKind kind) {
+        if (batch == null || batch.getLines() == null || kind == null) {
+            return "";
+        }
+        int collected = 0;
+        List<String> missed = new ArrayList<>();
+        for (OrderLine line : batch.getLines()) {
+            if (line == null) {
+                continue;
+            }
+            collected++;
+            if (kind.includes(line)) {
+                continue;
+            }
+            missed.add(who(line) + "：" + kind.reason(line));
+        }
+        if (collected == 0 || missed.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("收录 ").append(collected).append(" 笔，")
+                .append(kind.label).append(" ").append(collected - missed.size()).append(" 笔。未导出 ")
+                .append(missed.size()).append(" 笔：");
+        for (String item : missed) {
+            sb.append('\n').append(item);
+        }
+        return sb.toString();
+    }
+
+    /** 定时一起推送三份文件时，把三边的差额合成一条说明。没有差额返回空串。 */
+    public static String exportGapText(OrderBatch batch) {
+        StringBuilder sb = new StringBuilder();
+        appendGap(sb, exportGapHint(batch, ExportKind.ERP));
+        appendGap(sb, exportGapHint(batch, ExportKind.REPORT));
+        appendGap(sb, exportGapHint(batch, ExportKind.REVIEW));
+        return sb.toString().trim();
+    }
+
+    private static void appendGap(StringBuilder sb, String gap) {
+        if (!StringUtils.hasText(gap)) {
+            return;
+        }
+        if (!sb.isEmpty()) {
+            sb.append("\n\n");
+        }
+        sb.append(gap);
+    }
+
+    private static String who(OrderLine line) {
+        String name = nullToEmpty(line.getReceiverName()).trim();
+        String mobile = nullToEmpty(line.getReceiverMobile()).trim();
+        if (!StringUtils.hasText(mobile)) {
+            mobile = nullToEmpty(line.getReceiverPhone()).trim();
+        }
+        String who = (name + " " + mobile).trim();
+        if (StringUtils.hasText(who)) {
+            return who;
+        }
+        String sender = (nullToEmpty(line.getSenderName()) + " " + nullToEmpty(line.getSenderMobile())).trim();
+        return StringUtils.hasText(sender) ? sender : "未写收件人";
+    }
+
+    public enum ExportKind {
+        ERP("ERP 写入") {
+            @Override
+            boolean includes(OrderLine line) {
+                return line.importable();
+            }
+
+            @Override
+            String reason(OrderLine line) {
+                String note = line.getAddressNote() == null ? "" : line.getAddressNote().trim();
+                return StringUtils.hasText(note) ? note : "地址不完整，没有写入导入表";
+            }
+        },
+        REPORT("报单计入") {
+            @Override
+            boolean includes(OrderLine line) {
+                return positiveQuantity(line);
+            }
+
+            @Override
+            String reason(OrderLine line) {
+                return "数量不是正数，没有计入报单";
+            }
+        },
+        REVIEW("审单列出") {
+            @Override
+            boolean includes(OrderLine line) {
+                return positiveQuantity(line);
+            }
+
+            @Override
+            String reason(OrderLine line) {
+                return "数量不是正数，没有列入审单";
+            }
+        };
+
+        private final String label;
+
+        ExportKind(String label) {
+            this.label = label;
+        }
+
+        abstract boolean includes(OrderLine line);
+
+        abstract String reason(OrderLine line);
+
+        private static boolean positiveQuantity(OrderLine line) {
+            return line.getQuantity() == null || line.getQuantity().compareTo(BigDecimal.ZERO) > 0;
+        }
+    }
+
     private static String nullToEmpty(String s) {
         return s == null ? "" : s;
     }

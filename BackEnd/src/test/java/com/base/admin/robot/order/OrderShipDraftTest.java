@@ -110,8 +110,10 @@ class OrderShipDraftTest {
         OrderShipDraftService.Result done = service.accept(new OrderShipDraftService.Draft(), text, null, false);
         assertTrue(done.ready(), OrderShipDraftService.askText(done.missing()));
         assertFalse(OrderShipDraftService.askText(done.missing()).contains("门牌"));
-        String remark = done.draft().getBatch().getLines().get(0).getDisplayInfoRemark();
-        assertTrue(remark.contains("门牌"), remark);
+        OrderLine road = done.draft().getBatch().getLines().get(0);
+        assertTrue(road.importable(), road.getAddressNote());
+        assertTrue(road.getFullAddress().contains("文三路"), road.getFullAddress());
+        assertFalse(road.getDisplayInfoRemark().contains("门牌"), road.getDisplayInfoRemark());
 
         String countyOnly = """
                 发件人：张三13800138000
