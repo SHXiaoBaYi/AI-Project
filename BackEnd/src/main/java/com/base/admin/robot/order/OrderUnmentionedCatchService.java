@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -14,7 +13,6 @@ import java.util.List;
 
 /**
  * 下单群里没 @ 的订单文字先记下。对方只 @、没有正文时，回看这个人最近 2 条并入库。
- * 回调里没有图片时，再补这个人刚发到群文件里的订单截图。
  */
 @Slf4j
 @Service
@@ -30,10 +28,6 @@ public class OrderUnmentionedCatchService {
     private final OrderStructuredStoreService orderStructuredStoreService;
     private final OrderTextParser textParser;
     private final OrderGroupMentionCollector groupMentionCollector;
-
-    /** 单测可不注入。只在纯 @ 且回调里没有图片时，去群文件补订单截图。 */
-    @Autowired(required = false)
-    private OrderGroupFilePullService groupFilePullService;
 
     public void holdSeen(String openConversationId, String msgId, String staffId, String senderNick,
                          Long createAt, boolean file, String fileName, List<String> blocks, String rawText) {
@@ -110,56 +104,10 @@ public class OrderUnmentionedCatchService {
             collected += commitHeld(openConversationId, row);
             markConsumed(row.id());
         }
-        if (collected == 0) {
-            collected += collectRecentImages(openConversationId, staffId);
-        }
         if (collected > 0) {
             log.info("bare @ collected unmentioned cid={} staff={} rows={}", openConversationId, staffId, collected);
         }
         return new BareAtResult(collected, "");
-    }
-
-    /** 图片先发、再单独 @ 时，回调里没有这张图。群文件里最近的截图按文字订单同一条路径收录。 */
-    private int collectRecentImages(String openConversationId, String staffId) {
-        if (groupFilePullService == null || groupMentionCollector == null || !StringUtils.hasText(staffId)) {
-            return 0;
-        }
-        OrderGroupFilePullService.SenderPull images = groupFilePullService.latestSenderImages(
-                openConversationId, staffId, LOOKBACK);
-        if (images == null || images.files() == null || images.files().isEmpty()) {
-            return 0;
-        }
-        int collected = 0;
-        for (OrderGroupFilePullService.CaughtFile file : images.files()) {
-            if (file == null || !StringUtils.hasText(file.orderText()) || !StringUtils.hasText(file.fileId())) {
-                continue;
-            }
-            String msgId = "img-" + file.fileId().trim();
-            if (msgId.length() > 128) {
-                msgId = msgId.substring(msgId.length() - 128);
-            }
-            if (alreadySavedRaw(openConversationId, msgId)) {
-                continue;
-            }
-            int lines = groupMentionCollector.collectMentionedText(
-                    openConversationId, staffId, file.orderText(), msgId, true);
-            if (lines >= 0) {
-                collected++;
-            }
-        }
-        return collected;
-    }
-
-    private boolean alreadySavedRaw(String openConversationId, String msgId) {
-        try {
-            Integer n = jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM robot_order_raw
-                     WHERE open_conversation_id = ? AND msg_id = ? AND is_active = 1
-                    """, Integer.class, openConversationId.trim(), msgId);
-            return n != null && n > 0;
-        } catch (Exception ex) {
-            return false;
-        }
     }
 
     static int spaceSlots(int heldCount) {

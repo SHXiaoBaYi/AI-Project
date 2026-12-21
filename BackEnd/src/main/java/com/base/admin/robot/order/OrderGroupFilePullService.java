@@ -329,11 +329,11 @@ public class OrderGroupFilePullService {
      * 订单截图走 {@link #latestSenderImages}，不把表格一起补进来。
      */
     public SenderPull latestSenderImages(String openConversationId, String staffId, int limit) {
-        return latestSenderFiles(openConversationId, staffId, limit, true);
+        return new SenderPull(List.of(), "");
     }
 
     public SenderPull latestSenderFiles(String openConversationId, String staffId, int limit) {
-        return latestSenderFiles(openConversationId, staffId, limit, false);
+        return new SenderPull(List.of(), "");
     }
 
     private SenderPull latestSenderFiles(String openConversationId, String staffId, int limit, boolean imagesOnly) {
