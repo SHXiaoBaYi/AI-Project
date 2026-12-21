@@ -41,8 +41,7 @@ public class OrderImportProperties {
     private int chatPullTimeoutSeconds = 120;
 
     /**
-     * 企得宝店铺 ID（foonsu.erp.orders.save 必填）。
-     * 也可写在 sys_debao_app.shop_id；本配置优先。都未配置时，从店铺查询接口取一家启用店铺。
+     * 企得宝店铺 ID。也可写在 sys_debao_app.shop_id。
      */
     private Long debaoShopId;
 

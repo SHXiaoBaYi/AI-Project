@@ -349,8 +349,8 @@ public class OrderGroupChatPullService {
             return true;
         }
         // 机器人回帖特征
-        if (text.startsWith("### 生成发货单") || text.startsWith("### 导入 ERP")
-                || text.contains("已从群聊拉取") || text.contains("确认导入ERP")
+        if (text.startsWith("### 生成发货单")
+                || text.contains("已从群聊拉取")
                 || text.contains("出表请 @我")) {
             return true;
         }

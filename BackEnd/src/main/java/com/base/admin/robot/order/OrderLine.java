@@ -8,7 +8,7 @@ import java.math.BigDecimal;
 public class OrderLine {
 
     private int seq;
-    /** ERP 导入表中的交易单号；有值时写入企得宝沿用该单号。 */
+    /** ERP 导入表中的交易单号。 */
     private String tradeNo = "";
     /** 来自冷鲜顺丰导入表时为 true，精品表为 false；空则按品名判断。 */
     private Boolean coldFresh;

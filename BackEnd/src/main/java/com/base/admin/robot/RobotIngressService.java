@@ -5,7 +5,6 @@ import com.base.admin.robot.order.OrderCollectedRecallService;
 import com.base.admin.robot.order.OrderDwsAuthWatch;
 import com.base.admin.robot.order.OrderCollectGate;
 import com.base.admin.robot.order.OrderErpAssistRobotHandler;
-import com.base.admin.robot.order.OrderErpImportRobotHandler;
 import com.base.admin.robot.order.OrderErpRobotService;
 import com.base.admin.robot.order.OrderFileContentParser;
 import com.base.admin.robot.order.OrderFileIngestService;
@@ -49,7 +48,6 @@ public class RobotIngressService {
     private final RobotMessageLogService messageLogService;
     private final LinkMonitorRobotHandler linkMonitorRobotHandler;
     private final OrderImportRobotHandler orderImportRobotHandler;
-    private final OrderErpImportRobotHandler orderErpImportRobotHandler;
     private final OrderErpAssistRobotHandler orderErpAssistRobotHandler;
     private final OrderImportService orderImportService;
     private final OrderInboxService orderInboxService;
@@ -770,10 +768,6 @@ public class RobotIngressService {
         if (!shipRobot && !erpRobot && !group && isShipPrivateRequest(text, intent)) {
             return RobotReply.text("生成发货单请在发货单机器人单聊中发送订单，并发送「生成发货单」。");
         }
-        if (RobotProductRules.INTENT_ORDER_ERP.equals(intent)) {
-            return orderErpImportRobotHandler.handle(session, text, route.utteranceType(),
-                    conversationType, conversationId);
-        }
         if (erpRobot && isWaitingErpFileGroup(session) && !isFreshErpAssistCommand(text)) {
             String filed = orderErpAssistRobotHandler.acceptFileGroupChoice(session, text, staffId);
             return RobotReply.text(filed);
@@ -894,9 +888,6 @@ public class RobotIngressService {
             } else {
                 reply = RobotReply.text("生成发货单请在发货单机器人单聊中发送「生成发货单」。");
             }
-        } else if (RobotProductRules.INTENT_ORDER_ERP.equals(intent)) {
-            reply = orderErpImportRobotHandler.handle(session, text, route.utteranceType(),
-                    conversationType, conversationId);
         } else if (isErpAssistIntent(intent)) {
             if (group && !erpRobot && StringUtils.hasText(OrderErpAssistRobotHandler.groupWakeAction(text))) {
                 reply = orderErpAssistRobotHandler.replyInOrderGroup(conversationId, text);
@@ -1011,11 +1002,6 @@ public class RobotIngressService {
     private static String routeErpAssistIntent(String text, String fallback) {
         String t = text == null ? "" : text;
         String compact = t.replaceAll("\\s+", "");
-        if (compact.contains("已核对发货单") || compact.contains("导入企得宝")
-                || compact.contains("导入ERP") || compact.contains("导入erp")
-                || compact.equals("已核对") || compact.equals("核对好了")) {
-            return RobotProductRules.INTENT_ORDER_ERP;
-        }
         if (t.contains("话术") || t.contains("回客户") || t.contains("回复客户")
                 || OrderLogisticsUtteranceParser.looksLikeLogisticsUtterance(t)) {
             return RobotProductRules.INTENT_ORDER_ERP_TRACE_REPLY;

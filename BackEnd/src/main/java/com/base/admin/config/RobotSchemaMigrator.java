@@ -718,8 +718,15 @@ public class RobotSchemaMigrator implements ApplicationRunner {
             jdbc.update("""
                     UPDATE robot_order_import_config
                        SET result_hint = REPLACE(result_hint, '核对后 @「导入ERP」',
-                           '核对发货单后 @「已核对发货单」，按 ERP 精品表和冷鲜顺丰表写入企得宝')
+                           '请下载 ERP 导入表格后，在企得宝中手工导入')
                      WHERE id = 1 AND result_hint LIKE '%核对后 @「导入ERP」%'
+                    """);
+            jdbc.update("""
+                    UPDATE robot_order_import_config
+                       SET result_hint = REPLACE(result_hint,
+                           '核对发货单后 @「已核对发货单」，按 ERP 精品表和冷鲜顺丰表写入企得宝',
+                           '请下载 ERP 导入表格后，在企得宝中手工导入')
+                     WHERE result_hint LIKE '%已核对发货单%'
                     """);
             jdbc.update("""
                     UPDATE robot_order_import_config
@@ -807,7 +814,6 @@ public class RobotSchemaMigrator implements ApplicationRunner {
                 "linkMonitorHandler", 1, 1, 26);
         upsertIntent("link_monitor.delete", "删除链接监控", 1, "删掉监控链接;取消监控", "linkMonitorHandler", 1, 1, 30);
         upsertIntent("order.import", "生成发货单", 1, "生成发货单;发货单;导单", "orderImportHandler", 0, 1, 15);
-        upsertIntent("order.erp_import", "导入ERP", 0, "导入ERP;导入企得宝;确认导入ERP", "orderErpImportHandler", 0, 0, 16);
         upsertIntent("order.ship.ingest", "发货单收录", 1, "发件人：;收件人", "orderImportHandler", 0, 1, 14);
         upsertIntent("order.ship.export", "生成发货单", 1, "生成发货单", "orderImportHandler", 0, 1, 15);
         upsertIntent("order.collect.ingest", "下单群收集", 1, "@小灵通 订单", "orderImportHandler", 1, 0, 17);
@@ -818,10 +824,9 @@ public class RobotSchemaMigrator implements ApplicationRunner {
         upsertIntent("order.erp.trace", "查物流轨迹", 1, "查物流;物流轨迹", "orderErpAssistHandler", 0, 1, 22);
         upsertIntent("order.erp.trace_reply", "物流话术", 1, "帮我回客户;物流话术", "orderErpAssistHandler", 0, 1, 23);
         upsertIntent("robot.help", "帮助/菜单", 1, "你能做什么;帮助;菜单", "helpHandler", 1, 1, 1);
-        // C3：强制关闭自动导入企得宝（ON DUPLICATE 不覆盖 enabled，这里单独关掉）
         jdbc.update("""
                 UPDATE robot_intent
-                   SET enabled = 0, allow_group = 0, allow_dm = 0, update_by = 'system'
+                   SET enabled = 0, allow_group = 0, allow_dm = 0, is_active = 0, update_by = 'system'
                  WHERE intent_code = 'order.erp_import'
                 """);
     }

@@ -16,7 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 读取 ERP-精品门店订单导入表 / ERP-冷鲜顺丰导入表，还原为待写入企得宝的订单行。
+ * 读取 ERP-精品门店订单导入表 / ERP-冷鲜顺丰导入表，还原为订单行。
  */
 @Component
 public class OrderErpSheetParser {

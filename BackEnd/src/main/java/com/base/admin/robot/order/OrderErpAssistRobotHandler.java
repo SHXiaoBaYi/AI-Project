@@ -37,7 +37,6 @@ public class OrderErpAssistRobotHandler {
     private static final Pattern MOBILE = Pattern.compile("1\\d{10}");
 
     private final RobotSessionService sessionService;
-    private final OrderErpFileStore erpFileStore;
     private final OrderImportConfigService configService;
     private final OrderImportService orderImportService;
     private final OrderProductSummaryService productSummaryService;
@@ -202,11 +201,6 @@ public class OrderErpAssistRobotHandler {
                 return RobotReply.text(StringUtils.hasText(gap)
                         ? gap
                         : "本群当前时段和上个时段都没有可导入的订单。");
-            }
-            if (erpFileStore != null) {
-                erpFileStore.save(conversationId,
-                        files.hasBoutique() ? files.boutiqueErp() : null,
-                        files.hasCold() ? files.coldErp() : null);
             }
             String which = gen.fromCurrent() ? "当前时段" : "上个时段";
             StringBuilder fail = new StringBuilder();
@@ -756,11 +750,6 @@ public class OrderErpAssistRobotHandler {
                 if (!files.hasBoutique() && !files.hasCold()) {
                     detail.append(title).append(StringUtils.hasText(gap) ? gap : "没有可导入的订单").append('；');
                     continue;
-                }
-                if (erpFileStore != null) {
-                    erpFileStore.save(cid,
-                            files.hasBoutique() ? files.boutiqueErp() : null,
-                            files.hasCold() ? files.coldErp() : null);
                 }
                 String which = gen.fromCurrent() ? "当前时段" : "上个时段";
                 Path dir = Files.createTempDirectory("erp-assist-");

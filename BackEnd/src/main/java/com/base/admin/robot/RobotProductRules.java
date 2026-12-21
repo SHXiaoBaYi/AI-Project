@@ -45,8 +45,6 @@ public final class RobotProductRules {
     public static final String STATE_WAIT_URL = "WAIT_URL";
     public static final String STATE_WAIT_MORE = "WAIT_MORE";
     public static final String STATE_WAIT_ORDER = "WAIT_ORDER";
-    /** 导入 ERP 前等待用户确认 */
-    public static final String STATE_WAIT_ERP_CONFIRM = "WAIT_ERP_CONFIRM";
     /** ERP 助手等待选择下单群（或全部） */
     public static final String STATE_WAIT_ERP_GROUP = "WAIT_ERP_GROUP";
     /** ERP 助手单聊收到发货单后，等待归入哪一个下单群 */
@@ -61,8 +59,6 @@ public final class RobotProductRules {
     public static final String INTENT_LINK_DELETE = "link_monitor.delete";
     /** 生成发货单（原「导单」，SHIP 单聊仍复用） */
     public static final String INTENT_ORDER_IMPORT = "order.import";
-    /** 把确认后的发货单写入企得宝（P0 已关闭） */
-    public static final String INTENT_ORDER_ERP = "order.erp_import";
     public static final String INTENT_ORDER_SHIP_INGEST = "order.ship.ingest";
     public static final String INTENT_ORDER_SHIP_EXPORT = "order.ship.export";
     public static final String INTENT_ORDER_COLLECT_INGEST = "order.collect.ingest";

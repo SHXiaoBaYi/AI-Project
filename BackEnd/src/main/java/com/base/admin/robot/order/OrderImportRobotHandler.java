@@ -33,7 +33,6 @@ public class OrderImportRobotHandler {
     private final OrderInboxService orderInboxService;
     private final RobotSessionService sessionService;
     private final ObjectProvider<DingTalkCalendarClient> dingTalkCalendarClient;
-    private final OrderErpFileStore erpFileStore;
     private final OrderShipRobotService orderShipRobotService;
     private final OrderProductSummaryService productSummaryService;
     private final OrderSnapshotService orderSnapshotService;
@@ -599,11 +598,6 @@ public class OrderImportRobotHandler {
     private Delivery deliverFiles(OrderImportService.GeneratedFiles generated,
                                   String conversationType, String conversationId, String staffId,
                                   boolean group) throws Exception {
-        if (erpFileStore != null && StringUtils.hasText(conversationId) && group) {
-            erpFileStore.save(conversationId,
-                    generated.hasBoutique() ? generated.boutiqueErp() : null,
-                    generated.hasCold() ? generated.coldErp() : null);
-        }
         String stamp = LocalDateTime.now().format(FILE_TS);
         Path dir = Files.createTempDirectory("robot-order-");
         List<Path> paths = new ArrayList<>();

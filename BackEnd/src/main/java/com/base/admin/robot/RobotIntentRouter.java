@@ -44,15 +44,6 @@ public class RobotIntentRouter {
                 }
                 return new RouteResult(RobotProductRules.INTENT_LINK_ADD, 0.8, "confirm_more_unclear");
             }
-            if (RobotProductRules.STATE_WAIT_ERP_CONFIRM.equals(session.state())) {
-                if (isCancel(t)) {
-                    return new RouteResult(RobotProductRules.INTENT_ORDER_ERP, 1.0, "cancel");
-                }
-                if (isErpConfirm(t) || isErpChecked(t) || isErpImportTrigger(t)) {
-                    return new RouteResult(RobotProductRules.INTENT_ORDER_ERP, 1.0, "confirm");
-                }
-                return new RouteResult(RobotProductRules.INTENT_ORDER_ERP, 0.8, "unclear");
-            }
             if (RobotProductRules.STATE_WAIT_SHIP_DRAFT.equals(session.state())) {
                 if (isCancel(t)) {
                     return new RouteResult(RobotProductRules.INTENT_ORDER_IMPORT, 1.0, "cancel");
@@ -78,10 +69,6 @@ public class RobotIntentRouter {
         String lower = t.toLowerCase(Locale.ROOT);
         if (isHelp(lower)) {
             return new RouteResult(RobotProductRules.INTENT_HELP, 0.95, "start");
-        }
-        // 自动导入已关闭（C3）：仍路由到关闭说明，不改成帮助/下载
-        if (isErpImportTrigger(t)) {
-            return new RouteResult(RobotProductRules.INTENT_ORDER_ERP, 0.97, "closed");
         }
         // 「生成发货单」/「导单」等才出表；订单正文由 Ingress 收录
         if (isShipTriggerOnly(t)) {
@@ -270,25 +257,4 @@ public class RobotIntentRouter {
                 || s.equals("订单导入") || s.equals("导入订单") || s.equals("导单帮我");
     }
 
-    private static boolean isErpImportTrigger(String t) {
-        if (!StringUtils.hasText(t)) {
-            return false;
-        }
-        String s = t.replaceAll("\\s+", "");
-        return s.equals("导入ERP") || s.equals("导入erp") || s.equals("导入企得宝")
-                || s.equals("ERP导入") || s.equals("erp导入") || s.equals("写入ERP")
-                || s.equals("确认导入ERP") || isErpChecked(t);
-    }
-
-    private static boolean isErpChecked(String t) {
-        String s = t.replaceAll("\\s+", "");
-        return s.equals("已核对发货单") || s.equals("发货单已核对") || s.equals("核对好了")
-                || s.equals("已核对");
-    }
-
-    private static boolean isErpConfirm(String t) {
-        String s = t.replaceAll("\\s+", "");
-        return s.equals("确认导入ERP") || s.equals("确认导入") || s.equals("确认")
-                || s.equals("是") || s.equals("好的") || isErpChecked(t);
-    }
 }
