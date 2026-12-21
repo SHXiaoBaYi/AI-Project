@@ -47,7 +47,6 @@ public class OrderGroupChatPullService {
     private final OrderDwsInstaller dwsInstaller;
     private final OrderDingTalkChatClient dingTalkChatClient;
     private final OrderGroupMessageStore groupMessageStore;
-    private final OrderGroupFilePullService groupFilePullService;
 
     public record PullResult(List<String> orderTexts, String note, boolean ok) {
     }
@@ -93,19 +92,6 @@ public class OrderGroupChatPullService {
             }
             String fileNote = "";
             boolean fileOk = true;
-            if (groupFilePullService != null) {
-                OrderGroupFilePullService.FilePull files = groupFilePullService.pullWindowFiles(
-                        openConversationId.trim(), windowStart);
-                fileOk = files.ok();
-                fileNote = files.note() == null ? "" : files.note();
-                if (files.orderTexts() != null) {
-                    for (String text : files.orderTexts()) {
-                        if (usableOrderText(text)) {
-                            texts.add(text.trim());
-                        }
-                    }
-                }
-            }
             // 窗口内全部订单和修改消息都保留，去重与覆盖在汇总时按收件人处理。
             boolean missingApi = apiError.toLowerCase().contains("api is not found")
                     || apiError.toLowerCase().contains("not found");

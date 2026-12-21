@@ -2,7 +2,6 @@ package com.base.admin.robot.order;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -31,10 +30,6 @@ public class OrderInboxService {
     private final OrderGroupMessageStore groupMessageStore;
     private final OrderCorrectionAiAssist correctionAiAssist;
     private final OrderImportConfigService orderImportConfigService;
-
-    /** 群文件不走 @ 回调，时段窗口从群文件空间补读。单测可不注入。 */
-    @Autowired(required = false)
-    private OrderGroupFilePullService groupFilePullService;
 
     /** 文件/表格已解析出的订单块：不再二次用话术规则过滤。 */
     public void collectParsed(String openConversationId, String staffId, String content) {
@@ -489,7 +484,6 @@ public class OrderInboxService {
         }
         AddonMarks addon = addonMarks(conversationId, start, endExclusive);
         fillCollected(conversationId, start, endExclusive, chron, times, addon);
-        appendGroupSpaceFiles(chron, times, conversationId, start, addon);
         return new DayLoad(chron, d, start, endExclusive, times);
     }
 
@@ -638,68 +632,6 @@ public class OrderInboxService {
             log.warn("load order message log failed: {}", ex.getMessage());
         }
         return new WindowLoad(chron, start, pullNote, pullOk);
-    }
-
-    /**
-     * 发货单文件无法和 @ 放在同一条消息里，机器人回调收不到。
-     * 已建档的群在出表窗口从群文件空间补读，单聊会话跳过。
-     */
-    /** @return 读群文件失败时的说明；成功或没有群档案时为空 */
-    private String appendGroupSpaceFiles(List<String> chron, List<LocalDateTime> times,
-                                         String conversationId, LocalDateTime start, AddonMarks addon) {
-        if (groupFilePullService == null || jdbc == null || !StringUtils.hasText(conversationId) || start == null) {
-            return "";
-        }
-        try {
-            Integer groups = jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM robot_group_profile
-                     WHERE open_conversation_id = ? AND is_active = 1
-                    """, Integer.class, conversationId.trim());
-            if (groups == null || groups == 0) {
-                return "";
-            }
-            OrderGroupFilePullService.FilePull files = groupFilePullService.pullWindowFiles(conversationId.trim(), start);
-            int added = 0;
-            if (files.orderTexts() != null) {
-                for (String text : files.orderTexts()) {
-                    int before = chron.size();
-                    addWindowText(chron, times, "", text, null, false, addon);
-                    if (chron.size() > before) {
-                        added++;
-                        rememberGroupFileOrder(conversationId, text);
-                    }
-                }
-            }
-            if (!files.ok()) {
-                log.warn("group ship sheets cid={} note={}", conversationId, files.note());
-                return files.note() == null ? "" : files.note();
-            }
-            if (added == 0 && StringUtils.hasText(files.note())) {
-                log.info("group ship sheets cid={} added=0 note={}", conversationId, files.note());
-            } else if (added > 0) {
-                log.info("group ship sheets cid={} added={}", conversationId, added);
-            }
-            return "";
-        } catch (Exception ex) {
-            log.warn("pull group space files failed cid={}: {}", conversationId, ex.getMessage());
-            return "读取群发货单失败：" + ex.getMessage();
-        }
-    }
-
-    /** 群文件解析出的订单写入收件箱，下次出表不再只靠当次群空间接口。 */
-    private void rememberGroupFileOrder(String conversationId, String text) {
-        try {
-            Integer exists = jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM robot_order_inbox
-                     WHERE open_conversation_id = ? AND is_active = 1 AND content = ?
-                    """, Integer.class, conversationId.trim(), text.trim());
-            if (exists != null && exists > 0) {
-                return;
-            }
-            collect(conversationId, "", text);
-        } catch (Exception ex) {
-            log.debug("remember group file order skipped: {}", ex.getMessage());
-        }
     }
 
     /**

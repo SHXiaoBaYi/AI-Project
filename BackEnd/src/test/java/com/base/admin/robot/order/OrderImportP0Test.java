@@ -1117,7 +1117,7 @@ class OrderImportP0Test {
                                                          OrderInboxService.PeriodLoad previous) {
         OrderTextParser parser = new OrderTextParser();
         OrderGroupChatPullService pull = new OrderGroupChatPullService(
-                new OrderImportProperties(), parser, new ObjectMapper(), null, null, null, null);
+                new OrderImportProperties(), parser, new ObjectMapper(), null, null, null);
         OrderInboxService inbox = new OrderInboxService(null, parser, pull, null, null, null) {
             @Override
             public PeriodLoad loadCurrentPeriodTexts(String conversationId) {
@@ -1254,7 +1254,7 @@ class OrderImportP0Test {
     private static OrderImportService newService() {
         OrderTextParser parser = new OrderTextParser();
         OrderGroupChatPullService pull = new OrderGroupChatPullService(
-                new OrderImportProperties(), parser, new ObjectMapper(), null, null, null, null);
+                new OrderImportProperties(), parser, new ObjectMapper(), null, null, null);
         return assemble(parser, new OrderInboxService(null, parser, pull, null, null, null) {
                     @Override
                     public PeriodLoad loadPreviousPeriodTexts(String conversationId) {
@@ -1284,7 +1284,7 @@ class OrderImportP0Test {
     @Test
     void groupChatPullExtractsOrderBlocksFromJson() {
         OrderGroupChatPullService pull = new OrderGroupChatPullService(
-                new OrderImportProperties(), new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper(), null, null, null, null);
+                new OrderImportProperties(), new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper(), null, null, null);
         String json = """
                 {"messages":[
                   {"text":"你好","senderNick":"小雪","senderType":"user","createTime":1000},
@@ -1299,7 +1299,7 @@ class OrderImportP0Test {
     @Test
     void groupChatPullKeepsStaffMessageWhenTypeIsText() {
         OrderGroupChatPullService pull = new OrderGroupChatPullService(
-                new OrderImportProperties(), new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper(), null, null, null, null);
+                new OrderImportProperties(), new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper(), null, null, null);
         String json = """
                 {"messages":[
                   {"text":"发件人：甲13900000000\\n收件人1：乙13800000000\\n地址：浙江省杭州市萧山区瓜沥镇党山路182号\\n产品：\\n全羊 1件","type":"text","createTime":2000}
@@ -1313,7 +1313,7 @@ class OrderImportP0Test {
     @Test
     void groupChatPullSkipsBotAndKeepsLastCustomerMessage() {
         OrderGroupChatPullService pull = new OrderGroupChatPullService(
-                new OrderImportProperties(), new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper(), null, null, null, null);
+                new OrderImportProperties(), new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper(), null, null, null);
         String orderV1 = "发件人：甲13900000001\\n收件人1：乙13800000001\\n地址：浙江省杭州市萧山区瓜沥镇党山路1号\\n产品：\\n全羊 1件\\n积分到：13900000001";
         String orderV2 = "发件人：甲13900000001\\n收件人1：乙13800000001\\n地址：浙江省杭州市萧山区瓜沥镇党山路182号\\n产品：\\n全羊 2件\\n积分到：13900000001";
         String json = """
@@ -1632,7 +1632,7 @@ class OrderImportP0Test {
         OrderImportProperties props = new OrderImportProperties();
         props.setChatPullCommand("auto");
         OrderGroupChatPullService pull = new OrderGroupChatPullService(
-                props, new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper(), null, null, null, null);
+                props, new OrderTextParser(), new com.fasterxml.jackson.databind.ObjectMapper(), null, null, null);
         String exe = pull.resolveDwsExecutable();
         assertTrue(exe != null && !exe.isBlank());
         // 本机有 qwenworkcn 时，应解析到 dws-core，而不是裸 dws
