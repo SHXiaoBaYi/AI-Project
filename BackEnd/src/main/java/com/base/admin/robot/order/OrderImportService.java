@@ -429,6 +429,10 @@ public class OrderImportService {
         return orderInboxService.loadPreviousPeriodTexts(conversationId);
     }
 
+    public OrderShipPeriod.Range previousPeriodRange(String conversationId) {
+        return orderInboxService.previousPeriodRange(conversationId);
+    }
+
     /**
      * 汇总本群「上一段 A/B」窗口内已收录订单并出表（与时段调度、发货单私聊窗口一致）。
      * 主数据源为 @ 收集落库（inbox / 群消息库）；不做「上次成功→现在」扩窗。

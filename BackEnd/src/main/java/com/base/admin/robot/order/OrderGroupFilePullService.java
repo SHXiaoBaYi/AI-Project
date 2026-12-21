@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.DataFormatException;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
@@ -71,6 +72,15 @@ public class OrderGroupFilePullService {
             .connectTimeout(Duration.ofSeconds(4))
             .followRedirects(HttpClient.Redirect.NEVER)
             .build();
+
+    private final Map<String, CachedToken> tokenCache = new ConcurrentHashMap<>();
+    private final Map<String, String> unionIdCache = new ConcurrentHashMap<>();
+
+    private record CachedToken(String token, Instant expireAt) {
+        boolean alive() {
+            return StringUtils.hasText(token) && expireAt != null && Instant.now().isBefore(expireAt);
+        }
+    }
 
     /**
      * 签名头跟哪一跳走。
@@ -186,6 +196,11 @@ public class OrderGroupFilePullService {
     }
 
     public FilePull pullWindowFiles(String openConversationId, LocalDateTime windowStart) {
+        // 下单群订单只从已收录的 @ 消息出表，不再拉群文件、不再申请 downloadInfos。
+        return new FilePull(List.of(), "", true);
+    }
+
+    private FilePull pullWindowFilesUnused(String openConversationId, LocalDateTime windowStart) {
         if (!StringUtils.hasText(openConversationId) || windowStart == null) {
             return new FilePull(List.of(), "", true);
         }
@@ -1299,6 +1314,11 @@ public class OrderGroupFilePullService {
     }
 
     private String accessToken(DingTalkAppService.Credential credential) throws Exception {
+        String cacheKey = "new:" + credential.clientId();
+        CachedToken cached = tokenCache.get(cacheKey);
+        if (cached != null && cached.alive()) {
+            return cached.token();
+        }
         ObjectNode body = objectMapper.createObjectNode();
         body.put("appKey", credential.clientId());
         body.put("appSecret", credential.clientSecret());
@@ -1314,12 +1334,18 @@ public class OrderGroupFilePullService {
         if (!StringUtils.hasText(token)) {
             throw new IllegalStateException("获取钉钉访问凭证失败");
         }
+        rememberToken(cacheKey, token, json.path("expireIn").asLong(json.path("expire_in").asLong(7200)));
         return token;
     }
 
     private String oldAccessToken(DingTalkAppService.Credential cred) throws Exception {
         if (cred == null) {
             return "";
+        }
+        String cacheKey = "old:" + cred.clientId();
+        CachedToken cached = tokenCache.get(cacheKey);
+        if (cached != null && cached.alive()) {
+            return cached.token();
         }
         String url = "https://oapi.dingtalk.com/gettoken?appkey=" + enc(cred.clientId())
                 + "&appsecret=" + enc(cred.clientSecret());
@@ -1330,12 +1356,25 @@ public class OrderGroupFilePullService {
                 .build();
         HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
         JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
-        return json.path("access_token").asText("");
+        String token = json.path("access_token").asText("");
+        if (StringUtils.hasText(token)) {
+            rememberToken(cacheKey, token, json.path("expires_in").asLong(json.path("expireIn").asLong(7200)));
+        }
+        return token;
+    }
+
+    private void rememberToken(String cacheKey, String token, long expireSeconds) {
+        long live = Math.max(60, expireSeconds - 300);
+        tokenCache.put(cacheKey, new CachedToken(token, Instant.now().plusSeconds(live)));
     }
 
     private String unionIdOf(String accessToken, String userId) {
         if (!StringUtils.hasText(accessToken) || !StringUtils.hasText(userId)) {
             return "";
+        }
+        String cached = unionIdCache.get(userId.trim());
+        if (StringUtils.hasText(cached)) {
+            return cached;
         }
         try {
             ObjectNode body = objectMapper.createObjectNode();
@@ -1348,7 +1387,11 @@ public class OrderGroupFilePullService {
                     .build();
             HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
             JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
-            return json.path("result").path("unionid").asText("");
+            String unionId = json.path("result").path("unionid").asText("");
+            if (StringUtils.hasText(unionId)) {
+                unionIdCache.put(userId.trim(), unionId);
+            }
+            return unionId;
         } catch (Exception ex) {
             return "";
         }

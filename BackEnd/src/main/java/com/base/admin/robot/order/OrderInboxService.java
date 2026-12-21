@@ -269,8 +269,13 @@ public class OrderInboxService {
      * 发货单单聊与下单群时段导出共用。
      */
     public PeriodLoad loadPreviousPeriodTexts(String conversationId) {
-        OrderShipPeriod.Range range = OrderShipPeriod.previous(LocalDateTime.now(), listPeriods(conversationId));
+        OrderShipPeriod.Range range = previousPeriodRange(conversationId);
         return loadRange(conversationId, range);
+    }
+
+    /** 只算上一段起止，不读群文件、不拉订单正文。 */
+    public OrderShipPeriod.Range previousPeriodRange(String conversationId) {
+        return OrderShipPeriod.previous(LocalDateTime.now(), listPeriods(conversationId));
     }
 
     /** 加单完毕要核对的时段：结束后 1 小时内对上一段，其后对当前段。 */
@@ -465,8 +470,7 @@ public class OrderInboxService {
         }
         AddonMarks addon = addonMarks(conversationId, range.start(), range.endExclusive());
         fillCollected(conversationId, range.start(), range.endExclusive(), chron, times, addon);
-        String fileNote = appendGroupSpaceFiles(chron, times, conversationId, range.start(), addon);
-        return new PeriodLoad(chron, range, fileNote, times);
+        return new PeriodLoad(chron, range, "", times);
     }
 
     /**

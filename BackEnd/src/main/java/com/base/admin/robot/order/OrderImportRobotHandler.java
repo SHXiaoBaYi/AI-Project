@@ -151,10 +151,10 @@ public class OrderImportRobotHandler {
                     orderInboxService.markPeriodConsumed(conversationId,
                             collected.range().start(), collected.range().endExclusive());
                 } else if (!shipChat) {
-                    OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(conversationId);
-                    orderInboxService.markPeriodConsumed(conversationId, period.range().start(), period.range().endExclusive());
+                    OrderShipPeriod.Range period = orderImportService.previousPeriodRange(conversationId);
+                    orderInboxService.markPeriodConsumed(conversationId, period.start(), period.endExclusive());
                     orderInboxService.markSuccess(conversationId,
-                            "period=" + period.range().code()
+                            "period=" + period.code()
                                     + ",lines=" + generated.batch().getLines().size()
                                     + ",ok=" + generated.batch().importableCount());
                 }
@@ -211,17 +211,17 @@ public class OrderImportRobotHandler {
      */
     public String exportGroupWindowSilent(String openConversationId) {
         try {
-            OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(openConversationId);
+            OrderShipPeriod.Range period = orderImportService.previousPeriodRange(openConversationId);
             OrderImportService.GeneratedFiles generated = orderImportService.generateForGroupWindow(openConversationId);
             if (generated.batch().getLines().isEmpty()) {
                 return "窗口内无订单";
             }
-            String bizDate = OrderShipPeriod.tradeDate(period.range())
+            String bizDate = OrderShipPeriod.tradeDate(period)
                     .format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
-            String periodCode = period.range().code();
+            String periodCode = period.code();
             String reportFail = deliverPeriodReports(generated, openConversationId, bizDate, periodCode);
-            if (period.range().endExclusive().toLocalTime().equals(OrderShipPeriod.BUSINESS_DAY_EDGE)) {
-                String businessDay = period.range().start().toLocalDate()
+            if (period.endExclusive().toLocalTime().equals(OrderShipPeriod.BUSINESS_DAY_EDGE)) {
+                String businessDay = period.start().toLocalDate()
                         .format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
                 persistDailyProductSummaryArtifacts(openConversationId, businessDay);
             }
@@ -240,7 +240,7 @@ public class OrderImportRobotHandler {
             }
             sendExportGap(openConversationId, generated.batch());
             sendRuleHint(openConversationId);
-            orderInboxService.markPeriodConsumed(openConversationId, period.range().start(), period.range().endExclusive());
+            orderInboxService.markPeriodConsumed(openConversationId, period.start(), period.endExclusive());
             orderInboxService.markSuccess(openConversationId,
                     "period=" + periodCode
                             + ",lines=" + generated.batch().getLines().size()
@@ -400,8 +400,8 @@ public class OrderImportRobotHandler {
             if (!delivery.ok()) {
                 return "失败：" + delivery.message();
             }
-            OrderInboxService.PeriodLoad period = orderImportService.previousPeriodOf(conversationId);
-            orderInboxService.markPeriodConsumed(conversationId, period.range().start(), period.range().endExclusive());
+            OrderShipPeriod.Range period = orderImportService.previousPeriodRange(conversationId);
+            orderInboxService.markPeriodConsumed(conversationId, period.start(), period.endExclusive());
             return delivery.message();
         } catch (Exception ex) {
             log.warn("period ship export failed cid={}: {}", conversationId, ex.getMessage(), ex);

@@ -59,12 +59,12 @@ public class OrderPeriodExportScheduler {
         fireGroupAddon(now, rule, previous);
         String fireKey = "R" + rule.getId() + "|" + FIRE.format(previous.endExclusive());
         if (!tryClaimFire(fireKey, previous)) {
-            runGroupErpExports(rule);
+            runGroupErpExports(rule, previous);
             return;
         }
         log.info("order period export fire key={} rule={} period={} {} ~ {}",
                 fireKey, rule.getId(), previous.code(), previous.start(), previous.endExclusive());
-        runGroupErpExports(rule);
+        runGroupErpExports(rule, previous);
     }
 
     /**
@@ -87,9 +87,14 @@ public class OrderPeriodExportScheduler {
         }
     }
 
-    private void runGroupErpExports(RobotOrderImportRuleVO rule) {
+    private void runGroupErpExports(RobotOrderImportRuleVO rule, OrderShipPeriod.Range previous) {
+        if (previous == null) {
+            return;
+        }
         String keyword = rule.getGroupTitleKeyword();
         List<Map<String, Object>> groups = configService.listMatchedGroups(keyword);
+        String bizDate = OrderShipPeriod.tradeDate(previous).format(DAY);
+        String periodCode = previous.code();
         for (Map<String, Object> g : groups) {
             String cid = str(g.get("open_conversation_id"));
             if (!StringUtils.hasText(cid)) {
@@ -98,12 +103,7 @@ public class OrderPeriodExportScheduler {
             if (!rule.getId().equals(configService.matchRuleId(cid))) {
                 continue;
             }
-            OrderInboxService.PeriodLoad period = orderImportServicePeriod(cid);
-            if (period == null || period.range() == null) {
-                continue;
-            }
-            String bizDate = OrderShipPeriod.tradeDate(period.range()).format(DAY);
-            String periodCode = period.range().code();
+            // 已推送则跳过。时段起止用规则窗口计算，巡检不再读群文件。
             if (structuredStoreService.artifactAlreadySent("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode)) {
                 continue;
             }
@@ -162,10 +162,6 @@ public class OrderPeriodExportScheduler {
                 log.warn("addon period export failed cid={}: {}", cid, ex.getMessage());
             }
         }
-    }
-
-    private OrderInboxService.PeriodLoad orderImportServicePeriod(String cid) {
-        return orderImportRobotHandler.previousPeriod(cid);
     }
 
     static boolean isEmptyWindow(String result) {
