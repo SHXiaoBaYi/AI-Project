@@ -36,6 +36,7 @@ public class OrderDingTalkChatClient {
     private final DingTalkProperties dingTalkProperties;
     private final ObjectMapper objectMapper;
     private final OrderImportProperties properties;
+    private final com.base.admin.service.DingTalkOpenApiGuard openApiGuard;
 
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -140,7 +141,7 @@ public class OrderDingTalkChatClient {
                 .header("x-acs-dingtalk-access-token", token)
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         String raw = response.body() == null ? "" : response.body();
         if (!StringUtils.hasText(raw)) {
             ObjectNode empty = objectMapper.createObjectNode();
@@ -237,7 +238,7 @@ public class OrderDingTalkChatClient {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
         String token = json.path("accessToken").asText("");
         if (!StringUtils.hasText(token)) {
@@ -279,5 +280,11 @@ public class OrderDingTalkChatClient {
         }
         String msg = json.path("message").asText(json.path("errmsg").asText(json.path("code").asText("")));
         return msg == null ? "" : msg;
+    }
+
+    private <T> HttpResponse<T> dingSend(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+            throws java.io.IOException, InterruptedException {
+        openApiGuard.beforeCall(request.uri().toString());
+        return http.send(request, handler);
     }
 }

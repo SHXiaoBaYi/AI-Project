@@ -29,6 +29,7 @@ public class DingTalkJsapiService {
 
     private final DingTalkAppService dingTalkAppService;
     private final ObjectMapper objectMapper;
+    private final DingTalkOpenApiGuard openApiGuard;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
     private final AtomicReference<CachedTicket> ticketCache = new AtomicReference<>();
@@ -87,7 +88,7 @@ public class DingTalkJsapiService {
                 .timeout(Duration.ofSeconds(15))
                 .GET()
                 .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
         if (json.path("errcode").asInt(-1) != 0) {
             throw new BusinessException("获取 jsapi_ticket 失败：" + json.path("errmsg").asText("unknown"));
@@ -112,7 +113,7 @@ public class DingTalkJsapiService {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
                 .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
         String token = json.path("accessToken").asText("");
         if (!StringUtils.hasText(token)) {
@@ -121,7 +122,7 @@ public class DingTalkJsapiService {
                     + URLEncoder.encode(credential.clientId(), StandardCharsets.UTF_8)
                     + "&appsecret=" + URLEncoder.encode(credential.clientSecret(), StandardCharsets.UTF_8);
             HttpRequest req2 = HttpRequest.newBuilder().uri(URI.create(legacy)).timeout(Duration.ofSeconds(15)).GET().build();
-            HttpResponse<String> res2 = http.send(req2, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> res2 = dingSend(req2, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             JsonNode j2 = objectMapper.readTree(res2.body() == null ? "{}" : res2.body());
             token = j2.path("access_token").asText("");
             if (!StringUtils.hasText(token)) {
@@ -152,5 +153,11 @@ public class DingTalkJsapiService {
     }
 
     private record CachedTicket(String ticket, long expireAtMs) {
+    }
+
+    private <T> HttpResponse<T> dingSend(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+            throws java.io.IOException, InterruptedException {
+        openApiGuard.beforeCall(request.uri().toString());
+        return http.send(request, handler);
     }
 }

@@ -31,6 +31,7 @@ public class OrderDingTalkFileClient {
     private final DingTalkProperties dingTalkProperties;
     private final ObjectMapper objectMapper;
     private final OrderShipRobotService orderShipRobotService;
+    private final com.base.admin.service.DingTalkOpenApiGuard openApiGuard;
 
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -71,7 +72,7 @@ public class OrderDingTalkFileClient {
                     .header("x-acs-dingtalk-access-token", token)
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                     .build();
-            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
             JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
             String url = json.path("downloadUrl").asText("");
             if (!StringUtils.hasText(url)) {
@@ -109,7 +110,7 @@ public class OrderDingTalkFileClient {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
         String token = json.path("accessToken").asText("");
         if (!StringUtils.hasText(token)) {
@@ -130,5 +131,11 @@ public class OrderDingTalkFileClient {
                     dingTalkProperties.getClientId().trim(), dingTalkProperties.getClientSecret().trim());
         }
         return null;
+    }
+
+    private <T> HttpResponse<T> dingSend(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+            throws java.io.IOException, InterruptedException {
+        openApiGuard.beforeCall(request.uri().toString());
+        return http.send(request, handler);
     }
 }

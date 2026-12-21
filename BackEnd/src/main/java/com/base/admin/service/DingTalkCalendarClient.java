@@ -44,6 +44,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 @RequiredArgsConstructor
@@ -58,7 +59,15 @@ public class DingTalkCalendarClient {
     private final OrderErpRobotService orderErpRobotService;
     private final ObjectMapper objectMapper;
     private final JdbcTemplate jdbc;
+    private final DingTalkOpenApiGuard openApiGuard;
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build();
+    private final Map<String, CachedToken> tokenCache = new ConcurrentHashMap<>();
+
+    private record CachedToken(String token, long expireAtMs) {
+        boolean alive() {
+            return StringUtils.hasText(token) && expireAtMs > System.currentTimeMillis();
+        }
+    }
 
     public CalendarCall createEvent(String unionId, String title, String description, LocalDateTime start,
                                     int durationMin, String location) {
@@ -127,7 +136,7 @@ public class DingTalkCalendarClient {
                     .header("x-acs-dingtalk-access-token", token)
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 300) {
                 return CalendarCall.fail("钉钉创建日程失败：" + response.body(), response.body());
             }
@@ -562,7 +571,7 @@ public class DingTalkCalendarClient {
                 .header("Content-Type", "application/json; charset=utf-8")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
                 .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (response.statusCode() >= 300) {
             throw new BusinessException("sessionWebhook HTTP " + response.statusCode()
                     + ": " + abbreviate(response.body(), 180));
@@ -1156,7 +1165,7 @@ public class DingTalkCalendarClient {
                     .header("x-acs-dingtalk-access-token", token)
                     .DELETE()
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 300) {
                 return CalendarCall.fail("钉钉取消日程失败：" + response.body(), response.body());
             }
@@ -1214,7 +1223,7 @@ public class DingTalkCalendarClient {
                     .header("x-acs-dingtalk-access-token", token)
                     .PUT(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 300) {
                 return CalendarCall.fail("钉钉更新日程失败：" + response.body(), response.body());
             }
@@ -1404,7 +1413,7 @@ public class DingTalkCalendarClient {
                     .header("x-acs-dingtalk-access-token", token)
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
             JsonNode json = objectMapper.readTree(response.body());
             if (response.statusCode() >= 300) {
                 return new BusySchedule(unionId, "查询闲忙失败：" + briefDingError(json, response.body()), List.of());
@@ -1483,6 +1492,11 @@ public class DingTalkCalendarClient {
         if (credential == null) {
             throw new BusinessException("钉钉未配置。请到「系统管理 → 钉钉应用配置」填写并启用");
         }
+        String cacheKey = "new:" + credential.clientId();
+        CachedToken cached = tokenCache.get(cacheKey);
+        if (cached != null && cached.alive()) {
+            return cached.token();
+        }
         ObjectNode body = objectMapper.createObjectNode();
         body.put("appKey", credential.clientId());
         body.put("appSecret", credential.clientSecret());
@@ -1492,26 +1506,44 @@ public class DingTalkCalendarClient {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         JsonNode json = objectMapper.readTree(response.body());
         String token = json.path("accessToken").asText("");
         if (!StringUtils.hasText(token)) {
             throw new BusinessException("获取钉钉访问凭证失败：" + briefDingError(json, response.body()));
         }
+        rememberToken(cacheKey, token, json.path("expireIn").asLong(json.path("expire_in").asLong(7200)));
         return token;
     }
 
     private String legacyToken(DingTalkAppService.Credential credential) throws Exception {
+        String cacheKey = "old:" + credential.clientId();
+        CachedToken cached = tokenCache.get(cacheKey);
+        if (cached != null && cached.alive()) {
+            return cached.token();
+        }
         String url = "https://oapi.dingtalk.com/gettoken?appkey=" + encode(credential.clientId())
                 + "&appsecret=" + encode(credential.clientSecret());
         HttpRequest request = HttpRequest.newBuilder().uri(URI.create(url)).timeout(Duration.ofSeconds(10)).GET().build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         JsonNode json = objectMapper.readTree(response.body());
         String token = json.path("access_token").asText("");
         if (!StringUtils.hasText(token)) {
             throw new BusinessException("获取钉钉访问凭证失败：" + briefDingError(json, response.body()));
         }
+        rememberToken(cacheKey, token, json.path("expires_in").asLong(json.path("expireIn").asLong(7200)));
         return token;
+    }
+
+    private void rememberToken(String cacheKey, String token, long expireSeconds) {
+        long live = Math.max(60, expireSeconds - 300);
+        tokenCache.put(cacheKey, new CachedToken(token, System.currentTimeMillis() + live * 1000L));
+    }
+
+    private <T> HttpResponse<T> dingSend(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+            throws java.io.IOException, InterruptedException {
+        openApiGuard.beforeCall(request.uri().toString());
+        return httpClient.send(request, handler);
     }
 
     /** 钉钉通讯录手机号：去掉空格、横线、+86，只留 11 位大陆号码。 */
@@ -1783,7 +1815,7 @@ public class DingTalkCalendarClient {
                 }
             }
         }
-        HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(builder.build(), HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() >= 300) {
             throw new BusinessException("钉盘 OSS 上传失败 HTTP " + response.statusCode()
                     + "：" + cut(response.body(), 160));
@@ -1857,7 +1889,7 @@ public class DingTalkCalendarClient {
                 .header("x-acs-dingtalk-access-token", token)
                 .GET()
                 .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         JsonNode json = objectMapper.readTree(response.body() == null || response.body().isBlank() ? "{}" : response.body());
         if (response.statusCode() >= 300) {
             throw new BusinessException(dingHttpFail(response.statusCode(), url, json, response.body()));
@@ -1878,7 +1910,7 @@ public class DingTalkCalendarClient {
                 .header("x-acs-dingtalk-access-token", token)
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         JsonNode json = objectMapper.readTree(response.body() == null || response.body().isBlank() ? "{}" : response.body());
         if (response.statusCode() >= 300) {
             throw new BusinessException(dingHttpFail(response.statusCode(), url, json, response.body()));
@@ -1963,7 +1995,7 @@ public class DingTalkCalendarClient {
                 .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray()))
                 .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         JsonNode json = objectMapper.readTree(response.body());
         assertDingOk(json, "上传简历到钉钉失败");
         String mediaId = json.path("media_id").asText("");
@@ -1989,7 +2021,7 @@ public class DingTalkCalendarClient {
                 .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
                 .POST(HttpRequest.BodyPublishers.ofString(form.toString()))
                 .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         return objectMapper.readTree(response.body());
     }
 
@@ -1999,7 +2031,7 @@ public class DingTalkCalendarClient {
                 .timeout(Duration.ofSeconds(10))
                 .GET()
                 .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         return objectMapper.readTree(response.body());
     }
 
@@ -2010,7 +2042,7 @@ public class DingTalkCalendarClient {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         return objectMapper.readTree(response.body());
     }
 

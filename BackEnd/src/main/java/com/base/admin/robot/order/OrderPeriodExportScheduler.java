@@ -1,6 +1,7 @@
 package com.base.admin.robot.order;
 
 import com.base.admin.domain.vo.RobotOrderImportRuleVO;
+import com.base.admin.service.DingTalkOpenApiGuard;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -13,6 +14,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A/B 时段边界任务：下单群按该规则自己的时间段，上一段到点后回群推送下载ERP、报单、审单。
@@ -28,16 +30,23 @@ public class OrderPeriodExportScheduler {
     static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final DateTimeFormatter FIRE = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm");
+    static final long FAIL_COOL_MS = 15 * 60_000L;
 
     private final OrderImportConfigService configService;
     private final OrderImportRobotHandler orderImportRobotHandler;
     private final OrderStructuredStoreService structuredStoreService;
     private final JdbcTemplate jdbc;
     private final OrderCollectGate collectGate;
+    private final DingTalkOpenApiGuard openApiGuard;
+
+    private final Map<String, Long> retryAfter = new ConcurrentHashMap<>();
 
     @Scheduled(cron = "${robot.order-import.tick-cron:0 * * * * ?}",
             zone = "${robot.order-import.daily-zone:Asia/Shanghai}")
     public void tickPeriodEdges() {
+        if (openApiGuard != null && openApiGuard.tripped()) {
+            return;
+        }
         LocalDateTime now = LocalDateTime.now(ZONE);
         List<RobotOrderImportRuleVO> rules = configService.listRules();
         for (RobotOrderImportRuleVO rule : rules) {
@@ -107,6 +116,10 @@ public class OrderPeriodExportScheduler {
             if (structuredStoreService.artifactAlreadySent("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode)) {
                 continue;
             }
+            String coolKey = "ERP_PERIOD_PUSH|" + cid + "|" + bizDate + "|" + periodCode;
+            if (cooling(coolKey)) {
+                continue;
+            }
             try {
                 collectGate.await(cid);
                 String result = orderImportRobotHandler.exportGroupWindowSilent(cid);
@@ -115,6 +128,7 @@ public class OrderPeriodExportScheduler {
                             "ERP-period-push.marker", "text/plain", new byte[0], cid);
                     structuredStoreService.markArtifactPushed("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
                             true, "empty");
+                    retryAfter.remove(coolKey);
                     continue;
                 }
                 boolean ok = isExportSuccess(result);
@@ -122,10 +136,16 @@ public class OrderPeriodExportScheduler {
                         "ERP-period-push.marker", "text/plain", new byte[0], cid);
                 structuredStoreService.markArtifactPushed("ERP_PERIOD_PUSH", cid, "", bizDate, periodCode,
                         ok, ok ? "" : nullToEmpty(result));
+                if (ok) {
+                    retryAfter.remove(coolKey);
+                } else {
+                    rememberFail(coolKey);
+                }
                 configService.markRuleRun(rule.getId(),
                         "period " + periodCode + " cid=" + cid + " result=" + nullToEmpty(result));
             } catch (Exception ex) {
                 log.warn("group erp period export failed cid={}: {}", cid, ex.getMessage());
+                rememberFail(coolKey);
             }
         }
     }
@@ -147,19 +167,30 @@ public class OrderPeriodExportScheduler {
             if (structuredStoreService.artifactAlreadySent("ERP_ADDON_PUSH", cid, "", bizDate, periodCode)) {
                 continue;
             }
+            String coolKey = "ERP_ADDON_PUSH|" + cid + "|" + bizDate + "|" + periodCode;
+            if (cooling(coolKey)) {
+                continue;
+            }
             try {
                 collectGate.await(cid);
                 String result = orderImportRobotHandler.exportAddon(cid, previous);
                 if (result != null && result.startsWith("失败")) {
                     log.warn("addon period export failed cid={}: {}", cid, result);
+                    structuredStoreService.saveArtifact("ERP_ADDON_PUSH", cid, "", bizDate, periodCode,
+                            "ERP-addon-push.marker", "text/plain", new byte[0], cid);
+                    structuredStoreService.markArtifactPushed("ERP_ADDON_PUSH", cid, "", bizDate, periodCode,
+                            false, result);
+                    rememberFail(coolKey);
                     continue;
                 }
                 structuredStoreService.saveArtifact("ERP_ADDON_PUSH", cid, "", bizDate, periodCode,
                         "ERP-addon-push.marker", "text/plain", new byte[0], cid);
                 structuredStoreService.markArtifactPushed("ERP_ADDON_PUSH", cid, "", bizDate, periodCode,
                         true, isEmptyWindow(result) ? "empty" : "");
+                retryAfter.remove(coolKey);
             } catch (Exception ex) {
                 log.warn("addon period export failed cid={}: {}", cid, ex.getMessage());
+                rememberFail(coolKey);
             }
         }
     }
@@ -176,6 +207,15 @@ public class OrderPeriodExportScheduler {
             return false;
         }
         return !result.contains("文件发送失败");
+    }
+
+    private boolean cooling(String key) {
+        Long until = retryAfter.get(key);
+        return until != null && until > System.currentTimeMillis();
+    }
+
+    private void rememberFail(String key) {
+        retryAfter.put(key, System.currentTimeMillis() + FAIL_COOL_MS);
     }
 
     private static String str(Object o) {

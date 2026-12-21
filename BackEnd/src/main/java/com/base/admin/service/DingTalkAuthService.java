@@ -25,6 +25,7 @@ public class DingTalkAuthService {
 
     private final DingTalkAppService dingTalkAppService;
     private final ObjectMapper objectMapper;
+    private final DingTalkOpenApiGuard openApiGuard;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
     public UserProfile resolveByAuthCode(String authCode) {
@@ -148,7 +149,7 @@ public class DingTalkAuthService {
                 .header("x-acs-dingtalk-access-token", userAccessToken)
                 .GET()
                 .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
         if (response.statusCode() >= 400) {
             String err = firstNonBlank(json.path("message").asText(""), json.path("errmsg").asText(""), "HTTP " + response.statusCode());
@@ -174,7 +175,7 @@ public class DingTalkAuthService {
         if (StringUtils.hasText(userToken)) {
             builder.header("x-acs-dingtalk-access-token", userToken);
         }
-        HttpResponse<String> response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> response = dingSend(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         return objectMapper.readTree(response.body() == null ? "{}" : response.body());
     }
 
@@ -209,5 +210,11 @@ public class DingTalkAuthService {
             return new UserProfile(unionId, "", nick == null ? "" : nick, mobile == null ? "" : mobile,
                     avatar == null ? "" : avatar);
         }
+    }
+
+    private <T> HttpResponse<T> dingSend(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+            throws java.io.IOException, InterruptedException {
+        openApiGuard.beforeCall(request.uri().toString());
+        return http.send(request, handler);
     }
 }

@@ -3,6 +3,7 @@ package com.base.admin.robot.order;
 import com.base.admin.config.DingTalkProperties;
 import com.base.admin.service.AiChatService;
 import com.base.admin.service.DingTalkAppService;
+import com.base.admin.service.DingTalkOpenApiGuard;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -60,6 +61,7 @@ public class OrderGroupFilePullService {
     private final OrderFileContentParser fileParser;
     private final AiChatService aiChatService;
     private final OrderImportProperties properties;
+    private final DingTalkOpenApiGuard openApiGuard;
 
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -1209,7 +1211,7 @@ public class OrderGroupFilePullService {
                 .header("x-acs-dingtalk-access-token", token)
                 .GET()
                 .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         String raw = response.body() == null ? "" : response.body();
         JsonNode json = objectMapper.readTree(StringUtils.hasText(raw) ? raw : "{}");
         if (response.statusCode() >= 400 && json instanceof ObjectNode obj) {
@@ -1226,7 +1228,7 @@ public class OrderGroupFilePullService {
                 .header("x-acs-dingtalk-access-token", token)
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         String raw = response.body() == null ? "" : response.body();
         JsonNode json = objectMapper.readTree(StringUtils.hasText(raw) ? raw : "{}");
         if (response.statusCode() >= 400 && json instanceof ObjectNode obj) {
@@ -1250,7 +1252,7 @@ public class OrderGroupFilePullService {
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                 .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
         String token = json.path("accessToken").asText("");
         if (!StringUtils.hasText(token)) {
@@ -1276,7 +1278,7 @@ public class OrderGroupFilePullService {
                 .timeout(Duration.ofSeconds(10))
                 .GET()
                 .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
         JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
         String token = json.path("access_token").asText("");
         if (StringUtils.hasText(token)) {
@@ -1307,7 +1309,7 @@ public class OrderGroupFilePullService {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
                     .build();
-            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = dingSend(request, HttpResponse.BodyHandlers.ofString());
             JsonNode json = objectMapper.readTree(response.body() == null ? "{}" : response.body());
             String unionId = json.path("result").path("unionid").asText("");
             if (StringUtils.hasText(unionId)) {
@@ -1339,6 +1341,12 @@ public class OrderGroupFilePullService {
             return null;
         }
         return stored;
+    }
+
+    private <T> HttpResponse<T> dingSend(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+            throws java.io.IOException, InterruptedException {
+        openApiGuard.beforeCall(request.uri().toString());
+        return http.send(request, handler);
     }
 
     private static String enc(String value) {
