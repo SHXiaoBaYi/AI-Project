@@ -39,6 +39,12 @@ public class OrderGroupRecallWatch {
 
     private final Map<String, Process> running = new ConcurrentHashMap<>();
     private final Map<String, Boolean> ready = new ConcurrentHashMap<>();
+    private final Map<String, Long> startedAt = new ConcurrentHashMap<>();
+    private final Map<String, FailState> fails = new ConcurrentHashMap<>();
+    private volatile boolean authDown;
+
+    record FailState(int count, long nextRetryAt) {
+    }
 
     @Scheduled(fixedDelay = 60_000, initialDelay = 20_000)
     public void reconcile() {
@@ -50,7 +56,12 @@ public class OrderGroupRecallWatch {
             return;
         }
         if (!authService.check().authenticated()) {
+            authDown = true;
             return;
+        }
+        if (authDown) {
+            fails.clear();
+            authDown = false;
         }
         profileSync.ensureKnownGroups();
         List<String> groups;
@@ -74,6 +85,9 @@ public class OrderGroupRecallWatch {
             if (current != null && current.isAlive()) {
                 continue;
             }
+            if (!dueForRetry(id, System.currentTimeMillis())) {
+                continue;
+            }
             start(dws, id);
         }
     }
@@ -85,6 +99,8 @@ public class OrderGroupRecallWatch {
         });
         running.clear();
         ready.clear();
+        startedAt.clear();
+        fails.clear();
     }
 
     /** 给王方扬看的订阅状态。登录失效时三个群都还没订上。 */
@@ -102,6 +118,10 @@ public class OrderGroupRecallWatch {
         }
         if (process != null && process.isAlive()) {
             return "正在连接";
+        }
+        FailState fail = fails.get(cid);
+        if (fail != null && System.currentTimeMillis() < fail.nextRetryAt()) {
+            return "订阅失败，稍后重试";
         }
         return "未订阅";
     }
@@ -132,11 +152,13 @@ public class OrderGroupRecallWatch {
             enrich(builder);
             Process process = builder.start();
             running.put(conversationId, process);
+            startedAt.put(conversationId, System.currentTimeMillis());
             log.info("watching group message recall cid={}", conversationId);
             Thread thread = new Thread(() -> read(conversationId, process), "order-recall-" + conversationId.hashCode());
             thread.setDaemon(true);
             thread.start();
         } catch (Exception ex) {
+            rememberFailure(conversationId, false, 0L);
             log.warn("start group recall watch failed cid={}: {}", conversationId, ex.getMessage());
         }
     }
@@ -169,12 +191,58 @@ public class OrderGroupRecallWatch {
         } catch (Exception ex) {
             log.warn("group recall watch read failed cid={}: {}", conversationId, ex.getMessage());
         } finally {
+            boolean wasReady = Boolean.TRUE.equals(ready.get(conversationId));
+            Long started = startedAt.get(conversationId);
+            long livedMs = started == null ? 0L : Math.max(0L, System.currentTimeMillis() - started);
             running.remove(conversationId, process);
             ready.remove(conversationId);
+            startedAt.remove(conversationId);
+            rememberFailure(conversationId, wasReady, livedMs);
             if (process.isAlive()) {
                 process.destroy();
             }
         }
+    }
+
+    boolean dueForRetry(String conversationId, long now) {
+        FailState fail = fails.get(conversationId);
+        return fail == null || now >= fail.nextRetryAt();
+    }
+
+    void rememberFailure(String conversationId, boolean wasReady, long livedMs) {
+        if (!StringUtils.hasText(conversationId)) {
+            return;
+        }
+        if (stable(wasReady, livedMs)) {
+            fails.remove(conversationId);
+            return;
+        }
+        int count = 1;
+        FailState previous = fails.get(conversationId);
+        if (previous != null) {
+            count = previous.count() + 1;
+        }
+        long delay = backoffMs(count);
+        fails.put(conversationId, new FailState(count, System.currentTimeMillis() + delay));
+        log.warn("group recall watch stopped cid={} ready={} livedMs={} retryInMs={}",
+                conversationId, wasReady, livedMs, delay);
+    }
+
+    static boolean stable(boolean wasReady, long livedMs) {
+        return wasReady && livedMs >= 120_000L;
+    }
+
+    static long backoffMs(int count) {
+        if (count <= 1) {
+            return 120_000L;
+        }
+        if (count == 2) {
+            return 300_000L;
+        }
+        if (count == 3) {
+            return 900_000L;
+        }
+        return 1_800_000L;
     }
 
     static String recalledMessageId(String line) {
