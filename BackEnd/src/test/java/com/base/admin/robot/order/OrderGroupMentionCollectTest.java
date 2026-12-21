@@ -61,6 +61,19 @@ class OrderGroupMentionCollectTest {
                 """;
         assertEquals(labeled.trim(), collector.prepareMentionText(labeled));
 
+        String memberLabel = """
+                发件人：杨继军13970080919
+                收件人：里斯17770089897
+                地址：江西省南昌市紫金城9幢1单元903室
+                产品：
+                冰碴全羊 1件
+                新办会员/积分到：徐中华13382276068
+                营业员：小雪
+                """;
+        String memberStored = collector.prepareMentionText(memberLabel);
+        assertTrue(memberStored.contains("新办会员/积分到：徐中华13382276068"), memberStored);
+        assertFalse(memberStored.contains("积分到：韩新刚"), memberStored);
+
         int before = calls.get();
         assertEquals("报单", collector.prepareMentionText("报单"));
         assertEquals("审单", collector.prepareMentionText("审单"));

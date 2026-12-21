@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 /**
  * 散客回给业务的原文只有一条规则：已经被收进字段的，不原样返回；没被收进字段的，原样返回。
  * 字段是发件人、收件人、地址、商品、会员、营业员。
- * 款已付按原文那一行返回。会员从「积分」「新办会员」或「新办会员/积分」认出时，标签保持原文，不改成「积分到」。
+ * 款已付按原文那一行返回。原文里有「新办会员」时，这个标签保持原文，不改成「积分到」。单独的「积分」也保持原文。
  * 提货、寄存、扣卡、对公支付、现金不是这些字段，也不是必填。没有就不收集，有就原样留下。
  * 门禁、送货交代这类没收进字段的句子，不进入追问，按原句回给业务。
  */
@@ -96,25 +96,25 @@ final class OrderRetailExtras {
                 || DISTRICT_ONLY.matcher(text).matches();
     }
 
-    /** 款已付原样返回。标签是「积分」「新办会员」或「新办会员/积分」时也原样返回，不改成积分到。 */
+    /** 款已付原样返回。原文有「新办会员」时整行留下。单独的「积分」也原样返回，不改成积分到。 */
     static boolean preservesOriginalLine(String line) {
         if (!StringUtils.hasText(line)) {
             return false;
         }
         String text = line.trim();
-        if (text.matches("^款已付\\s*[:：]?.*")) {
+        if (text.matches("^款已付\\s*[:：]?.*") || text.contains("新办会员")) {
             return true;
         }
         return keepsMemberLabel(fieldLabel(text));
     }
 
-    /** 「积分」「新办会员」，以及用 /、／、、 拼起来的「新办会员/积分」。会员积分、积分到不在这里。 */
+    /** 「积分」，以及标签里带「新办会员」的写法，例如「新办会员/积分到」。会员积分、积分到不在这里。 */
     static boolean keepsMemberLabel(String label) {
         if (!StringUtils.hasText(label)) {
             return false;
         }
         String text = label.trim().replace(" ", "").replace("　", "");
-        if ("积分".equals(text) || "新办会员".equals(text)) {
+        if ("积分".equals(text) || text.contains("新办会员")) {
             return true;
         }
         String[] parts = text.split("[/／、]");
@@ -122,7 +122,7 @@ final class OrderRetailExtras {
             return false;
         }
         for (String part : parts) {
-            if (!"积分".equals(part) && !"新办会员".equals(part)) {
+            if (!"积分".equals(part) && !part.contains("新办会员")) {
                 return false;
             }
         }
@@ -131,6 +131,50 @@ final class OrderRetailExtras {
 
     static boolean keptOriginalPay(OrderBatch batch) {
         return keptMatches(batch, note -> note.startsWith("款已付"));
+    }
+
+    /**
+     * 群收录会把识别结果收成标准正文。原文里有「新办会员」而标准正文没有时，把原文那一行放回去，
+     * 并去掉因此多出来的「积分到」。
+     */
+    static String keepNewMemberLabel(String original, String formatted) {
+        if (!StringUtils.hasText(original) || !original.contains("新办会员") || !StringUtils.hasText(formatted)) {
+            return formatted;
+        }
+        if (formatted.contains("新办会员")) {
+            return formatted;
+        }
+        String memberLine = "";
+        for (String rawLine : original.replace("\r\n", "\n").replace('\r', '\n').split("\n")) {
+            String line = rawLine == null ? "" : rawLine.trim();
+            if (line.contains("新办会员")) {
+                memberLine = line;
+                break;
+            }
+        }
+        if (!StringUtils.hasText(memberLine)) {
+            return formatted;
+        }
+        StringBuilder out = new StringBuilder();
+        boolean inserted = false;
+        for (String rawLine : formatted.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1)) {
+            String line = rawLine == null ? "" : rawLine;
+            if (line.trim().startsWith("积分到")) {
+                if (!inserted) {
+                    out.append(memberLine).append('\n');
+                    inserted = true;
+                }
+                continue;
+            }
+            if (!StringUtils.hasText(line) && out.length() == 0) {
+                continue;
+            }
+            out.append(line).append('\n');
+        }
+        if (!inserted) {
+            out.append(memberLine).append('\n');
+        }
+        return out.toString().trim();
     }
 
     /** 原文里已经有「积分」或「新办会员」这一行时，不再另写一行积分到。 */

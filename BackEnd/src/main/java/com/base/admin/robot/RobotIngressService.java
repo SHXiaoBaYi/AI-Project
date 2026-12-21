@@ -2,6 +2,7 @@ package com.base.admin.robot;
 
 import com.base.admin.robot.order.OrderAddonIntent;
 import com.base.admin.robot.order.OrderCollectedRecallService;
+import com.base.admin.robot.order.OrderDwsAuthWatch;
 import com.base.admin.robot.order.OrderCollectGate;
 import com.base.admin.robot.order.OrderErpAssistRobotHandler;
 import com.base.admin.robot.order.OrderErpImportRobotHandler;
@@ -61,6 +62,7 @@ public class RobotIngressService {
     private final OrderUnmentionedCatchService orderUnmentionedCatchService;
     private final OrderCollectGate orderCollectGate;
     private final OrderCollectedRecallService orderCollectedRecallService;
+    private final OrderDwsAuthWatch orderDwsAuthWatch;
     private final JdbcTemplate jdbc;
     private final ObjectProvider<DingTalkRobotAssistantService> dingTalkRobotAssistantService;
 
@@ -133,6 +135,16 @@ public class RobotIngressService {
         }
         String webhook = message.getSessionWebhook();
         text = stripAtMentions(text);
+        if ("1".equals(conversationType)
+                && orderDwsAuthWatch.asksStatus(text)
+                && orderDwsAuthWatch.isWangFangyang(staffId, blank(message.getSenderNick()))) {
+            DingTalkRobotAssistantService assistant = dingTalkRobotAssistantService.getObject();
+            String reply = orderDwsAuthWatch.statusReply();
+            assistant.replyPlain(webhook, reply);
+            messageLogService.logIn(staffId, conversationId, conversationType, "", text, message.getMsgId());
+            messageLogService.logOut(staffId, conversationId, conversationType, "", reply, true, "");
+            return;
+        }
         FileRef fileRef = extractFile(message);
         String fileError = "";
         int fileBlocks = 0;

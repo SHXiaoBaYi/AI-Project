@@ -34,8 +34,11 @@ public class OrderGroupRecallWatch {
     private final OrderCollectedRecallService recallService;
     private final OrderImportProperties properties;
     private final OrderGroupChatPullService chatPullService;
+    private final OrderDwsAuthService authService;
+    private final OrderGroupProfileSync profileSync;
 
     private final Map<String, Process> running = new ConcurrentHashMap<>();
+    private final Map<String, Boolean> ready = new ConcurrentHashMap<>();
 
     @Scheduled(fixedDelay = 60_000, initialDelay = 20_000)
     public void reconcile() {
@@ -46,11 +49,17 @@ public class OrderGroupRecallWatch {
         if (!StringUtils.hasText(dws) || ("dws".equals(dws) && !commandExists(dws))) {
             return;
         }
+        if (!authService.check().authenticated()) {
+            return;
+        }
+        profileSync.ensureKnownGroups();
         List<String> groups;
         try {
             groups = jdbc.query("""
                     SELECT open_conversation_id FROM robot_group_profile
-                     WHERE is_active = 1 AND enabled = 1 AND title LIKE '%下单%'
+                     WHERE is_active = 1 AND enabled = 1
+                       AND (title LIKE '%下单%'
+                            OR title IN ('玛挪亚下单群', '沙番下单群', '企得宝机器人导单测试-下单'))
                     """, (rs, i) -> rs.getString(1));
         } catch (Exception ex) {
             log.warn("list order groups for recall watch failed: {}", ex.getMessage());
@@ -75,6 +84,42 @@ public class OrderGroupRecallWatch {
             process.destroy();
         });
         running.clear();
+        ready.clear();
+    }
+
+    /** 给王方扬看的订阅状态。登录失效时三个群都还没订上。 */
+    public String watchState(String title, boolean authenticated) {
+        if (!authenticated) {
+            return "未订阅";
+        }
+        String cid = conversationIdOf(title);
+        if (!StringUtils.hasText(cid)) {
+            return "还没登记到这个群";
+        }
+        Process process = running.get(cid);
+        if (process != null && process.isAlive() && Boolean.TRUE.equals(ready.get(cid))) {
+            return "已订阅";
+        }
+        if (process != null && process.isAlive()) {
+            return "正在连接";
+        }
+        return "未订阅";
+    }
+
+    private String conversationIdOf(String title) {
+        if (!StringUtils.hasText(title)) {
+            return "";
+        }
+        try {
+            List<String> ids = jdbc.query("""
+                    SELECT open_conversation_id FROM robot_group_profile
+                     WHERE is_active = 1 AND enabled = 1 AND title = ?
+                     LIMIT 1
+                    """, (rs, i) -> rs.getString(1), title.trim());
+            return ids.isEmpty() || ids.get(0) == null ? "" : ids.get(0).trim();
+        } catch (Exception ex) {
+            return "";
+        }
     }
 
     private void start(String dws, String conversationId) {
@@ -103,6 +148,9 @@ public class OrderGroupRecallWatch {
             while ((line = reader.readLine()) != null) {
                 String msgId = recalledMessageId(line);
                 if (!StringUtils.hasText(msgId)) {
+                    if (line.contains("ready")) {
+                        ready.put(conversationId, Boolean.TRUE);
+                    }
                     if (line.contains("ready") || line.contains("error") || line.contains("Error")) {
                         log.info("group recall watch cid={} {}", conversationId, trim(line));
                     }
@@ -122,6 +170,7 @@ public class OrderGroupRecallWatch {
             log.warn("group recall watch read failed cid={}: {}", conversationId, ex.getMessage());
         } finally {
             running.remove(conversationId, process);
+            ready.remove(conversationId);
             if (process.isAlive()) {
                 process.destroy();
             }

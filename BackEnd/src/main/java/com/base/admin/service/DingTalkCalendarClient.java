@@ -395,6 +395,41 @@ public class DingTalkCalendarClient {
     }
 
     /**
+     * 小灵通单聊文字。定时任务没有会话上下文，固定用主应用，不跟发货单或 ERP 助手走。
+     */
+    public NoticeCall sendRobotPrivateText(String staffId, String text) {
+        if (!ready()) {
+            return NoticeCall.fail("钉钉未配置");
+        }
+        if (!StringUtils.hasText(staffId)) {
+            return NoticeCall.fail("缺少单聊用户");
+        }
+        if (!StringUtils.hasText(text)) {
+            return NoticeCall.fail("消息是空的");
+        }
+        try {
+            DingTalkAppService.Credential cred = credential();
+            if (cred == null || !StringUtils.hasText(cred.clientId())) {
+                return NoticeCall.fail("钉钉 ClientId 未配置，无法发单聊");
+            }
+            String token = accessToken(cred);
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("robotCode", cred.clientId().trim());
+            body.putArray("userIds").add(staffId.trim());
+            body.put("msgKey", "sampleText");
+            ObjectNode param = objectMapper.createObjectNode();
+            param.put("content", text.trim());
+            body.put("msgParam", objectMapper.writeValueAsString(param));
+            apiPost(token, "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend", body);
+            return NoticeCall.ok(false);
+        } catch (BusinessException ex) {
+            return NoticeCall.fail(ex.getMessage());
+        } catch (Exception ex) {
+            return NoticeCall.fail("机器人发单聊失败：" + ex.getMessage());
+        }
+    }
+
+    /**
      * 单聊图片消息：聊天里直接展示，不作为附件下载。photoURL 必须公网可访问。
      */
     public NoticeCall sendRobotPrivateImage(String staffId, String photoUrl) {
